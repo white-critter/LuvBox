@@ -619,3 +619,32 @@ def repair_history(record_dir: Path | str, account: str) -> dict:
         shutil.rmtree(work, ignore_errors=True)
     result["kept"] = str(kept)
     return result
+
+
+def repair_records(account: str, output_dir: Path | str, separate_accounts: bool = False) -> dict:
+    """Repair the records of one account and save folder, as ``repair_history`` does.
+
+    It holds the locks a save holds, so no worker writes these records meanwhile.
+    """
+    from .protection import AccountGuard
+    from .storage import MigrationError, OutputGuard, publish_snapshot, resolve_storage
+
+    paths = resolve_storage(output_dir, account, separate_accounts)
+    account_guard = AccountGuard(paths.account, sleep=lambda *_: None)
+    account_guard.acquire(respect_cooldown=False)
+    try:
+        output_guard = OutputGuard(paths.output_dir)
+        output_guard.acquire()
+        try:
+            result = repair_history(paths.record_dir, paths.account)
+            # A moved folder is not recreated just for the records copy.
+            if paths.output_dir.is_dir():
+                try:
+                    publish_snapshot(paths)
+                except (MigrationError, OSError, sqlite3.Error, ValueError):
+                    pass  # the next save writes it again
+        finally:
+            output_guard.close()
+    finally:
+        account_guard.close()
+    return result

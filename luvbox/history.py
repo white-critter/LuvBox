@@ -2813,6 +2813,15 @@ class HistoryStore:
         return self._read_rows("SELECT * FROM runs ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset))
 
     @_safe
+    def recent_saved(self, limit=60) -> list[dict]:
+        """Files this app saved itself, newest first; one row per file."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise HistoryError(_HISTORY_HELP)
+        return self._read_rows(
+            "SELECT path,media_type,author,MAX(saved_at) AS saved_at FROM media "
+            "WHERE saved_at IS NOT NULL AND path!='' GROUP BY path ORDER BY saved_at DESC,path LIMIT ?", (limit,))
+
+    @_safe
     def record_page(self, page=0, page_size=100, media_type="all", query="", *, order="saved", period=None,
                     author="", include_deleted=True, after=None, hashtag="", favorite_only=False, user_tag="",
                     duplicate_only=False, ai_category="", ai_origin="", count_total: bool = True) -> dict:
@@ -4879,3 +4888,36 @@ class LikeOrder:
         # shifting the existing list once per Like on a large first scan.
         self._sorted.extend(keys)
         self._sorted.sort()
+
+
+class ReadOnlyHistory(HistoryStore):
+    """A catalog opened only for reading; it creates and changes nothing."""
+
+    @staticmethod
+    def _records_root() -> Path:
+        from .storage import records_root
+        return records_root()
+
+    def __init__(self, paths):
+        self.account_dir = paths.record_dir
+        self.media_dir = paths.media_dir
+        self.output_dir = paths.output_dir
+        self.legacy_dir = paths.legacy_dir
+        self._isolated_records = True
+        self._folder_cache = None
+        records = self._records_root().resolve()
+        self._app_data = (records, records.parent / "backups")
+        self.path = self.account_dir / ".luvbox-history.sqlite3"
+        if self._linked(self.path) or not self._real_folders(self.account_dir):
+            raise ValueError("unsafe catalog")
+        if not self.path.is_file():
+            raise FileNotFoundError("catalog missing")
+        self._db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=2)
+        self._db.row_factory = sqlite3.Row
+        try:
+            self._db.execute("PRAGMA query_only=ON")
+            self._db.execute("PRAGMA busy_timeout=2000")
+            self._media_roots = self._read_media_roots()
+        except Exception:
+            self._db.close()
+            raise

@@ -20,6 +20,7 @@ from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import host
 from .file_access import is_read_locked
 
 
@@ -319,6 +320,8 @@ def exiftool_path() -> Path:
 
 
 def available() -> bool:
+    if host.source_tool() is not None:
+        return True
     executable = exiftool_path()
     return executable.is_file() and (executable.parent / "exiftool_files").is_dir()
 
@@ -600,6 +603,10 @@ def persistent():
     fails, each call starts its own process exactly as before.
     """
     global _session, _session_users
+    if host.source_tool() is not None:
+        # This host records sources itself; there is no program to keep running.
+        yield
+        return
     # Overlapping callers share the process until the last context and active
     # command release it. An outer context must not close another thread's tool.
     with _session_lock:
@@ -626,6 +633,9 @@ def _run(arguments: list[str], deadline: float) -> subprocess.CompletedProcess:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("metadata timeout")
+    tool = host.source_tool()
+    if tool is not None:
+        return tool(arguments, deadline)
     session = _borrow_session()
     if session is not None:
         try:

@@ -11,7 +11,7 @@ import sqlite3
 
 from .activity import MAX_OUTCOMES, outcome_page
 from .history import HistoryError
-from .qt_library import _ReadOnlyHistory
+from .history import ReadOnlyHistory as _ReadOnlyHistory
 
 
 PAGE_SIZE = 50

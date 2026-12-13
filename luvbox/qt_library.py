@@ -20,7 +20,7 @@ from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Q
 # learning (tag_learner) are loaded by the work that classifies.
 from .ai_profile import AiProfileError, AiProfileStore, example_id_for_x, output_key, valid_tag
 from .clip_model import ACTIVE_MODEL_ID, CATEGORY_NAMES
-from .history import HistoryStore, _normalize_tag, page_cursor
+from .history import HistoryStore, ReadOnlyHistory, _normalize_tag, page_cursor
 from .preview import Thumbnail, thumbnail
 from .qt_gallery import GalleryModel, SafeThumbnailProvider
 from .recycling import file_signature
@@ -154,30 +154,10 @@ def _format_size(size_bytes: int | None) -> str:
         return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
-class _ReadOnlyHistory(HistoryStore):
-    def __init__(self, paths):
-        self.account_dir = paths.record_dir
-        self.media_dir = paths.media_dir
-        self.output_dir = paths.output_dir
-        self.legacy_dir = paths.legacy_dir
-        self._isolated_records = True
-        self._folder_cache = None
-        records = records_root().resolve()
-        self._app_data = (records, records.parent / "backups")
-        self.path = self.account_dir / ".luvbox-history.sqlite3"
-        if self._linked(self.path) or not self._real_folders(self.account_dir):
-            raise ValueError("unsafe catalog")
-        if not self.path.is_file():
-            raise FileNotFoundError("catalog missing")
-        self._db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=2)
-        self._db.row_factory = sqlite3.Row
-        try:
-            self._db.execute("PRAGMA query_only=ON")
-            self._db.execute("PRAGMA busy_timeout=2000")
-            self._media_roots = self._read_media_roots()
-        except Exception:
-            self._db.close()
-            raise
+class _ReadOnlyHistory(ReadOnlyHistory):
+    @staticmethod
+    def _records_root():
+        return records_root()
 
 
 @dataclass(frozen=True)

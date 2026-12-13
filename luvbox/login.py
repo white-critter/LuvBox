@@ -64,6 +64,11 @@ def session_path() -> Path:
 
 def _dpapi(data: bytes, *, protect: bool, entropy: bytes | None = None) -> bytes:
     """Protect/unprotect bytes with Windows DPAPI's current-user scope."""
+    from . import host
+    custom = host.secret_protector()
+    if custom is not None:
+        # Another host keeps the login with its own per-user protection.
+        return custom(data, protect=protect, entropy=_ENTROPY if entropy is None else entropy)
     if os.name != "nt":
         raise UserValueError("로그인 정보 저장은 Windows에서만 사용할 수 있습니다.")
     from ctypes import wintypes

@@ -31,6 +31,12 @@ class ConversionSizeLimit(ConversionError):
 
 def ffmpeg_path() -> Path | None:
     """Find our pinned package's binary, ignoring PATH and environment overrides."""
+    from . import host
+    custom = host.converter_locator()
+    if custom is not None:
+        # Another host ships its own build of the same converter.
+        located = custom()
+        return Path(located) if located is not None else None
     bundled = Path(__file__).resolve().parent.parent / "tools" / "ffmpeg" / "runtime" / "ffmpeg.exe"
     if bundled.is_file():
         return bundled
@@ -194,6 +200,11 @@ def convert_mp4_to_gif(source: Path | str, *, check_stop: Callable[[], None] | N
 
 def move_without_overwrite(source: Path, destination: Path) -> None:
     """Move within the account filesystem without replacing another file."""
+    from . import host
+    custom = host.file_mover()
+    if custom is not None:
+        custom(source, destination)
+        return
     if os.name == "nt":
         # Windows rename is atomic and fails if the destination already exists.
         source.rename(destination)

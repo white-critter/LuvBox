@@ -838,31 +838,8 @@ class ApplicationController(QObject):
 
     @staticmethod
     def _repair_records(account, output_dir, separate_accounts):
-        import sqlite3
-        from .protection import AccountGuard
-        from .recovery import repair_history
-        from .storage import MigrationError, OutputGuard, publish_snapshot, resolve_storage
-
-        paths = resolve_storage(output_dir, account, separate_accounts)
-        # The locks a save holds: no worker writes these records meanwhile.
-        account_guard = AccountGuard(paths.account, sleep=lambda *_: None)
-        account_guard.acquire(respect_cooldown=False)
-        try:
-            output_guard = OutputGuard(paths.output_dir)
-            output_guard.acquire()
-            try:
-                result = repair_history(paths.record_dir, paths.account)
-                # A moved folder is not recreated just for the records copy.
-                if paths.output_dir.is_dir():
-                    try:
-                        publish_snapshot(paths)
-                    except (MigrationError, OSError, sqlite3.Error, ValueError):
-                        pass  # the next save writes it again
-            finally:
-                output_guard.close()
-        finally:
-            account_guard.close()
-        return result
+        from .recovery import repair_records
+        return repair_records(account, output_dir, separate_accounts)
 
     @staticmethod
     def _prepare_save(snapshot, consents):
