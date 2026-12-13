@@ -1,8 +1,10 @@
-# 러브박스 (LuvBox) 1.13.0
+# 러브박스 (LuvBox) 1.13.1
 
 **X에서 좋아요한 사진·영상·GIF를 내 PC에 저장하세요.** 모아 둔 미디어를 갤러리에서 다시 찾고, PC에 있는 사진 폴더도 정리할 수 있습니다.
 
 **[최신 LuvBox.exe 받기](https://github.com/white-critter/LuvBox/releases/latest/download/LuvBox.exe)** · Windows 10·11 (64비트) · 설치 없이 실행
+
+폰에서 쓰려면 [LuvBox 안드로이드](https://github.com/white-critter/LuvBox-Android#readme)를 받으세요.
 
 ![LuvBox 갤러리에서 사진을 검색하고 즐겨찾기와 태그로 걸러 보는 화면](docs/images/gallery.png)
 

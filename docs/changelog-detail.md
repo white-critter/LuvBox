@@ -2,6 +2,11 @@
 
 버전마다 무엇을 왜 바꿨는지 기술적으로 적는 기록입니다. 사용자가 읽는 짧은 요약은 [변경 사항](../CHANGELOG.md)에 따로 적습니다.
 
+## 1.13.1 — 2026-12-13
+
+- **엔진 호스트 경계(`luvbox/host.py`)**: 저장 엔진이 자신을 감싼 프로그램에 기대던 지점(파일 교체, GIF 변환기 위치, 출처 태그 쓰기, 손상된 기록 재구성)을 `host` 모듈의 교체 가능한 함수로 모았습니다. 기본값은 기존 데스크톱 동작 그대로이며 `tests/test_host.py`가 기본 동작과 교체 동작을 고정합니다. `history.py`, `login.py`, `media.py`, `metadata.py`, `recovery.py`, `run_history.py`, `qt_app.py`, `qt_library.py`가 이 경계를 거칩니다.
+- **안드로이드 판 분리**: 안드로이드 앱은 별도 저장소(white-critter/LuvBox-Android)에서 이 엔진의 사본으로 동작합니다. 엔진은 이 저장소에서 고치고 그쪽 도구로 가져갑니다.
+
 ## 1.13.0 — 2026-11-26
 
 - **공용 안전 Helper·저장소·AI 파이프라인 정리**: `luvbox/file_safety.py`(`is_link_stat`, `is_reparse_or_link`, `regular_file_stat`, `normalize_tag`)를 도입해 링크·리파스 포인트와 태그 정규화를 한 곳에 모으고, `history.py`(`ai_embeddings_model_len`·`tweets_hashtags_nonempty` 인덱스, `lost_count` 최소 컬럼 투영, `has_embeddings`/`ai_cleared` 경량 조회)와 `local_store.py`(`record_cursor`/`duplicate_cursor` 키셋 페이지네이션, 클라우드 오프로드 `0 -> 1` 시 `cluster_id=0` 정리 및 싱글턴 정리), `thumbcache.py`(연속 저장 데드밴드 헤드룸)를 보강했습니다. `duplicates.py`, `ai_profile.py`, `storage.py`, `recovery.py`, `deletion.py`, `local_deletion.py`, `ai_pipeline.py`의 경계 검사와 동시성·정리 경로도 함께 다듬었습니다.
