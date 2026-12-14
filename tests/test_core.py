@@ -1,5 +1,6 @@
 """Offline checks using the real gallery-dl job/path/archive pipeline."""
 
+import errno
 import json
 import re
 import sqlite3
@@ -1042,13 +1043,28 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(events[-1]["skipped"], 1)
 
     def test_unwritable_output_has_actionable_error_before_auth(self):
-        with patch("luvbox.core.tempfile.TemporaryFile", side_effect=PermissionError), \
+        with patch("luvbox.core.tempfile.NamedTemporaryFile", side_effect=PermissionError), \
                 patch("luvbox.login.load_session_cookies") as load:
             code, events = self.worker(options=JobOptions("me", str(self.output)))
         load.assert_not_called()
         self.assertNotEqual(code, 0)
         self.assertEqual(events[-1]["status"], "error")
         self.assertIn("폴더에 쓸 수", events[-1]["message"])
+
+    def test_storage_that_cannot_close_a_file_removed_while_open_still_saves(self):
+        # A Galaxy phone's shared storage: Python's TemporaryFile removes its file while it is
+        # still open, and closing it there fails. Other folders work as usual.
+        real, output = tempfile.TemporaryFile, self.output.resolve()
+
+        def phone(*args, dir=None, **kwargs):
+            if dir is not None and Path(dir).resolve().is_relative_to(output):
+                raise OSError(errno.EIO, "I/O error")
+            return real(*args, dir=dir, **kwargs)
+
+        with patch("tempfile.TemporaryFile", phone):
+            code, events = self.worker([("100", 1, "photo", "alice")])
+        self.assertEqual((code, events[-1]["status"], events[-1]["saved"]), (0, "finished", 1),
+                         events[-1].get("message"))
 
     def test_media_429_stops_before_size_fallback_and_next_photo(self):
         import requests

@@ -1958,7 +1958,9 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             raise UserValueError(missing_media_help(storage))
         account_dir = storage.media_dir
         account_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryFile(dir=account_dir):
+        # Closed before it is removed: a phone's shared storage can fail to close a file
+        # removed while open. On Windows this is the same function as TemporaryFile.
+        with tempfile.NamedTemporaryFile(dir=account_dir):
             pass
         history = HistoryStore.for_storage(storage, protected=True)
         from .thumbcache import Recorder
