@@ -2319,15 +2319,78 @@ class HistoryStore:
                     "WHERE tweet_id=? AND num=? AND media_type=? AND ignored=1",
                     (stamp, tweet_id, number, media_type))
                 released.append((tweet_id, number, media_type, present is None))
-            wanted = {tuple(identity) for *identity, drop in released if drop}
-            remembered = self._db.execute("SELECT value FROM catalog_meta WHERE key='review_pending'").fetchone()
-            pending = set() if remembered is None else _review_pending_items(remembered[0])
-            # A damaged value already makes the next save check the whole list.
-            if pending is not None and wanted - pending:
-                self._db.execute("INSERT OR REPLACE INTO catalog_meta(key,value) VALUES ('review_pending',?)",
-                                 (json.dumps(sorted(pending | wanted), separators=(",", ":")),))
+            # The two halves of allow_download_again, the first in this commit.
+            self._remember_for_review({tuple(identity) for *identity, drop in released if drop})
         self._drop_archive_skips([identity for *identity, drop in released if drop])
         return len(released)
+
+    @_safe
+    def allow_download_again(self, identities, *, meet_in_quick_save: bool = True) -> None:
+        """Let later saves download these media again.
+
+        Their lines leave the downloaded lists, and the next quick save goes
+        on until it has met them instead of stopping at a run of saved files.
+        Without ``meet_in_quick_save`` only the lines go, as after a delete
+        with the switch off: a save checking the whole list fetches them.
+        Only for media without a file here; the caller has checked. ``identities``
+        holds (tweet_id, num, media_type).
+        """
+        wanted = self._media_identities(identities)
+        if not wanted:
+            return
+        if meet_in_quick_save:
+            with self._db:
+                self._remember_for_review(wanted)
+        self._drop_archive_skips(sorted(wanted))
+
+    def keep_out_of_downloads(self, identities) -> None:
+        """Keep these media out of later saves, as a delete with the switch on does.
+
+        Each downloaded list here gets the media's line where it has none.
+        ``identities`` holds (tweet_id, num, media_type).
+        """
+        wanted = self._media_identities(identities)
+        if not wanted:
+            return
+        entries = []
+        for tweet_id, number, media_type in sorted(wanted):
+            key = archive_key(tweet_id, number, media_type)
+            entries.append((f"twitter{key}", f"twitter{key}", key))
+        for name in _ARCHIVES.values():
+            path = self.account_dir / name
+            if not path.is_file() or self._linked(path):
+                continue
+            try:
+                with closing(sqlite3.connect(path, timeout=5)) as database:
+                    database.execute("PRAGMA busy_timeout=5000")
+                    if database.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive'").fetchone() is None:
+                        continue
+                    database.executemany("INSERT INTO archive(entry) SELECT ? WHERE NOT EXISTS "
+                                         "(SELECT 1 FROM archive WHERE entry=? OR entry=?)", entries)
+                    database.commit()
+            except sqlite3.Error:
+                raise HistoryError(_HISTORY_HELP) from None
+
+    @staticmethod
+    def _media_identities(identities) -> set:
+        """(tweet_id, num, media_type) triples, checked as they come from outside the store."""
+        wanted = set()
+        for tweet_id, number, media_type in identities:
+            if (not isinstance(tweet_id, str) or not re.fullmatch(r"[0-9]{1,20}", tweet_id)
+                    or type(number) is not int or not 1 <= number <= 10000 or media_type not in _TYPES):
+                raise HistoryError(_HISTORY_HELP)
+            wanted.add((tweet_id, number, media_type))
+        return wanted
+
+    def _remember_for_review(self, wanted: set) -> None:
+        """In the caller's transaction: media the next quick save has to meet."""
+        remembered = self._db.execute("SELECT value FROM catalog_meta WHERE key='review_pending'").fetchone()
+        pending = set() if remembered is None else _review_pending_items(remembered[0])
+        # A damaged value already makes the next save check the whole list.
+        if pending is not None and wanted - pending:
+            self._db.execute("INSERT OR REPLACE INTO catalog_meta(key,value) VALUES ('review_pending',?)",
+                             (json.dumps(sorted(pending | wanted), separators=(",", ":")),))
 
     def _drop_archive_skips(self, identities) -> None:
         """Forget download-archive hits for media that was never kept as a file."""
@@ -2480,7 +2543,7 @@ class HistoryStore:
             drop_archive = []
             if status == "recycled" or (status == "interrupted" and self._deletion_path_absent(item["path"])):
                 identities = self._apply_deleted_path(item, stamp)
-                # The delete checkbox defaults to off, so the next save should
+                # The switch starts on; when the person turns it off, the next save should
                 # fetch the file again. gallery-dl returns on an archive hit
                 # before it notices the file is gone. Drop the key only when
                 # no copy remains; a file still on disk keeps its key.

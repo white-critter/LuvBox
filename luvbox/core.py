@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 from urllib.parse import urlsplit
 
+from . import record_share
 from .file_mutex import replace_file
 from .protection import API_INTERVAL, MEDIA_INTERVAL, AccountGuard, ProtectionError
 from .history import CatalogDamaged, HistoryError, HistoryStore, _author_fields
@@ -369,6 +370,10 @@ class JobOptions:
     # unsaved list can show it. The app turns this on; code that builds
     # options itself (and every test) makes no such request.
     unsaved_previews: bool = False
+    # The kind of device running this save, "PC" or "휴대폰": the save first
+    # takes in the record file the other kind left in the save folder.
+    # Empty for code that builds options itself: nothing is taken in.
+    record_device: str = ""
 
     @property
     def media_signature(self) -> str:
@@ -393,6 +398,8 @@ class JobOptions:
             raise UserValueError("파일마다 저장 여부 확인 설정을 확인해 주세요.")
         if type(self.unsaved_previews) is not bool:
             raise UserValueError("저장하지 못한 미디어의 미리보기 설정을 확인해 주세요.")
+        if not isinstance(self.record_device, str) or self.record_device not in ("", *record_share.DEVICES):
+            raise UserValueError("기기 종류를 확인하지 못했습니다.")
         if (not isinstance(self.gif_format, str) or self.gif_format not in {"gif", "mp4"} or
                 not isinstance(self.gif_size, str) or self.gif_size not in GIF_SIZES):
             raise UserValueError("움직이는 GIF 저장 형식과 GIF 크기를 다시 선택해 주세요.")
@@ -678,6 +685,26 @@ def _configure_gallery(options: JobOptions, archive_path: Path, account_folder: 
     # The shared-session protection aborts a 429 before the downloader's retry
     # or image-size fallback can start. These settings are defense in depth.
     config.set(("downloader", "http"), "retry-codes", [])
+
+
+def _take_in_shared_records(storage, options: JobOptions, emit: EventSink) -> None:
+    """Take in the record file the other kind of device left, before the likes are read.
+
+    What it learned is the first line of the save. Nothing here stops the
+    save: a file it cannot take in leaves one warning, and a file already
+    refused and unchanged since is passed over without a word.
+    """
+    sender = record_share.DEVICES[1 - record_share.DEVICES.index(options.record_device)]
+    try:
+        result = record_share.merge_shared_records(storage, device=options.record_device,
+                                                   folder_mode=options.folder_mode, only_changed=True)
+    except Exception:
+        emit({"type": "log", "level": "warning", "message": record_share.SAVE_DAMAGED.format(device=sender)})
+        return
+    for line in result.lines:
+        emit({"type": "log", "level": "info", "message": line})
+    for line in record_share.refusal_lines(result.refused, record_share.SAVE_REFUSALS):
+        emit({"type": "log", "level": "warning", "message": line})
 
 
 def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | None = None,
@@ -1972,6 +1999,8 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             previous_guard = OutputGuard(previous_root, group=output_guard)
             previous_guard.acquire()
             previous_output_guards.append(previous_guard)
+        if normalized.record_device:
+            _take_in_shared_records(storage, normalized, emit)
         history.import_legacy()
         history.recover_interrupted_runs()
         # Account/output locks protect reconciliation. Never infer a successful

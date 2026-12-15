@@ -347,6 +347,7 @@ def _merge_changed_snapshot(paths: StoragePaths) -> set[str]:
     state = _snapshot_state(paths)
     changed = False
     pending = set()
+    elsewhere = None
     for name in _DATABASES:
         if name == _LEGACY_SYNC:
             continue
@@ -359,6 +360,14 @@ def _merge_changed_snapshot(paths: StoragePaths) -> set[str]:
             pending.add(name)
             continue
         if state.get(name) == current:
+            continue
+        if elsewhere is None:
+            elsewhere = _from_other_kind_of_device(paths)
+        if elsewhere:
+            # Seen, so the next save does not look again; that device's
+            # records come in through its visible record file only.
+            state[name] = current
+            changed = True
             continue
         incoming = paths.record_dir.parent / (".incoming-" + uuid.uuid4().hex + ".sqlite3")
         try:
@@ -391,6 +400,29 @@ def _merge_changed_snapshot(paths: StoragePaths) -> set[str]:
     if changed:
         _write_snapshot_state(paths, state)
     return pending
+
+
+def _from_other_kind_of_device(paths: StoragePaths) -> bool:
+    """Whether the shared copy names its files the way the other kind of device does.
+
+    A phone's records, merged as they are, would leave this PC records of
+    files under places it cannot open. Only places of present files count:
+    a removed record keeps the notation of the device that removed it, also
+    in a PC's own copy once it has taken in a phone's records. A copy that
+    cannot be read is left to the merge, which knows what to do with it.
+    """
+    from .record_share_rules import in_other_notation, local_style
+    shared = _snapshot_source(paths, _HISTORY_DB)
+    if shared is None:
+        return False
+    try:
+        with closing(sqlite3.connect(shared.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            places = [path for (path,) in db.execute("SELECT path FROM media WHERE path!='' LIMIT 200")]
+    except (OSError, sqlite3.Error, ValueError):
+        return False
+    style = local_style()
+    return any(in_other_notation(path, style) for path in places)
 
 
 def _replace_snapshot(source: Path, paths: StoragePaths, name: str, expected: list[int] | None) -> None:
@@ -1295,7 +1327,7 @@ def _merge_history(target: sqlite3.Connection, source: sqlite3.Connection, *, al
         for key, value in source.execute(
                 "SELECT key,value FROM catalog_meta WHERE key NOT IN "
                 "('allowed_media_roots','quick_scan_merge_run','ai_feedback_migrated_v2',"
-                "'ai_scored_rules_version','ai_scored_model_id')"):
+                "'ai_scored_rules_version','ai_scored_model_id','record_share')"):
             if key == "review_pending":
                 from .history import _review_pending_items
                 # Same-account copies may have skipped different files. Keep

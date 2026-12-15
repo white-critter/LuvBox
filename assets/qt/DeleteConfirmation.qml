@@ -20,10 +20,9 @@ FlatDialog {
     height: Math.min(Math.max(200, summary.implicitHeight + (keepDeleted.visible ? keepDeleted.implicitHeight + Theme.gap : 0)
                               + chromeHeight + 6),
                      420, parent ? Math.max(200, parent.height - 32) : 420)
-    // From the duplicate view the switch starts on: a copy fetched again at the next full save
-    // would be the same duplicate again. From the gallery it starts off, as before.
+    // Starts on everywhere; turning it off lets the next save fetch the file again.
     onOpened: {
-        keepDeleted.checked = dialog.showKeepDeleted && !!library && library.filterDuplicateOnly
+        keepDeleted.checked = dialog.showKeepDeleted
         cancelButton.forceActiveFocus()
     }
     onRejected: if (manager) manager.cancelDelete()

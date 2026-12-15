@@ -989,6 +989,25 @@ ApplicationWindow {
                                     onClicked: if (window.app) window.app.openOutputFolder()
                                 }
                             }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.gapSmall
+                                FlatButton {
+                                    objectName: "exportRecordsButton"
+                                    text: "기록 내보내기"
+                                    tone: "ghost"
+                                    enabled: !!(window.app && !window.app.busy && window.app.outputFolder.length > 0)
+                                    onClicked: if (window.app) window.app.exportRecords()
+                                }
+                                FlatButton {
+                                    objectName: "importRecordsButton"
+                                    text: "기록 가져오기"
+                                    tone: "ghost"
+                                    enabled: !!(window.app && !window.app.busy && window.app.outputFolder.length > 0)
+                                    onClicked: if (window.app) window.app.importRecords()
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
                         }
                     }
                     Frame {

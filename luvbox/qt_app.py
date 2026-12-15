@@ -27,7 +27,7 @@ from .qt_management import ManagementController
 from .qt_records import PREVIEW_PROVIDER, RecordsController
 from .qt_updater import UpdateController
 from .qt_wheel import WheelInputFilter
-from .user_errors import UserValueError, safe_ui_error
+from .user_errors import UserRuntimeError, UserValueError, safe_ui_error
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +50,7 @@ _SETTINGS_ERROR = "설정을 저장하지 못했습니다. 설정 파일과 저�
 # kept under another name at the first change, see app_settings).
 _SETTINGS_RESET = ("설정 파일이 손상되어 처음 설정으로 열었습니다. "
                    "저장 위치의 ‘폴더 선택’으로 저장 폴더를 다시 고르고, 설정을 확인해 주세요.")
+_SHARE_ERROR = "기록을 주고받지 못했습니다. 저장 위치와 권한을 확인해 주세요."
 _REPAIR_ERROR = ("기록을 복구하지 못했습니다. 손상된 원본은 그대로 두었습니다. "
                  "저장 폴더 권한을 확인하고 다시 시도해 주세요.")
 # How often the running program looks whether a scheduled save has ended (one stat).
@@ -122,6 +123,7 @@ class ApplicationController(QObject):
         self._error = _SETTINGS_RESET if settings_broken else ""
         self._preparing = False
         self._repairing = False
+        self._sharing = ""   # "export" or "import" while records go to or come from the phone
         self._repair_target = None
         self._overlap_generation = 0
         self._local_refresh_pending = False
@@ -367,8 +369,8 @@ class ApplicationController(QObject):
 
     @Property(bool, notify=changed)
     def operationBusy(self):
-        return bool(self._closing or self._preparing or self._repairing or self._pending_start is not None
-                    or self._pending_download is not None or self._save_after_settings
+        return bool(self._closing or self._preparing or self._repairing or self._sharing
+                    or self._pending_start is not None or self._pending_download is not None or self._save_after_settings
                     or self._accounts.busy or self._download.running
                     or self._schedule.mutating or self._management.mutating
                     or (self._local_folder.may_overlap_x_library and self._local_management.mutating))
@@ -399,6 +401,8 @@ class ApplicationController(QObject):
             return "저장 폴더를 준비합니다"
         if self._repairing:
             return "저장 기록을 복구하는 중입니다"
+        if self._sharing:
+            return "기록을 내보내는 중입니다" if self._sharing == "export" else "기록을 가져오는 중입니다"
         if self._accounts.busy:
             return self._accounts.status
         if self._schedule.mutating:
@@ -431,8 +435,9 @@ class ApplicationController(QObject):
             not (set(changes) <= _NON_SAVE_PREFERENCES)
             for changes, _rollback in self._pending_settings.values()
         )
-        locked = (self._closing or self._preparing or self._repairing or self._pending_start is not None
-                  or save_pending or self._download.running or local_delete_overlap)
+        locked = (self._closing or self._preparing or self._repairing or bool(self._sharing)
+                  or self._pending_start is not None or save_pending or self._download.running
+                  or local_delete_overlap)
         account_locked = locked or self._schedule.mutating or self._management.mutating
         if self._accounts.locked != account_locked:
             self._accounts.setLocked(account_locked)
@@ -836,6 +841,32 @@ class ApplicationController(QObject):
         self._commands.put(("repair", self._repair_target))
         self._state_changed()
 
+    @Slot()
+    def exportRecords(self):
+        """Leave this PC's records in the save folder, for the phone to take in."""
+        self._start_sharing("export")
+
+    @Slot()
+    def importRecords(self):
+        """Take in the records the phone left in the save folder."""
+        self._start_sharing("import")
+
+    def _start_sharing(self, kind):
+        if self.busy or not self._account or not self._output:
+            return
+        self._sharing = kind
+        self._message = self._error = ""
+        self._commands.put(("share-" + kind, (self._account, self._output,
+                                             self._preferences.get("separate_accounts", False),
+                                             self._preferences.get("folder_mode", "flat"))))
+        self._state_changed()
+
+    @staticmethod
+    def _share_records(kind, account, output_dir, separate_accounts, folder_mode):
+        from . import record_share
+        share = record_share.export_records if kind == "share-export" else record_share.import_records
+        return share(account, output_dir, separate_accounts=separate_accounts, folder_mode=folder_mode, device="PC")
+
     @staticmethod
     def _repair_records(account, output_dir, separate_accounts):
         from .recovery import repair_records
@@ -849,7 +880,7 @@ class ApplicationController(QObject):
         options = JobOptions(**{name: snapshot[name] for name in (
             "account", "output_dir", "folder_mode", "scan_mode", "include_videos", "include_gifs",
             "max_video_mb", "separate_accounts", "gif_format", "gif_size", "confirm_each")},
-            targets=tuple(snapshot.get("targets", ())), unsaved_previews=True).validate()
+            targets=tuple(snapshot.get("targets", ())), unsaved_previews=True, record_device="PC").validate()
         destination = resolve_storage(options.output_dir, options.account, options.separate_accounts)
         locations = snapshot.get("record_locations", {})
         previous = locations.get(options.account) if isinstance(locations, dict) else None
@@ -902,6 +933,10 @@ class ApplicationController(QObject):
                     if self._closing:
                         continue
                     result = self._repair_records(*payload)
+                elif kind in {"share-export", "share-import"}:
+                    if self._closing:
+                        continue
+                    result = self._share_records(kind, *payload)
                 elif kind == "review":
                     from .recycling import file_signature
                     from .thumbcache import cloud_only
@@ -975,6 +1010,10 @@ class ApplicationController(QObject):
                 elif kind == "repair":
                     # Lock messages are fixed text; anything else may name a path.
                     message = str(error) if isinstance(error, ProtectionError) else _REPAIR_ERROR
+                elif kind in {"share-export", "share-import"}:
+                    # Its own refusals are fixed text; anything else may name a path.
+                    message = (str(error) if isinstance(error, (ProtectionError, UserValueError, UserRuntimeError))
+                               else _SHARE_ERROR)
                 elif isinstance(error, ValueError) and kind in {"prepare", "open"}:
                     message = safe_ui_error(error, "설정을 확인하지 못했습니다. 저장 위치와 옵션을 다시 확인해 주세요.")
                 else:
@@ -1013,6 +1052,8 @@ class ApplicationController(QObject):
                 self._record_manual_outcome({"status": "error", "message": str(value)})
             if kind == "repair":
                 self._repairing = False
+            if kind in {"share-export", "share-import"}:
+                self._sharing = ""
             self._state_changed()
             return
         if kind == "settings":
@@ -1077,6 +1118,13 @@ class ApplicationController(QObject):
                 self._review = value
                 self.changed.emit()
                 self.reviewReady.emit()
+        elif kind in {"share-export", "share-import"}:
+            self._sharing = ""
+            self._error = ""
+            self._message = value["message"]
+            if kind == "share-import":
+                self._library.refresh()
+                self._records.refresh()
         elif kind == "open":
             if not QDesktopServices.openUrl(value):
                 self._error = "폴더를 열지 못했습니다."

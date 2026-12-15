@@ -255,13 +255,13 @@ def scene(part):
             assert report["space_after_leaving"] == [0, False, False], report
             # And asked directly outside the duplicate view, it picks nothing.
             assert library.selectDuplicateCopies() == 0 and library.selectedCount == 0
-            # From the ordinary gallery the switch starts off, as it always did.
+            # From the ordinary gallery the switch now starts on too (owner, 2026-12-15).
             click(every("galleryTile")[0])
             wait(lambda: library.selectedKey != "" and not library.selectionBusy, "photo opened")
             shortcut(Qt.Key.Key_Delete)
             wait(lambda: bool(confirmation.property("visible")), "confirmation from the gallery")
             settle(200)
-            assert find("deleteKeepSwitch").property("checked") is False
+            assert find("deleteKeepSwitch").property("checked") is True
             shortcut(Qt.Key.Key_Escape)
             wait(lambda: not confirmation.property("visible"), "confirmation closed again")
 

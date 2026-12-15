@@ -162,6 +162,12 @@ def scene(shots=None):
         # --- Save screen: one emphasised button, and it is the one that starts the save.
         assert emphasised() == ["saveStartButton"], emphasised()
         assert not find("galleryStatisticsButton").property("visible")
+        # Records go to and come from the phone with two quiet buttons under the save folder.
+        for name, text in (("exportRecordsButton", "기록 내보내기"), ("importRecordsButton", "기록 가져오기")):
+            button = find(name)
+            assert button.property("visible") and button.property("text") == text, name
+            assert button.property("enabled") == (not controller.busy and controller.outputFolder != ""), name
+            assert button.mapToScene(QPointF(0, button.height())).y() <= window.height(), name
         shot("1-save")
 
         # --- Gallery: nothing is emphasised; statistics and the key list are in the title bar.

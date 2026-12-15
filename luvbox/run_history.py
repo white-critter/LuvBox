@@ -12,6 +12,7 @@ import sqlite3
 from .activity import MAX_OUTCOMES, outcome_page
 from .history import HistoryError
 from .history import ReadOnlyHistory as _ReadOnlyHistory
+from .record_share import foreign_runs
 
 
 PAGE_SIZE = 50
@@ -23,7 +24,11 @@ def _same_folder(first, second):
 
 
 def _legacy_runs(paths, ledger):
-    """Catalog-only runs of the current account; an unreadable catalog adds nothing."""
+    """Catalog-only runs of the current account; an unreadable catalog adds nothing.
+
+    Saves another kind of device made, which came in with its records, are
+    that device's to list. When what was taken in cannot be read, none is left out.
+    """
     try:
         with closing(_ReadOnlyHistory(paths)) as store:
             roots = store.media_roots
@@ -32,6 +37,10 @@ def _legacy_runs(paths, ledger):
         return [], False  # no catalog yet: nothing was saved by an older version either
     except (ValueError, OSError, sqlite3.Error, HistoryError):
         return [], True
+    try:
+        foreign = foreign_runs(paths)
+    except (ValueError, OSError, sqlite3.Error):
+        foreign = set()
     account_rows = [row for row in ledger
                     if row.get("history_run_id")
                     and row.get("account", "").casefold() == paths.account.casefold()]
@@ -44,7 +53,8 @@ def _legacy_runs(paths, ledger):
                  skipped=row["skipped"], size_skipped=row["size_skipped"], failed_media=0,
                  message=row["message"], log="")
             for row in rows
-            if row["id"] not in linked and (row["id"], row["started_at"]) not in linked_starts], False
+            if row["id"] not in linked and (row["id"], row["started_at"]) not in linked_starts
+            and (row["folder_mode"], row["started_at"]) not in foreign], False
 
 
 def run_page(paths, page=0, page_size=PAGE_SIZE) -> dict:

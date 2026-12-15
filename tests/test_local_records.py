@@ -13,7 +13,7 @@ from unittest.mock import patch
 from tests import test_core
 from tests import app_data_isolation  # noqa: F401  (never this PC's real app data)
 from luvbox.history import HistoryStore
-from luvbox.storage import (MigrationError, migrate_records, prepare_storage,
+from luvbox.storage import (MigrationError, _file_state, migrate_records, prepare_storage,
                                publish_snapshot, resolve_storage)
 
 HISTORY = ".luvbox-history.sqlite3"
@@ -224,6 +224,48 @@ class LocalRecordTests(unittest.TestCase):
         self.assertEqual(count(self.paths.record_dir / ARCHIVE, "archive"), 2)
         publish_snapshot(self.paths)
         self.assertEqual(count(self.paths.snapshot_dir / ARCHIVE, "archive"), 2)
+
+    def snapshot_from_elsewhere(self, rows):
+        """The published copy, rewritten by another device with these media rows."""
+        self.earlier_version_records(["100"])
+        prepare_storage(self.paths, protected=True)
+        publish_snapshot(self.paths)
+        with closing(sqlite3.connect(self.paths.snapshot_dir / ARCHIVE)) as db:
+            db.execute("INSERT INTO archive VALUES ('twitter200_1')")
+            db.commit()
+        other = self.paths.snapshot_dir / HISTORY
+        with closing(sqlite3.connect(other)) as db:
+            db.executemany("INSERT INTO media(folder_mode,tweet_id,num,media_type,filename,path,last_path,status,"
+                           "record_source,updated_at) VALUES ('flat',?,1,'photo',?,?,?,'saved','saved',"
+                           "'2026-12-15T10:00:00.000000+09:00')", rows)
+            db.commit()
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        written_later(self.paths.snapshot_dir / ARCHIVE, other)
+
+    def test_a_snapshot_from_the_other_kind_of_device_is_left_alone(self):
+        # A phone names its files its own way; its records come in through a record file only.
+        place = "/storage/emulated/0/DCIM/퍼리/200_1.jpg" if os.name == "nt" else "C:\\Users\\pc\\사진\\200_1.jpg"
+        self.snapshot_from_elsewhere([("200", "200_1.jpg", place, "")])
+        for _ in range(2):
+            with closing(HistoryStore.for_storage(self.paths, protected=True)):
+                pass
+            self.assertEqual(count(self.paths.record_dir / ARCHIVE, "archive"), 1)
+            self.assertEqual(count(self.paths.record_dir / HISTORY), 1)
+        state = json.loads((self.paths.record_dir / "snapshot.json").read_text(encoding="utf-8"))["files"]
+        self.assertEqual(state[HISTORY], _file_state(self.paths.snapshot_dir / HISTORY))
+        self.assertEqual(state[ARCHIVE], _file_state(self.paths.snapshot_dir / ARCHIVE))
+
+    def test_a_pc_snapshot_holding_phone_deletions_is_still_merged(self):
+        # Another PC took in a phone's records: what the phone removed keeps
+        # the phone's notation there, its files are named the PC's way.
+        foreign = "/storage/emulated/0/DCIM/퍼리/300_1.jpg" if os.name == "nt" else "C:\\Users\\pc\\사진\\300_1.jpg"
+        (self.output / "200_1.jpg").write_bytes(b"offline")
+        self.snapshot_from_elsewhere([("200", "200_1.jpg", str(self.output / "200_1.jpg"), ""),
+                                      ("300", "300_1.jpg", "", foreign)])
+        with closing(HistoryStore.for_storage(self.paths, protected=True)):
+            pass
+        self.assertEqual(count(self.paths.record_dir / ARCHIVE, "archive"), 2)
+        self.assertEqual(count(self.paths.record_dir / HISTORY), 3)
 
     def changed_archive_snapshot(self):
         self.earlier_version_records(["100"])
