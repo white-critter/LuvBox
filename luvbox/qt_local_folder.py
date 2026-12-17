@@ -1398,7 +1398,8 @@ class LocalFolderController(LibraryController):
                 if profile is not None:
                     with closing(profile):
                         profile.remove_scope_examples("local", folder_key(path))
-            except (OSError, LocalFolderError):
+            except Exception:
+                # Whatever went wrong is answered: without an answer the folder stays locked.
                 failed = True
             self._emit(generation, serial, "forget_folder", (path, removed, failed), "", None)
 

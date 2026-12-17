@@ -78,6 +78,20 @@ class DownloadStatusTests(unittest.TestCase):
         self.assertEqual(controller.savedCount, 0)
         self.assertEqual(notices, [])
 
+    def test_a_lost_connection_is_shown_until_it_is_back(self):
+        controller, service = self.controller()
+        service.pending.append({"type": "connection", "online": False, "job_id": 7})
+        controller._pump()
+        self.assertEqual(controller.status, "인터넷 연결이 끊겨 다시 연결되기를 기다립니다")
+        self.assertTrue(controller.running)
+        service.pending.append({"type": "connection", "online": True, "job_id": 7})
+        controller._pump()
+        self.assertEqual(controller.status, "저장 중입니다")
+        controller.stop()
+        service.pending.append({"type": "connection", "online": False, "job_id": 7})
+        controller._pump()
+        self.assertEqual(controller.status, "중단하는 중입니다")
+
     def test_finished_summary_stays_visible_after_a_clean_exit(self):
         controller, service = self.controller()
         service.pending.extend((

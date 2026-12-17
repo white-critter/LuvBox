@@ -220,10 +220,7 @@ class ApplicationController(QObject):
         self._scheduled_timer.start()
         identity = self._accounts.identity
         if identity:
-            self._account = identity["handle"]
-            locations = self._preferences.get("record_locations", {})
-            if isinstance(locations, dict) and isinstance(locations.get(self._account), str):
-                self._output = locations[self._account]
+            self._use_account(identity["handle"])
         self._load_library()
 
     @Property(str, constant=True)
@@ -545,9 +542,12 @@ class ApplicationController(QObject):
         account = value.strip().lstrip("@")[:15]
         if account == self._account:
             return
-        previous = self._account
+        previous_account, previous_output = self._account, self._output
         self._account = account
-        self._persist({"account": self._account}, rollback={"_account": ("account", previous)})
+        self._output = self._last_folder(account)
+        self._persist({"account": self._account, "output_dir": self._output},
+                      rollback={"_account": ("account", previous_account),
+                                "_output": ("output_dir", previous_output)})
         self._load_library()
         self._state_changed()
 
@@ -608,6 +608,33 @@ class ApplicationController(QObject):
         self.preferencesChanged.emit()
         self._state_changed()
 
+    def _last_folder(self, account):
+        """The folder this account saved to last; the one shown now when it saved to none yet."""
+        locations = self._preferences.get("record_locations", {})
+        try:
+            folder = locations.get(_normal_account(account)) if isinstance(locations, dict) else None
+        except ValueError:
+            folder = None
+        return folder if isinstance(folder, str) else self._output
+
+    def _use_account(self, handle):
+        """Show this account with its own folder.
+
+        For the account already shown the folder stays as it is: it can be one
+        chosen since the last save, and only the next save moves the records.
+        The settings on disk must name that account too: after a write that
+        failed, the folder shown is still the one of the account before.
+        """
+        def names(account):
+            try:
+                return _normal_account(str(account or "")) == handle
+            except ValueError:
+                return False
+
+        if not (names(self._account) and names(self._committed_preferences.get("account"))):
+            self._output = self._last_folder(handle)
+        self._account = handle
+
     def _account_changed(self):
         if self._closing:
             return
@@ -616,10 +643,7 @@ class ApplicationController(QObject):
         identity = self._accounts.identity
         if identity:
             previous_account, previous_output = self._account, self._output
-            self._account = identity["handle"]
-            locations = self._preferences.get("record_locations", {})
-            if isinstance(locations, dict) and isinstance(locations.get(self._account), str):
-                self._output = locations[self._account]
+            self._use_account(identity["handle"])
             preferences = {"account": self._account, "output_dir": self._output}
             browser_id = self._browser_setup.selectedBrowser
             if browser_id in {"chrome", "edge", "firefox"}:

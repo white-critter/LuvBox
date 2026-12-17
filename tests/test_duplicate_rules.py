@@ -269,6 +269,19 @@ class StoredGroupTests(unittest.TestCase):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             self.assertEqual(store.duplicate_rule(), "near")
 
+    def test_a_scan_without_the_save_folder_keeps_what_earlier_scans_found(self):
+        """A drive that is not connected looks like every photo deleted; the found groups were thrown away."""
+        repository = self.repository()
+        self.assertEqual(repository.scan_duplicates(1), 3)
+        away = self.root / "away"
+        self.paths.output_dir.rename(away)
+        with self.assertRaisesRegex(RuntimeError, "저장 폴더를 확인한 뒤 다시 시도해 주세요"):
+            repository.scan_duplicates(1)
+        away.rename(self.paths.output_dir)
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            self.assertEqual(store.duplicate_counts(), 3)
+            self.assertEqual(len(store.get_image_hashes()), 6)
+
     def test_exact_scan_skips_image_decoding_and_near_scan_fills_the_cache(self):
         with _photo(3) as original:
             original.save(self.files["301"], quality=95)

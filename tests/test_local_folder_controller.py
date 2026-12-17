@@ -273,6 +273,25 @@ class OpeningTests(FolderControllerCase):
         with closing(AiProfileStore()) as profile:
             self.assertEqual(profile.example_counts().get("고양이", (0, 0)), (0, 0))
 
+    def test_a_record_that_cannot_be_erased_whole_does_not_lock_the_folder(self):
+        """The shared AI data in use elsewhere ended the work without an answer: the folder never opened again."""
+        from luvbox.ai_profile import AiProfileError
+
+        other = self.base / "다른 폴더"
+        picture(other / "x.jpg")
+        self.open()
+        self.controller.openFolder(str(other))
+        self.settle()
+        forgotten = []
+        self.controller.folderForgotten.connect(forgotten.append)
+        with patch.object(AiProfileStore, "remove_scope_examples", side_effect=AiProfileError("사용 중입니다.")):
+            self.assertTrue(self.controller.forgetFolder(str(self.folder), True))
+            self.wait(lambda: forgotten, "answered")
+        self.assertIn("정리 기록을 지우지 못했습니다", self.controller.status)
+        self.assertTrue(self.controller.openFolder(str(self.folder)))
+        self.settle()
+        self.assertEqual(self.controller.folderPath, str(self.folder))
+
     def test_the_tab_starts_its_workers_only_when_a_folder_opens(self):
         """Made at every start of the program, the folder tab costs no thread until it is used."""
         import threading

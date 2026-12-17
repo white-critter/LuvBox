@@ -362,6 +362,9 @@ class DownloadController(QObject):
             self._size_skipped += 1
         elif kind == "failed":
             self._failed_media += 1
+        elif kind == "connection" and not self._stopping:
+            self._status = ("저장 중입니다" if event.get("online") is True
+                            else "인터넷 연결이 끊겨 다시 연결되기를 기다립니다")
         elif kind == "converting" and not self._stopping:
             self._status = "GIF를 변환하고 있습니다"
         elif kind == "review-request":

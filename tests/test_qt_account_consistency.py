@@ -159,6 +159,68 @@ class AccountSettingsConsistencyTests(unittest.TestCase):
         self.assertEqual(self.controller._committed_preferences["account"], "newaccount")
         self.assertEqual(self.controller.error, "")
 
+    def test_a_folder_chosen_but_not_saved_to_yet_stays_chosen(self):
+        """The records move with the next save; until then the choice must outlive a restart.
+
+        The window went back to the folder of the last save without a word, while
+        the settings kept the new one, so scheduled saves refused to run.
+        """
+        chosen = str(self.folder / "chosen")
+        self.controller.setOutputFolder(chosen)
+        self.wait(lambda: not self.controller.busy)
+        self.assertEqual(self.settings.values["output_dir"], chosen)
+        # The same account connected or selected again.
+        self.assertTrue(self.controller.accounts.selectAccount(self.old["user_id"]))
+        self.wait(lambda: not self.controller.busy)
+        self.assertEqual(self.controller.outputFolder, chosen)
+        self.assertEqual(self.settings.values["output_dir"], chosen)
+        # The program started again.
+        self.close()
+        self.controller = ApplicationController()
+        self.wait(lambda: not self.controller.busy and not self.controller.browserSetup.busy)
+        self.assertEqual(self.controller.outputFolder, chosen)
+        # Another account still opens the folder it saves to.
+        self.switch()
+        self.assertEqual(self.controller.outputFolder, str(self.folder / "new-output"))
+
+    def test_an_account_typed_before_it_is_connected_opens_its_own_folder(self):
+        """Its records would otherwise move into the folder of the account shown before."""
+        for account in (self.old, self.new):
+            login.remove_account(account["user_id"])
+        self.close()
+        self.controller = ApplicationController()
+        self.wait(lambda: not self.controller.busy and not self.controller.browserSetup.busy)
+        self.assertEqual(self.controller.outputFolder, str(self.folder / "old-output"))
+        self.controller.setAccount("newaccount")
+        self.wait(lambda: not self.controller.busy)
+        self.assertEqual(self.controller.outputFolder, str(self.folder / "new-output"))
+        self.assertEqual(self.settings.values["output_dir"], str(self.folder / "new-output"))
+        # What a finished connection does: the login is stored, read again, and the window told.
+        login.save_authenticated_session("synthetic-new-cookie", self.new)
+        self.controller.accounts._refresh()
+        self.controller.accounts.accountChanged.emit()
+        self.wait(lambda: not self.controller.busy)
+        self.assertEqual(self.controller.accounts.identity["handle"], "newaccount")
+        self.assertEqual(self.controller.outputFolder, str(self.folder / "new-output"))
+
+    def test_an_account_chosen_again_after_a_failed_write_opens_its_own_folder(self):
+        self.settings.fail_all = True
+        self.switch()
+        self.assertEqual(self.controller.outputFolder, str(self.folder / "old-output"))
+        self.settings.fail_all = False
+        self.switch()
+        self.assertEqual(self.controller.error, "")
+        self.assertEqual(self.controller.outputFolder, str(self.folder / "new-output"))
+        self.assertEqual(self.settings.values["output_dir"], str(self.folder / "new-output"))
+
+    def test_a_start_with_another_account_than_the_settings_opens_that_accounts_folder(self):
+        self.close()
+        login.select_account(self.new["user_id"])
+        self.controller = ApplicationController()
+        self.wait(lambda: not self.controller.busy and not self.controller.browserSetup.busy)
+        self.assertEqual(self.controller.account, "newaccount")
+        self.assertEqual(self.controller.outputFolder, str(self.folder / "new-output"))
+
     def test_mismatched_screen_identity_cannot_enable_save(self):
         self.switch()
         self.controller._account = "oldaccount"

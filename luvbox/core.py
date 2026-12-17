@@ -831,6 +831,12 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             time.sleep(min(remaining, 0.1))
         check_stop()
 
+    def connection_changed(online: bool) -> None:
+        emit({"type": "connection", "online": online})
+        emit({"type": "log", "level": "info" if online else "warning",
+              "message": "다시 연결되어 이어서 저장합니다." if online
+              else "인터넷 연결이 끊겨 다시 연결되기를 기다립니다."})
+
     def flush_tweet_texts():
         if tweet_texts and history is not None:
             batch = tweet_texts[:]
@@ -882,6 +888,7 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         # run, never the save. A 429 still leaves its cooldown for the next run,
         # and the guard never writes a shorter one over it later in this run.
         failure, until, refused = guard.failure, guard.until, guard.refused
+        guard.optional = True
         try:
             if unsaved_previews is None:
                 from .unsaved_preview import UnsavedPreviews
@@ -894,10 +901,12 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         except Exception:
             pass
         finally:
+            guard.optional = False
             if (guard.failure, guard.until) != (failure, until):
                 previews_stopped = True
                 preview_limited = preview_limited or guard.until != until
                 guard.failure, guard.until, guard.refused = failure, until, refused
+                guard.cut_off = False
 
     def remember_unsaved():
         """Write the unsaved list once at the end; False when it could not be written."""
@@ -1598,6 +1607,10 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             else:
                 guard.refused = 0
                 result = super().download(url)
+                while guard.cut_off and guard.wait_for_connection():
+                    # The connection broke inside this file. The same address is
+                    # asked for what is still missing; the rest is in the .part file.
+                    result = super().download(url)
             if guard.failure:
                 if guard.refused and not targets:
                     # The host refused this very media, or failed on it. The
@@ -1974,6 +1987,7 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         check_gallery_hooks()
         check_stop()
         guard = AccountGuard(normalized.account, sleep=sleep)
+        guard.on_connection = connection_changed
         handler.guard = guard
         guard.acquire()
         output_guard = OutputGuard(normalized.output_dir)

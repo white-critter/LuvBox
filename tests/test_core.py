@@ -1189,12 +1189,15 @@ class CoreTests(unittest.TestCase):
             response.iter_content = broken_content
             events = []
             with self.subTest(fail_on_header=fail_on_header), \
+                    patch("luvbox.protection.RECONNECT_WAITS", (0.0, 0.0)), \
                     patch.object(FakeLikesExtractor, "items", items), \
                     patch("gallery_dl.extractor.find", side_effect=lambda url: FakeLikesExtractor(url, [])), \
                     patch("gallery_dl.downloader.find", return_value=HttpDownloader), \
                     patch("requests.Session.send", return_value=response) as send:
                 result = run_worker(self.options, events.append)
-            self.assertEqual(send.call_count, 1)
+            # The same address after each wait, never the other size or the next photo.
+            self.assertEqual([call.args[0].url for call in send.call_args_list],
+                             ["https://pbs.twimg.com/media/original?name=orig"] * 3)
             self.assertNotEqual(result, 0)
             self.assertEqual(events[-1]["saved"], 0)
             self.assertEqual(events[-1]["skipped"], 1)

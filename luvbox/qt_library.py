@@ -24,7 +24,7 @@ from .history import HistoryStore, ReadOnlyHistory, _normalize_tag, page_cursor
 from .preview import Thumbnail, thumbnail
 from .qt_gallery import GalleryModel, SafeThumbnailProvider
 from .recycling import file_signature
-from .storage import records_root, resolve_storage
+from .storage import records_root, resolve_storage, saved_media_missing
 from .thumbcache import cloud_only
 from .user_errors import UserFacingError, UserRuntimeError, safe_ui_error
 
@@ -716,6 +716,9 @@ class LibraryRepository:
                 raise ScanCancelled(_CATALOG_MOVED)
 
         try:
+            if saved_media_missing(request.location()):
+                # Every photo would look deleted, and what earlier scans found be thrown away.
+                raise FileNotFoundError("save folder")
             with closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
                 store._folder_cache = {}
                 cached = store.get_image_hashes(include_signatures=True)

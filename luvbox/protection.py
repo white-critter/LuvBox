@@ -18,7 +18,8 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from requests.exceptions import RequestException
+from requests.exceptions import ChunkedEncodingError, RequestException, Timeout
+from requests.exceptions import ConnectionError as NoConnection
 
 from .file_mutex import replace_file
 from .user_errors import UserFacingError
@@ -27,6 +28,14 @@ from .user_errors import UserFacingError
 API_INTERVAL = 10.0
 MEDIA_INTERVAL = 2.0
 DEFAULT_COOLDOWN = 15 * 60
+# A connection that breaks during a save (a phone changing networks, a router
+# starting again) is waited for this long before each further try of the same
+# request, then the save stops. Each wait stays below the 30 seconds that the
+# save's sleep takes for a request limit.
+RECONNECT_WAITS = (5.0, 10.0, 20.0, 25.0)
+# No reply, or one that broke off. Any whole reply of the server is judged by
+# inspect_response and never asked for again.
+_LOST = (NoConnection, Timeout, ChunkedEncodingError)
 _KOREA = timezone(timedelta(hours=9))
 _STATE_HELP = "저장 대기 상태를 확인하지 못해 중단했습니다. Windows 사용자 폴더의 권한을 확인해 주세요."
 _BUSY_HELP = "같은 X 계정으로 다른 저장이 진행 중입니다. 예약한 자동 저장일 수 있으니 끝난 뒤 다시 시도해 주세요."
@@ -34,6 +43,8 @@ _AUTH_HELP = "X가 로그인 또는 접근을 거부해 중단했습니다. X에
 _LOCKED_HELP = "X가 계정 잠금 또는 추가 인증을 알려 중단했습니다. X에서 직접 계정 상태를 확인하고 인증을 완료해 주세요."
 _API_ERROR_HELP = "X 목록 서버 오류로 멈췄습니다. 잠시 후 다시 실행해 주세요."
 _MEDIA_ERROR_HELP = "사진 서버 접근·연결 오류로 멈췄습니다. 잠시 후 다시 실행해 주세요."
+_API_LOST_HELP = "X 목록 서버에 연결하지 못해 멈췄습니다. 인터넷 연결을 확인한 뒤 다시 실행해 주세요."
+_MEDIA_LOST_HELP = "사진 서버에 연결하지 못해 멈췄습니다. 인터넷 연결을 확인한 뒤 다시 실행해 주세요."
 _RESUME_ERROR_HELP = ("서버가 이어받기를 거부해 멈췄습니다. 받다 만 임시 파일(.part)은 남겨 두었습니다. "
                       "계속 실패하면 저장 폴더에서 해당 .part 파일만 지우고 다시 실행해 주세요.")
 
@@ -106,6 +117,16 @@ class AccountGuard:
         # other than 404, 416 and 429, or a 5xx), else 0. The save tells a
         # refusal of the file itself from a server error by this status.
         self.refused = 0
+        # The body of a media reply broke off. The save may go on with the same
+        # file after wait_for_connection().
+        self.cut_off = False
+        # Set while a request the save can do without is made: it is not waited for.
+        self.optional = False
+        # Told False when a lost connection is first waited for, True at the next reply.
+        self.on_connection = lambda online: None
+        self._answered = False
+        self._waiting = False
+        self._lost = 0
         self._lock_file = None
         self._last_send = {}
         self._last_limit_headers = {}
@@ -136,6 +157,10 @@ class AccountGuard:
         self.until = 0.0
         self.recorded_until = 0.0
         self.refused = 0
+        self.cut_off = False
+        self._answered = False
+        self._waiting = False
+        self._lost = 0
         fp = None
         try:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -192,7 +217,25 @@ class AccountGuard:
 
     def mark_media_error(self) -> None:
         """Remember a streamed-body failure before gallery-dl considers fallback."""
-        self.failure = _MEDIA_ERROR_HELP
+        self.failure = _MEDIA_LOST_HELP
+        self.cut_off = True
+
+    def wait_for_connection(self) -> bool:
+        """Wait before the request that was lost is sent again; False when the save should end.
+
+        Only a connection that worked earlier in this run is waited for: with
+        none at all, the person is told at once.
+        """
+        if self.optional or not self._answered or self._lost >= len(RECONNECT_WAITS):
+            return False
+        wait = RECONNECT_WAITS[self._lost]
+        self._lost += 1
+        self.failure, self.cut_off = "", False
+        if not self._waiting:
+            self._waiting = True
+            self.on_connection(False)
+        self.sleep(wait, "reconnect")
+        return True
 
     def protect_media_body(self, response) -> None:
         # HTTP headers have arrived, but stream=True defers network reads. This
@@ -206,6 +249,9 @@ class AccountGuard:
             except RequestException:
                 self.mark_media_error()
                 raise
+            # Only a body read to its end: one that breaks off after its first
+            # bytes every time must not be asked for without end.
+            self._lost = 0
 
         response.iter_content = protected_content
 
@@ -306,26 +352,39 @@ class AccountGuard:
         original_send = session.send
 
         def protected_send(request, **kwargs):
-            self.ensure_allowed()
             role = _role(request.url)
             interval = MEDIA_INTERVAL if role == "media" else API_INTERVAL
-            previous = self._last_send.get(role)
-            if previous is not None:
-                wait = interval - (time.monotonic() - previous)
-                if wait > 0:
-                    self.sleep(wait, "request-protection")
-            self.ensure_allowed()
-            self._last_send[role] = time.monotonic()
-            try:
-                response = original_send(request, **kwargs)
-            except RequestException:
-                # A media network failure must not quietly trigger alternative
-                # size requests through gallery-dl's fallback loop.
-                self.failure = _MEDIA_ERROR_HELP if role == "media" else _API_ERROR_HELP
-                raise ProtectionError(self.failure) from None
+            while True:
+                self.ensure_allowed()
+                previous = self._last_send.get(role)
+                if previous is not None:
+                    wait = interval - (time.monotonic() - previous)
+                    if wait > 0:
+                        self.sleep(wait, "request-protection")
+                self.ensure_allowed()
+                self._last_send[role] = time.monotonic()
+                try:
+                    response = original_send(request, **kwargs)
+                    break
+                except _LOST:
+                    # The same request once more, never an alternative size
+                    # through gallery-dl's fallback loop.
+                    if self.wait_for_connection():
+                        continue
+                    self.failure = _MEDIA_LOST_HELP if role == "media" else _API_LOST_HELP
+                    raise ProtectionError(self.failure) from None
+                except RequestException:
+                    self.failure = _MEDIA_ERROR_HELP if role == "media" else _API_ERROR_HELP
+                    raise ProtectionError(self.failure) from None
+            self._answered = True
+            if self._waiting:
+                self._waiting = False
+                self.on_connection(True)
             self.inspect_response(response, role)
             if role == "media":
                 self.protect_media_body(response)
+            else:
+                self._lost = 0
             return response
 
         session.send = protected_send
