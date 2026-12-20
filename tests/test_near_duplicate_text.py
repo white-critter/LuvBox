@@ -395,7 +395,7 @@ class LibraryTests(unittest.TestCase):
         rows = self.copies(["200", "201"])
         self.assertEqual({row["tweet_id"]: bool(row.get("_copy_near")) for row in rows}, {"200": False, "201": True})
         summary = _summary(rows)
-        self.assertIn("‘비슷함’ 1장은 ‘비교’에서", summary)
+        self.assertIn("‘비슷함’ 1장은 그대로 둡니다. ‘비슷함 차례로 비교’로 한 장씩 보낼 수 있습니다.", summary)
         result = self.delete(rows)
         self.assertEqual((result["recycled"], result["protected"]), (1, 1))
         self.assertFalse(self.files["200"].exists())

@@ -3226,6 +3226,34 @@ class LibraryController(QObject):
         """Which of these keys the duplicate view shows as '비슷함' (ManagementController routes them)."""
         return [key for key in keys if self._alike(key)]
 
+    def loadedAlikeKeys(self):
+        """Every '비슷함' photo the duplicate view has loaded, in the order shown."""
+        if not self._duplicate_only:
+            return []
+        return [row["key"] for row in self.model._rows if self._alike(row.get("key"))]
+
+    @Property(int, notify=duplicateGroupsChanged)
+    def alikeCount(self):
+        """How many '비슷함' photos the cards on screen hold."""
+        return sum(1 for group in self._duplicate_groups for item in group["items"]
+                   if not item["keeper"] and not item["copy"] and not item["missing"])
+
+    def listSettled(self):
+        """The list is not being read: what it shows is what is there."""
+        return not self.model.busy and self._duplicate_hold is None
+
+    def presentKey(self, key):
+        """The key a photo of this list has now, after the list was read again; "" when it is not listed.
+
+        A key starts with the number of the reading it came from ("g<n>_"), so
+        every key changes when files were put away. The rest names the photo.
+        """
+        match = re.fullmatch(r"g[0-9]+_(.+)", key) if isinstance(key, str) else None
+        if match is None:
+            return ""
+        present = f"g{self._generation}_{match[1]}"
+        return present if present in self.model._keys else ""
+
     def removeDeleted(self, keys):
         """Take recycled files out of the shown list without reloading it.
 

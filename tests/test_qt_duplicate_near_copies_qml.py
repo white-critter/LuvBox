@@ -298,7 +298,7 @@ def scene(shots=None):
         wait(lambda: confirmation.property("visible"), "delete confirmation")
         summary = find("deleteSummaryText").property("text")
         assert "같은 파일이 남는 경우에만" in summary, summary
-        assert "‘비슷함’ 1장은 ‘비교’에서" in summary, summary
+        assert "‘비슷함’ 1장은 그대로 둡니다. ‘비슷함 차례로 비교’로 한 장씩 보낼 수 있습니다." in summary, summary
         shot("4-confirmation")
         click("confirmRecycle")
         wait(lambda: not controller.management.mutating and not model.busy and not library.duplicatesSettling

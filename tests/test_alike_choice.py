@@ -5,8 +5,8 @@ after a person looked at it beside the photo its group keeps. Before this the
 comparison opened only from the preview: picked with its check box and sent
 with "휴지통으로" or Delete, the photo went the copies' way, where it always
 stays, and nothing moved. One such photo picked alone now opens the
-comparison; several picked alone are told to go one at a time, before any
-confirmation; mixed with copies, the copies go as before and it stays.
+comparison; several picked alone are compared one after another
+(test_alike_series); mixed with copies, the copies go as before and it stays.
 
 The library is a stand-in that says which keys are '비슷함' and records which
 check was asked for; the routing is ManagementController's.
@@ -78,15 +78,15 @@ class AlikeChoiceTests(unittest.TestCase):
         self.assertEqual(self.requested, [True])
         self.assertEqual(self.management.deleteAlike["alike"]["name"], "g1_flat_502_1_photo")
 
-    def test_several_similar_photos_picked_alone_are_told_to_go_one_at_a_time(self):
+    def test_several_similar_photos_picked_alone_open_the_comparison_of_the_first(self):
+        # They used to be turned away with "one at a time". The rounds are in test_alike_series.
         self.start(alike={"g1_flat_502_1_photo", "g1_flat_602_1_photo"})
         self.management.prepareDelete(["g1_flat_502_1_photo", "g1_flat_602_1_photo"])
-        self.app.processEvents()
-        self.assertEqual(self.library.asked, [])
-        self.assertEqual(self.requested, [])
-        self.assertFalse(self.management.mutating)
-        self.assertIn("한 장씩", self.management.error)
-        self.assertIn("비교", self.management.error)
+        self.settle()
+        self.assertEqual(self.library.asked, [("compare", "g1_flat_502_1_photo")])
+        self.assertEqual(self.requested, [True])
+        self.assertEqual(self.management.error, "")
+        self.assertEqual((self.management.comparePosition, self.management.compareTotal), (1, 2))
 
     def test_mixed_with_copies_the_copies_go_the_copies_way(self):
         self.start(alike={"g1_flat_502_1_photo"})

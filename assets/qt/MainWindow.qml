@@ -1907,7 +1907,7 @@ ApplicationWindow {
                                     },
                                     DuplicateHelpRow {
                                         badge: "비슷함"; badgeColor: Theme.lineStrong
-                                        text: "크기·화질만 다른 같은 사진입니다. ‘비교’에서 한 장씩 정리하세요."
+                                        text: "크기·화질만 다릅니다. ‘비슷함 차례로 비교’로 정리하세요."
                                     },
                                     DuplicateHelpRow {
                                         badge: "중복 아님"; badgeColor: Theme.raised
@@ -1930,7 +1930,7 @@ ApplicationWindow {
                             id: duplicateStripButtons
                             // In a narrow window the two "중복 아님" buttons take a line of their own
                             // instead of running past the card's edge.
-                            columns: duplicateStripLayout.width < 920 ? 3 : 5
+                            columns: duplicateStripLayout.width < 920 ? 3 : 6
                             columnSpacing: Theme.gapSmall
                             rowSpacing: Theme.gapSmall
                             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
@@ -1980,6 +1980,20 @@ ApplicationWindow {
                                     window.app.library.selectDuplicateCopies()
                                     window.flashNotice(window.app.library.status)
                                 }
+                            }
+                            FlatButton {
+                                // Only with '비슷함' photos on the cards: each is shown beside the photo
+                                // its group keeps, one after another, and sent or kept there.
+                                objectName: "galleryCompareAlike"
+                                focusPolicy: Qt.TabFocus
+                                visible: !!window.app && window.app.library.alikeCount > 0
+                                enabled: !!window.app && !window.app.busy && !window.app.library.filesLocked
+                                    && !window.app.library.duplicatesSettling && !window.app.management.mutating
+                                tip: window.app && window.app.library.filesLocked
+                                    ? window.app.library.holdReason
+                                    : "불러온 ‘비슷함’ 사진을 남길 사진과 한 장씩 비교"
+                                text: "비슷함 차례로 비교"
+                                onClicked: window.app.management.compareAlike()
                             }
                             // "중복 아님" marks: take the last one back, or forget them all.
                             FlatButton {
