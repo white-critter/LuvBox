@@ -1,4 +1,5 @@
 """Run history merges the app-wide ledger with runs only a catalog remembers."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -92,6 +93,34 @@ class RunHistoryTests(unittest.TestCase):
         self.assertEqual((first['total'], first['pages'], len(first['rows'])), (PAGE_SIZE + 3, 2, PAGE_SIZE))
         self.assertEqual((last['page'], len(last['rows'])), (1, 3))
         self.assertGreater(first['rows'][0]['started_at'], last['rows'][-1]['started_at'])
+
+    def two_catalog_runs(self):
+        """This PC's save and one a phone made; gives the phone's start."""
+        for saved in (3, 1082):
+            self.store.finish_run(self.store.start_run('flat'), 'finished', saved=saved)
+        return self.store._db.execute("SELECT started_at FROM runs WHERE saved=1082").fetchone()[0]
+
+    def note(self, value):
+        with self.store._db:
+            self.store._db.execute("INSERT OR REPLACE INTO catalog_meta(key,value) VALUES ('record_share',?)",
+                                   (value,))
+
+    def test_saves_that_came_in_with_a_phones_records_stay_off_this_pcs_list(self):
+        # Versions 1.14.0 to 1.14.3 took in a phone's records and noted which saves were the phone's.
+        started = self.two_catalog_runs()
+        self.assertEqual(sorted(row['saved'] for row in run_page(self.paths)['rows']), [3, 1082])
+        self.note(json.dumps({'version': 1, 'imported': {'device': 'time'}, 'refused': [],
+                              'runs': [['flat', started], ['author', started]]}))
+        self.assertEqual([row['saved'] for row in run_page(self.paths)['rows']], [3])
+
+    def test_a_note_that_cannot_be_read_hides_nothing(self):
+        started = self.two_catalog_runs()
+        for value in ('{', '[]', 'null', json.dumps({'version': 2, 'runs': [['flat', started]]}),
+                      json.dumps({'version': 1, 'runs': {'flat': started}}),
+                      json.dumps({'version': 1, 'runs': [['flat'], ['flat', started, 'more'], [1, started], 'flat']})):
+            with self.subTest(value=value):
+                self.note(value)
+                self.assertEqual(sorted(row['saved'] for row in run_page(self.paths)['rows']), [3, 1082])
 
 
 if __name__ == '__main__':

@@ -361,7 +361,6 @@ def _options_from_settings(settings: dict, full: bool):
         # This worker is unattended; GUI confirmation preferences never apply.
         confirm_each=False,
         unsaved_previews=True,
-        record_device="PC",
     ).validate()
 
 

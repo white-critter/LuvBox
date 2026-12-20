@@ -243,7 +243,7 @@ class LocalRecordTests(unittest.TestCase):
         written_later(self.paths.snapshot_dir / ARCHIVE, other)
 
     def test_a_snapshot_from_the_other_kind_of_device_is_left_alone(self):
-        # A phone names its files its own way; its records come in through a record file only.
+        # A phone names its files its own way; its records are not taken in.
         place = "/storage/emulated/0/DCIM/퍼리/200_1.jpg" if os.name == "nt" else "C:\\Users\\pc\\사진\\200_1.jpg"
         self.snapshot_from_elsewhere([("200", "200_1.jpg", place, "")])
         for _ in range(2):
@@ -254,6 +254,21 @@ class LocalRecordTests(unittest.TestCase):
         state = json.loads((self.paths.record_dir / "snapshot.json").read_text(encoding="utf-8"))["files"]
         self.assertEqual(state[HISTORY], _file_state(self.paths.snapshot_dir / HISTORY))
         self.assertEqual(state[ARCHIVE], _file_state(self.paths.snapshot_dir / ARCHIVE))
+
+    def test_a_place_in_the_other_notation(self):
+        from luvbox.storage import _in_other_notation
+        phone = "/storage/emulated/0/DCIM/퍼리/a_1_1.jpg"
+        pc = ("D:\\Google Drive\\사진\\a_1_1.jpg", "d:/사진/a_1_1.jpg", "\\\\server\\share\\a_1_1.jpg")
+        if os.name == "nt":
+            self.assertTrue(_in_other_notation(phone))
+            for place in pc:
+                self.assertFalse(_in_other_notation(place), place)
+        else:
+            self.assertFalse(_in_other_notation(phone))
+            for place in pc:
+                self.assertTrue(_in_other_notation(place), place)
+        for nothing in ("", "relative\\a_1_1.jpg", None, 5):
+            self.assertFalse(_in_other_notation(nothing), nothing)
 
     def test_a_pc_snapshot_holding_phone_deletions_is_still_merged(self):
         # Another PC took in a phone's records: what the phone removed keeps

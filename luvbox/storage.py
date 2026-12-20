@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import string
 import tempfile
 import hashlib
 import json
@@ -365,7 +366,7 @@ def _merge_changed_snapshot(paths: StoragePaths) -> set[str]:
             elsewhere = _from_other_kind_of_device(paths)
         if elsewhere:
             # Seen, so the next save does not look again; that device's
-            # records come in through its visible record file only.
+            # records are not taken in.
             state[name] = current
             changed = True
             continue
@@ -408,10 +409,10 @@ def _from_other_kind_of_device(paths: StoragePaths) -> bool:
     A phone's records, merged as they are, would leave this PC records of
     files under places it cannot open. Only places of present files count:
     a removed record keeps the notation of the device that removed it, also
-    in a PC's own copy once it has taken in a phone's records. A copy that
-    cannot be read is left to the merge, which knows what to do with it.
+    in a PC's own copy that took in a phone's records (versions 1.14.0 to
+    1.14.3 did). A copy that cannot be read is left to the merge, which
+    knows what to do with it.
     """
-    from .record_share_rules import in_other_notation, local_style
     shared = _snapshot_source(paths, _HISTORY_DB)
     if shared is None:
         return False
@@ -421,8 +422,20 @@ def _from_other_kind_of_device(paths: StoragePaths) -> bool:
             places = [path for (path,) in db.execute("SELECT path FROM media WHERE path!='' LIMIT 200")]
     except (OSError, sqlite3.Error, ValueError):
         return False
-    style = local_style()
-    return any(in_other_notation(path, style) for path in places)
+    return any(_in_other_notation(path) for path in places)
+
+
+def _in_other_notation(raw) -> bool:
+    """An absolute place written the way the other kind of device writes it.
+
+    Plain string checks, never ``os.path``: the place is another system's.
+    """
+    if not isinstance(raw, str):
+        return False
+    if os.name == "nt":
+        return raw.startswith("/")
+    return raw.startswith("\\\\") or (len(raw) >= 3 and raw[0] in string.ascii_letters
+                                      and raw[1] == ":" and raw[2] in "\\/")
 
 
 def _replace_snapshot(source: Path, paths: StoragePaths, name: str, expected: list[int] | None) -> None:

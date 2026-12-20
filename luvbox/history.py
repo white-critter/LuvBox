@@ -1462,6 +1462,7 @@ class HistoryStore:
             if imported is not None and not refresh:
                 self._restore_known_paths()
                 self._release_restored_choices()
+                self._settle_gone_records()
                 return {"imported": False, "records": 0, "warnings": []}
             return self._import_legacy(refresh)
         finally:
@@ -1758,6 +1759,80 @@ class HistoryStore:
                     "UPDATE missing_choices SET ignored=0,updated_at=? "
                     "WHERE tweet_id=? AND num=? AND media_type=? AND ignored=1 AND updated_at=?",
                     [(stamp, *values) for values in released])
+
+    def _settle_gone_records(self) -> None:
+        """Put away records that name a missing file when nothing can be decided about them.
+
+        A record whose file is gone is a '파일 없음' tile, and the missing-file
+        list offers it for download or exclusion unless the person excluded
+        the media already or the media is present under another record. A
+        record can name a missing file in both of those cases: a list merged
+        from another device or PC names files that never came here. Such a
+        tile stayed in the gallery with nothing to be done about it.
+
+        The record gives up its place as a file found under another layout
+        makes the old record do (``_leave_moved_records``, which takes what
+        the person set on the photo to the record that has the file), or
+        else as an exclusion does. It keeps its last location, so a file that
+        comes back is connected again. Only a path in the current media folder that is verifiably gone
+        is cleared: a former folder, a drive that is not connected and a media
+        folder that is missing altogether keep every place. The person's
+        choices are not changed, and a missing file that is neither excluded
+        nor present elsewhere stays a tile to decide about.
+        """
+        try:
+            if not self.media_dir.is_dir():
+                return
+        except OSError:
+            return
+
+        def gone(path: str) -> bool:
+            if os.path.lexists(path):
+                return False  # one look settles the usual case, a file that is there
+            return self.is_download_path(path) and self._deletion_path_absent(path)
+
+        # First a media with records under two layouts that name different
+        # files, one here and one gone, whether or not the media is excluded.
+        # Usually both are there (two real copies), and nothing is written.
+        # CROSS JOIN keeps this order, each record looking its others up by
+        # key: left to choose, SQLite read the whole table for every record
+        # (80 seconds for 14,000 records).
+        present = []
+        for row in self._db.execute(
+                "SELECT media.folder_mode,media.tweet_id,media.num,media.media_type,media.path,"
+                "other.path AS other_path FROM media CROSS JOIN media AS other "
+                f"ON other.folder_mode IN {_MODE_LIST} AND other.tweet_id=media.tweet_id AND other.num=media.num "
+                "AND other.media_type=media.media_type AND other.folder_mode!=media.folder_mode "
+                f"WHERE media.path!='' AND other.path!='' AND other.path!=media.path{_SAME_TEXT}").fetchall():
+            if self._file_key(row["other_path"]) == self._file_key(row["path"]) or not gone(row["other_path"]):
+                continue
+            try:
+                found, size, _name = self._file(row["path"])
+            except (HistoryError, OSError, ValueError):
+                continue
+            if found and size is not None:
+                present.append({key: row[key] for key in ("folder_mode", "tweet_id", "num", "media_type", "path")})
+        self._write_batches(present, self._leave_moved_records)
+        # Then the records of an excluded media that still name a missing file.
+        excluded = [tuple(row) for row in self._db.execute(
+            "SELECT media.folder_mode,media.tweet_id,media.num,media.media_type,media.path FROM media "
+            "JOIN missing_choices ON missing_choices.tweet_id=media.tweet_id AND missing_choices.num=media.num "
+            "AND missing_choices.media_type=media.media_type "
+            "WHERE missing_choices.ignored=1 AND media.path!=''").fetchall() if gone(row["path"])]
+
+        def put_away(record):
+            stamp = _now()
+            if self._db.execute(
+                    "UPDATE media SET last_path=path,missing_since=?,path='',filesize=NULL,updated_at=? "
+                    "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND path=?",
+                    (stamp, stamp, *record)).rowcount:
+                for table in ("image_hashes", "ai_unreadable"):
+                    if self._has_table(table):
+                        self._db.execute(
+                            "DELETE FROM " + table + " WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
+                            record[:4])
+
+        self._write_batches(excluded, put_away)
 
     @staticmethod
     def _file_key(path: str) -> str:
