@@ -541,6 +541,19 @@ def _observe_authentication(session, notify) -> None:
 
 # Worker aborts that end a run regardless of which post was being handled.
 _FATAL_TERMS = ("history store unavailable", "unsafe", "download archive unavailable")
+# Before its first list request the engine reads four things from a page of X.
+# These are its own lines for each one it did not find: X changed that page (or
+# sent another one), and every request of this run would fail the same way. What
+# it reports next is only a consequence, such as "not found" for a script whose
+# name it could not read, which used to be told as a missing account (1.14.1).
+_PREPARATION_TERMS = ("failed to extract 'twitter-site-verification' key", "failed to extract 'ondemand.s.",
+                      "failed to extract key_byte indices", "failed to extract animation frame data")
+_SITE_CHANGED = ("X가 평소와 다른 화면을 보내 목록을 읽지 못했습니다. "
+                 "잠시 뒤 다시 해 보고, 계속되면 LuvBox를 새 버전으로 업데이트해 주세요.")
+# The engine repeats every error text of an X reply in quotes, also for a reply
+# it then goes on with, and a reply that is no list at all is repeated whole.
+# (A withheld post's notice ends with its id; an age notice is in double quotes.)
+_ERROR_TEXT_ECHO = re.compile(r"'.*'", re.S)
 
 
 class _GalleryLogHandler(logging.Handler):
@@ -561,6 +574,7 @@ class _GalleryLogHandler(logging.Handler):
         self.auth_state = ""
         self.error_kind = ""
         self.guard = None
+        self._page_changed = False
 
     def emit(self, record: logging.LogRecord) -> None:
         # INFO can contain URLs, arbitrary server text or other user metadata.
@@ -569,6 +583,12 @@ class _GalleryLogHandler(logging.Handler):
             return
         raw = record.getMessage()
         if raw == "media size exceeded":
+            return
+        if record.name == "twitter" and record.levelno == logging.WARNING and _ERROR_TEXT_ECHO.fullmatch(raw):
+            # No diagnosis: a post X leaves out of a list comes with such a text
+            # ("Authorization: Denied by …") and the list is still read. What a
+            # reply means is told by the request protection, or by the error the
+            # engine raises for it, which is logged after this line.
             return
         text = raw.lower()
         if record.name == "download" and text.startswith("failed to download "):
@@ -590,6 +610,13 @@ class _GalleryLogHandler(logging.Handler):
         notice = _skipped_post_notice(raw) if record.levelno < logging.ERROR else ""
         if notice:
             level, message, priority = "info", notice, 0
+        elif record.name == "twitter" and record.levelno >= logging.ERROR and text.startswith(_PREPARATION_TERMS):
+            # Above an ordinary error, below a cause the user can act on (login, limit, storage).
+            level, message, priority = "error", _SITE_CHANGED, 2
+            self.fatal = self._page_changed = True
+            if self._error_priority > priority:
+                # Sent to the login page, for one: that cause is already told.
+                return
         else:
             if _RATE_TERMS.search(text):
                 self.rate_limited = True
@@ -600,7 +627,7 @@ class _GalleryLogHandler(logging.Handler):
                         else 1 if record.levelno >= logging.ERROR else 0)
             if priority == 3:
                 self.fatal = True
-            elif self.per_tweet:
+            elif self._page_changed or self.per_tweet:
                 return
         if priority and priority >= self._error_priority:
             self.last_error = message

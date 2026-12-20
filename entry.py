@@ -60,7 +60,7 @@ def _check_download_start() -> dict:
                                     for part in request.headers.get("Cookie", "").split(";")
                                     if "=" in part)
             if (request.method != "GET" or url.scheme != "https" or url.hostname != "x.com"
-                    or url.path != "/home" or not cookies_loaded
+                    or url.path != "/i/jf/" or not cookies_loaded
                     or prepared_cookies.get("auth_token") != auth
                     or prepared_cookies.get("ct0") != csrf):
                 raise NetworkBlocked()
