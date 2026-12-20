@@ -4,8 +4,6 @@
 
 **[최신 LuvBox.exe 받기](https://github.com/white-critter/LuvBox/releases/latest/download/LuvBox.exe)** · Windows 10·11 (64비트) · 설치 없이 실행
 
-폰에서 쓰려면 [LuvBox 안드로이드](https://github.com/white-critter/LuvBox-Android#readme)를 받으세요.
-
 ![LuvBox 갤러리에서 사진을 검색하고 즐겨찾기와 태그로 걸러 보는 화면](docs/images/gallery.png)
 
 ## 할 수 있는 일
