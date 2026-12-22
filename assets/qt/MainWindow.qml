@@ -471,6 +471,13 @@ ApplicationWindow {
 
     // Apply one changed filter and keep the others as they are applied now.
     // A date range stays in order: the date just chosen wins over the other end.
+    function recentDays(days) {
+        datePickerPopup.close()
+        const today = new Date()
+        const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - days + 1, 12)
+        applyFilters({ from: Qt.formatDate(start, "yyyy-MM-dd"), to: Qt.formatDate(today, "yyyy-MM-dd") })
+    }
+
     function applyFilters(changes) {
         if (!app)
             return
@@ -870,12 +877,29 @@ ApplicationWindow {
                     x: Math.max(0, (saveScroll.availableWidth - width) / 2)
                     y: 4
                     spacing: Theme.gapLarge
-                    ColumnLayout {
+                    RowLayout {
                         Layout.fillWidth: true
                         Layout.topMargin: Theme.gapSmall
-                        spacing: Theme.gapTiny
-                        Label { text: "사진 저장"; font.pixelSize: Theme.fontTitle; font.bold: true }
-                        Label { text: "좋아요한 사진과 영상을 내 폴더에."; color: Theme.textMuted }
+                        spacing: Theme.gap
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.gapTiny
+                            Label { text: "사진 저장"; font.pixelSize: Theme.fontTitle; font.bold: true }
+                            Label {
+                                objectName: "savePlanSummary"
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: Theme.textMuted
+                                text: preferencesDialog.saveSummary
+                            }
+                        }
+                        FlatButton {
+                            objectName: "saveOptionsButton"
+                            text: "저장 옵션"
+                            tone: "chip"
+                            tip: "저장할 종류와 폴더 구성, 확인 범위를 바꿉니다."
+                            onClicked: window.openPreferences()
+                        }
                     }
                     Frame {
                         Layout.fillWidth: true
@@ -885,7 +909,7 @@ ApplicationWindow {
                         ColumnLayout {
                             width: parent.width
                             spacing: Theme.gapSmall
-                            Label { text: "X 계정"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
+                            Label { text: "1. X 계정"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.gapSmall
@@ -963,7 +987,7 @@ ApplicationWindow {
                                 implicitHeight: 1
                                 color: Theme.line
                             }
-                            Label { text: "저장 위치"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
+                            Label { text: "2. 저장 위치"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.gapSmall
@@ -971,7 +995,7 @@ ApplicationWindow {
                                     id: outputFolderLabel
                                     Layout.fillWidth: true
                                     text: window.app && window.app.outputFolder.length > 0
-                                        ? window.app.outputFolder : "저장할 폴더를 선택해 주세요"
+                                        ? window.app.outputFolderDisplay : "저장할 폴더를 선택해 주세요"
                                     color: window.app && window.app.outputFolder.length > 0
                                         ? Theme.text : Theme.textMuted
                                     textFormat: Text.PlainText
@@ -1101,7 +1125,7 @@ ApplicationWindow {
                                     if (!window.app || window.app.operationBusy)
                                         return ""
                                     if (!window.app.accounts.connected)
-                                        return "저장하려면 먼저 X 계정을 연결해 주세요."
+                                        return "‘X 연결’을 눌러 좋아요를 저장할 X 계정을 선택하세요."
                                     if (!window.app.outputFolder.length)
                                         return "저장할 폴더를 선택해 주세요."
                                     const handle = window.app.accounts.identity.handle
@@ -1391,8 +1415,7 @@ ApplicationWindow {
                             tone: "chip"
                             width: implicitWidth
                             // Worth a look: failures and files that are gone. Exclusions were chosen.
-                            readonly property int attention: window.app
-                                ? window.app.records.unsavedCount + window.app.records.missingCount : 0
+                            readonly property int attention: window.app ? window.app.records.attentionCount : 0
                             visible: !!window.app && (attention > 0 || window.app.records.excludedCount > 0)
                             text: attention > 0 ? "저장 못 한 미디어 " + attention.toLocaleString() : "저장 못 한 미디어"
                             Accessible.name: "저장 못 한 미디어 보기"
@@ -2445,6 +2468,7 @@ ApplicationWindow {
                             }
                             FlatButton {
                                 objectName: "gallerySelectLoaded"
+                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                                 focusPolicy: Qt.TabFocus
                                 tone: "ghost"
                                 text: "불러온 항목 선택"
@@ -2453,7 +2477,17 @@ ApplicationWindow {
                                 onClicked: window.app.library.selectLoaded()
                             }
                             FlatButton {
+                                objectName: "galleryInvertSelection"
+                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
+                                focusPolicy: Qt.TabFocus
+                                tone: "ghost"
+                                text: "선택 반전"
+                                tip: "불러온 항목 중 고르지 않은 것만 선택 (Ctrl+I)"
+                                onClicked: window.app.library.invertSelection()
+                            }
+                            FlatButton {
                                 objectName: "gallerySelectionClear"
+                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                                 focusPolicy: Qt.TabFocus
                                 tone: "ghost"
                                 text: "선택 해제"
@@ -2466,6 +2500,7 @@ ApplicationWindow {
                             spacing: Theme.gapSmall
                             FlatButton {
                                 objectName: "galleryTeachSelected"
+                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                                 focusPolicy: Qt.TabFocus
                                 text: "분류 가르치기"
                                 enabled: window.app && !window.app.library.tagsLocked && !window.app.library.filesLocked
@@ -2477,6 +2512,7 @@ ApplicationWindow {
                             }
                             FlatButton {
                                 objectName: "galleryAddTagSelected"
+                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                                 focusPolicy: Qt.TabFocus
                                 text: "태그 추가"
                                 enabled: window.app && !window.app.busy && !window.app.library.tagsLocked && window.app.library.selectedCount > 0
@@ -2485,6 +2521,7 @@ ApplicationWindow {
                             }
                             FlatButton {
                                 objectName: "galleryRecycleSelected"
+                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                                 focusPolicy: Qt.TabFocus
                                 tone: "danger"
                                 text: "휴지통으로"
@@ -2565,6 +2602,17 @@ ApplicationWindow {
         sequence: "Ctrl+A"
         enabled: window.currentScreen === 2 && !window.modalOpen
         onActivated: unsavedReview.selectAll()
+    }
+    Shortcut {
+        sequence: "Ctrl+I"
+        enabled: window.currentScreen === 2 && !window.modalOpen && !!window.app
+        onActivated: window.app.records.invertUnsavedSelection()
+    }
+    Shortcut {
+        sequence: "Ctrl+I"
+        enabled: window.currentScreen === 1 && !window.modalOpen && !window.listEngaged && !window.menuOpen
+            && !search.activeFocus && !dateFromFilter.activeFocus && !dateToFilter.activeFocus && !!window.app
+        onActivated: window.app.library.invertSelection()
     }
     Shortcut {
         sequence: "Ctrl+F"
@@ -3156,7 +3204,7 @@ ApplicationWindow {
         id: datePickerPopup
         objectName: "galleryDatePickerPopup"
         parent: popupHost
-        width: 280
+        width: 324
         margins: 8
         padding: 12
         modal: false
@@ -3446,6 +3494,24 @@ ApplicationWindow {
                         datePickerPopup.choose(datePickerPopup.formatIso(
                             now.getFullYear(), now.getMonth() + 1, now.getDate()))
                     }
+                }
+                FlatButton {
+                    objectName: "galleryRecentWeek"
+                    Layout.fillWidth: true
+                    implicitHeight: 32
+                    leftPadding: Theme.gapSmall
+                    text: "최근 7일"
+                    tip: "오늘까지 7일로 시작과 종료 날짜를 함께 변경"
+                    onClicked: window.recentDays(7)
+                }
+                FlatButton {
+                    objectName: "galleryRecentMonth"
+                    Layout.fillWidth: true
+                    implicitHeight: 32
+                    leftPadding: Theme.gapSmall
+                    text: "최근 30일"
+                    tip: "오늘까지 30일로 시작과 종료 날짜를 함께 변경"
+                    onClicked: window.recentDays(30)
                 }
                 FlatButton {
                     objectName: "datePickerClear"

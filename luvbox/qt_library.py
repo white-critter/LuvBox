@@ -3156,9 +3156,24 @@ class LibraryController(QObject):
 
     @Slot()
     def selectLoaded(self):
+        self._select_loaded(invert=False)
+
+    @Slot()
+    def invertSelection(self):
+        self._select_loaded(invert=True)
+
+    def _select_loaded(self, *, invert):
         if self._closed:
             return
-        selectable, unavailable, overflow = self._repository.selectable_keys(row["key"] for row in self.model._rows)
+        candidates = (row["key"] for row in self.model._rows
+                      if not invert or row["key"] not in self._selection_keys)
+        selectable, unavailable, overflow = self._repository.selectable_keys(candidates)
+        if invert and overflow:
+            self._status = "선택을 반전하면 2,000개가 넘습니다. 필터로 사진을 줄여 주세요."
+            self.changed.emit()
+            return
+        self._band_base = self._band_rect = None
+        self._selection_anchor = selectable[-1] if selectable else ""
         self._selection_keys = set(selectable)
         self._selection_mode = True
         self._batch_selection_changed()

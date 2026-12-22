@@ -272,7 +272,9 @@ def scene():
             for name in ("preferencesScheduleButton", "preferencesRunHistoryButton", "preferencesUnsavedButton"):
                 reveal(find(name))
                 assert find(name).property("visible"), name
-            assert "(2)" in find("preferencesUnsavedButton").property("text")
+            # Settings and gallery count the two failed saves and one missing file, excluding deliberate skips.
+            assert find("preferencesUnsavedButton").property("text") == "저장 못 한 미디어 (3)"
+            assert find("galleryUnsavedButton").property("text") == "저장 못 한 미디어 3"
             assert "예약이 없어요" in find("preferencesScheduleSummary").property("text")
             shot(f"{tag}-settings-advanced")
             # While a save runs the records stay readable; only the changeable options are locked.

@@ -112,6 +112,14 @@ class SettingsCommitTests(unittest.TestCase):
         self.assertEqual(self.controller.preferences["gallery_density"], 1)
         self.settings.update.assert_not_called()
 
+    def test_output_folder_hides_account_name_only_for_display(self):
+        actual = self.controller.outputFolder
+        with patch.object(Path, "home", return_value=self.folder):
+            self.assertEqual(self.controller.outputFolderDisplay, "내 폴더 › media")
+            self.assertEqual(self.controller.outputFolder, actual)
+        with patch.object(Path, "home", return_value=self.folder / "unrelated"):
+            self.assertEqual(self.controller.outputFolderDisplay, actual)
+
     def test_failed_folder_change_restores_previous_folder_and_unlocks_controls(self):
         previous = self.controller.outputFolder
         self.settings.update.side_effect = self.blocked_update

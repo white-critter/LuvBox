@@ -358,6 +358,17 @@ class ApplicationController(QObject):
     def outputFolder(self):
         return self._output
 
+    @Property(str, notify=changed)
+    def outputFolderDisplay(self):
+        """Keep the Windows account name out of the save screen and tooltip."""
+        if not self._output:
+            return ""
+        try:
+            relative = Path(os.path.normpath(self._output)).relative_to(Path.home())
+        except (RuntimeError, ValueError, OSError):
+            return self._output
+        return "내 폴더" + (" › " + " › ".join(relative.parts) if relative.parts else "")
+
     @Property(QUrl, notify=changed)
     def outputUrl(self):
         return QUrl.fromLocalFile(self._output)

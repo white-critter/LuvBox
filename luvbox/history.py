@@ -940,8 +940,9 @@ class HistoryStore:
     def _preserve_missing_location(self, path: str, actual: str) -> str:
         # A disconnected drive should remain visible and become usable again
         # after reconnecting, rather than losing its exact original location.
-        if not actual and path and self.is_media_path(path) and not self.is_download_path(path):
-            return path
+        if not actual and path and self.is_media_path(path):
+            if not self.is_download_path(path) or not self._deletion_path_absent(path):
+                return path
         return actual
 
     def _mode(self, value: str) -> str:
@@ -1350,7 +1351,7 @@ class HistoryStore:
         raw_path = row.get("path") or ""
         actual, size, _ = self._file(raw_path)
         actual = self._preserve_missing_location(raw_path, actual)
-        if actual and size is None and self._drive_disconnected(raw_path):
+        if actual and size is None and (self.is_download_path(raw_path) or self._drive_disconnected(raw_path)):
             size = row.get("filesize")
         with self._db:
             # A file removed during the job keeps its last location, so a
@@ -1622,9 +1623,13 @@ class HistoryStore:
                         present[row["path"]] = found
                     actual, size, _ = found
                     actual = self._preserve_missing_location(row["path"], actual)
-                    if actual and size is None and self._drive_disconnected(row["path"]):
+                    if actual and size is None and (self.is_download_path(actual) or self._drive_disconnected(actual)):
                         size = row["filesize"]
                 except HistoryError:
+                    if _within(Path(row["path"]), self.output_dir):
+                        # A temporarily inaccessible path inside this library
+                        # is not evidence that the photo has gone.
+                        continue
                     # A copied/moved catalog may contain its old absolute
                     # paths. Do not inspect those files outside this folder;
                     # match files at the new location in the scan below.
@@ -1680,7 +1685,14 @@ class HistoryStore:
             relative = path.parts[len(scan_root.parts):]
             parent = relative[0] if len(relative) > 1 else ""
             mode = "flat" if not parent else "date" if _date_folder(parent) else "author"
-            actual, size, filename = present.pop(str(path), None) or self._file(path)
+            try:
+                actual, size, filename = present.pop(str(path), None) or self._file(path)
+            except (HistoryError, OSError):
+                continue
+            if not actual or size is None:
+                # The directory entry was visible but the file could not be
+                # verified. Never replace a known location with an empty scan.
+                continue
             extension = match[4].lower()
             tag = (match[2] or "").lower()
             media_type = "animated_gif" if tag in {"gif", "animated_gif"} or extension == "gif" else "video" if tag == "video" or extension == "mp4" else "photo"
@@ -2161,71 +2173,95 @@ class HistoryStore:
             raise ValueError("invalid excluded key limit")
         return tuple(archive_key(*identity) for identity in self._excluded_identities(limit))
 
-    def _lost_candidates(self) -> tuple[set, set]:
-        """Listed media identities and those currently behind a disconnected drive."""
+    def _confirmed_missing(self, path: str, parents: dict | None = None) -> bool:
+        """A missing name is actionable only under our current, reachable root.
+
+        Never treat a failed stat, a directory, a link or an old location as
+        evidence of deletion. Most photos still exist: check them just once.
+        Only a read-only sweep may share the ancestor checks between files.
+        """
+        if not path:
+            return True  # An archive-only record has never named a local file.
+        try:
+            candidate = Path(path)
+            if not candidate.is_absolute() or ".." in candidate.parts or not _within(candidate, self.output_dir):
+                return False
+            if any(_within(candidate, folder) for folder in self._app_data):
+                return False
+            if parents is None:
+                return self.is_download_path(path) and self._deletion_path_absent(path)
+            folder = candidate.parent
+            if folder not in parents:
+                parents[folder] = self._real_folders(folder)
+            if not parents[folder]:
+                return False
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                return self.is_download_path(path) and not self._drive_disconnected(path)
+        except (OSError, ValueError):
+            return False
+        return False
+
+    def _lost_identities(self) -> set:
+        """Count and list the same gallery items. A surviving copy protects all layouts."""
+        if not self._available_media_folder():
+            return set()
         where, params = self._filter_clause("all", "", include_deleted=False)
-        listed = set()
-        disconnected = set()
-        anchor_disconnected = {}
+        blocked = self._ignored()
+        lost = set()
+        parents = {}
+        checked = set()
         for row in self._db.execute(
-                "SELECT media.tweet_id,media.num,media.media_type,media.path FROM media" + where, params):
+                "SELECT tweet_id,num,media_type,path,last_path FROM media" + where, params):
             identity = (row[0], row[1], row[2])
-            listed.add(identity)
-            if self._drive_disconnected(row[3], anchor_disconnected):
-                disconnected.add(identity)
-        return listed, disconnected
+            if identity in blocked:
+                continue
+            if self._confirmed_missing(row[3] or row[4], parents):
+                lost.add(identity)
+                if not row[3]:
+                    checked.add((identity, row[4]))
+            else:
+                blocked.add(identity)
+                lost.discard(identity)
+        # A layout hidden by the gallery may still point to a restored photo.
+        # Check its last location too before offering to retry or exclude.
+        if lost:
+            for row in self._db.execute(
+                    "SELECT tweet_id,num,media_type,last_path FROM media WHERE path='' AND last_path!=''"):
+                identity = (row[0], row[1], row[2])
+                if (identity in lost and (identity, row[3]) not in checked
+                        and not self._confirmed_missing(row[3], parents)):
+                    lost.discard(identity)
+        return lost if self._available_media_folder() else set()
+
+    def _available_media_folder(self) -> bool:
+        try:
+            return self.media_dir.is_dir() and self._real_folders(self.media_dir)
+        except OSError:
+            return False
 
     def _lost_items(self) -> list[dict]:
-        """Media the gallery lists although no saved file is left: its "파일 없음" tiles.
-
-        The files are looked for on disk now. With the media folder itself gone
-        (a drive that is not connected, a folder moved in Explorer) every file
-        would look deleted, so that case gives nothing.
-        """
-        try:
-            if not self.media_dir.is_dir():
+        """Fetch descriptions only for absent photos, in the same catalog snapshot."""
+        with self._read_snapshot():
+            lost = list(self._lost_identities())
+            if not lost:
                 return []
-        except OSError:
-            return []
-        listed, disconnected = self._lost_candidates()
-        return [item for item in self.missing_media(verify_files=True)
-                if not item["ignored"]
-                and (item["tweet_id"], item["num"], item["media_type"]) in listed
-                and (item["tweet_id"], item["num"], item["media_type"]) not in disconnected]
+            rows = []
+            for start in range(0, len(lost), 250):
+                batch = lost[start:start + 250]
+                marks = ",".join("(?,?,?)" for _ in batch)
+                rows.extend(dict(row) for row in self._db.execute(
+                    f"WITH wanted(t,n,k) AS (VALUES {marks}) SELECT media.* FROM wanted CROSS JOIN media "
+                    f"ON media.folder_mode IN {_MODE_LIST} AND media.tweet_id=t AND media.num=n "
+                    "AND media.media_type=k", [v for identity in batch for v in identity]))
+            return self._missing(rows, set())
 
     @_safe
     def lost_count(self) -> int:
-        """How many "파일 없음" tiles the gallery has."""
-        try:
-            if not self.media_dir.is_dir():
-                return 0
-        except OSError:
-            return 0
+        """Count without fetching post text, tags or metadata for the whole library."""
         with self._read_snapshot():
-            listed, disconnected = self._lost_candidates()
-            if not listed:
-                return 0
-            # Project only columns needed for file presence verification, avoiding
-            # full ``SELECT * FROM media`` and ``tweets`` text/hashtag joins.
-            with closing(self._db.cursor()) as cursor:
-                cursor.row_factory = None
-                cursor.execute(
-                    "SELECT folder_mode, tweet_id, num, media_type, path, filesize, "
-                    "record_source, updated_at FROM media"
-                )
-                rows = [{
-                    "folder_mode": row[0], "tweet_id": row[1], "num": row[2], "media_type": row[3],
-                    "path": row[4], "filesize": row[5], "record_source": row[6], "updated_at": row[7],
-                    "author": "", "author_id": "", "posted_at": None, "posted_source": "",
-                    "saved_at": None, "metadata_status": "", "author_metadata_status": "",
-                } for row in cursor]
-            _, _, found = self._unique_files(rows, verify_files=True)
-            ignored = self._ignored()
-            missing = {_identity(row) for row in rows} - found
-            return sum(
-                1 for identity in (missing - ignored)
-                if identity in listed and identity not in disconnected
-            )
+            return len(self._lost_identities())
 
     @_safe
     def lost_media(self, *, page=0, page_size=50, through=False) -> dict:
@@ -2253,45 +2289,27 @@ class HistoryStore:
 
     def _lost_targets(self, chosen: list[tuple]) -> list[tuple]:
         """Subset of ``chosen`` that currently match ``_lost_items`` without scanning every file."""
-        if not chosen:
-            return []
-        try:
-            if not self.media_dir.is_dir():
-                return []
-        except OSError:
+        if not chosen or not self._available_media_folder():
             return []
         ignored = self._ignored()
         where, params = self._filter_clause("all", "", include_deleted=False)
-        modes = sorted(_MODES)
-        marks = ",".join("?" for _ in modes)
         listed_sql = ("SELECT 1 FROM media" + where + (" AND " if where else " WHERE ")
-                      + "media.folder_mode IN (" + marks + ") AND media.tweet_id=? AND media.num=? "
+                      + f"media.folder_mode IN {_MODE_LIST} AND media.tweet_id=? AND media.num=? "
                       "AND media.media_type=? LIMIT 1")
-        paths_sql = ("SELECT path FROM media WHERE folder_mode IN (" + marks + ") "
-                     "AND tweet_id=? AND num=? AND media_type=? AND path!=''")
         targets = []
-        previous_cache = self._folder_cache
-        self._folder_cache = {}
-        try:
-            for identity in chosen:
-                if identity in ignored:
-                    continue
-                if self._db.execute(listed_sql, (*params, *modes, *identity)).fetchone() is None:
-                    continue
-                present = False
-                for row in self._db.execute(paths_sql, (*modes, *identity)):
-                    try:
-                        path, size, _ = self._file(row["path"])
-                    except (HistoryError, OSError):
-                        continue
-                    if path and size is not None:
-                        present = True
-                        break
-                if not present:
-                    targets.append(identity)
-        finally:
-            self._folder_cache = previous_cache
+        parents = {}
+        for identity in chosen:
+            if identity in ignored or self._db.execute(listed_sql, (*params, *identity)).fetchone() is None:
+                continue
+            if all(self._confirmed_missing(row["path"] or row["last_path"], parents)
+                   for row in self._lost_locations(identity)):
+                targets.append(identity)
         return targets
+
+    def _lost_locations(self, identity):
+        return self._db.execute(
+            f"SELECT folder_mode,path,last_path FROM media WHERE folder_mode IN {_MODE_LIST} "
+            "AND tweet_id=? AND num=? AND media_type=?", identity).fetchall()
 
     @_safe
     def exclude_lost(self, items=None) -> int:
@@ -2319,19 +2337,17 @@ class HistoryStore:
         if not targets:
             return 0
         stamp = _now()
-        modes = sorted(_MODES)
-        marks = ",".join("?" for _ in modes)
         excluded = 0
         with self._db:
             for identity in targets:
-                rows = self._db.execute(
-                    "SELECT folder_mode,path FROM media WHERE folder_mode IN (" + marks + ") "
-                    "AND tweet_id=? AND num=? AND media_type=? AND path!=''", (*modes, *identity)).fetchall()
-                # A record in a former media folder keeps its exact place: that
-                # folder may only be out of reach (a drive that is not connected).
-                if any(not self.is_download_path(row["path"]) for row in rows):
+                rows = self._lost_locations(identity)
+                # Recheck at the point of the change, even for the whole-list action.
+                if (not rows or not self._available_media_folder()
+                        or not all(self._confirmed_missing(row["path"] or row["last_path"]) for row in rows)):
                     continue
                 for row in rows:
+                    if not row["path"]:
+                        continue
                     record = (row["folder_mode"], *identity)
                     self._db.execute(
                         "UPDATE media SET last_path=path,missing_since=?,path='',filesize=NULL,updated_at=? "

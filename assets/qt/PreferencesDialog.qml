@@ -24,6 +24,17 @@ FlatDialog {
     readonly property var scanModes: [
         {label: "새 좋아요만 확인", value: "quick"}, {label: "전체 목록 확인", value: "full"}
     ]
+    readonly property string saveSummary: {
+        const media = ["사진"]
+        if (pref("include_videos", true))
+            media.push("영상")
+        if (pref("include_gifs", true))
+            media.push("GIF")
+        const layout = optionIndex(folderModes, pref("folder_mode", "flat"))
+        const scan = optionIndex(scanModes, pref("scan_mode", "quick"))
+        return media.join("·") + "  ·  " + folderModes[Math.max(0, layout)].label
+            + "  ·  " + scanModes[Math.max(0, scan)].label
+    }
     // In a wide window the settings stand in two columns (saving on the left, updates and
     // the advanced part on the right) and fit without scrolling; a narrow window stacks them.
     readonly property bool wide: !!parent && parent.width - windowMargin >= 820
@@ -450,8 +461,9 @@ FlatDialog {
                             }
                             FlatButton {
                                 objectName: "preferencesUnsavedButton"
-                                text: "저장 못 한 미디어" + (dialog.app && dialog.app.records.unsavedCount > 0
-                                    ? " (" + dialog.app.records.unsavedCount.toLocaleString() + ")" : "")
+                                text: "저장 못 한 미디어" + (dialog.app && dialog.app.records.attentionCount > 0
+                                    ? " (" + dialog.app.records.attentionCount.toLocaleString() + ")" : "")
+                                tip: "저장에 실패했거나 파일이 없어진 항목 수입니다."
                                 onClicked: dialog.unsavedRequested()
                             }
                             FlatButton {

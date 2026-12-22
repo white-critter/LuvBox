@@ -67,6 +67,71 @@ class LostCatalog(unittest.TestCase):
 
 
 class StoreTests(LostCatalog):
+    def test_one_failed_lookup_is_not_a_missing_file_or_consent_to_exclude_it(self):
+        photo = self.files["101"]
+        real = Path.lstat
+
+        def deny_once():
+            denied = False
+
+            def check(path, *args, **kwargs):
+                nonlocal denied
+                if path == photo and not denied:
+                    denied = True
+                    raise PermissionError("temporary")
+                return real(path, *args, **kwargs)
+
+            return patch.object(Path, "lstat", check)
+
+        with self.store() as store:
+            with deny_once():
+                self.assertEqual(store.lost_count(), 3)
+            with deny_once():
+                self.assertEqual(store.lost_media()["total"], 3)
+            with deny_once():
+                self.assertEqual(store.exclude_lost([self.identity("101")]), 0)
+            with deny_once():
+                self.assertEqual(store.exclude_lost(), 3)
+            self.assertNotIn(self.identity("101"), store.ignored_media())
+            self.assertEqual(self.listed(store), 2)
+            self.assertTrue(photo.is_file())
+
+    def test_return_between_scan_and_commit_keeps_the_record(self):
+        with self.store() as store:
+            scan = store._lost_items
+
+            def restore_after_scan():
+                items = scan()
+                self.files["202"].write_bytes(b"returned")
+                return items
+
+            with patch.object(store, "_lost_items", side_effect=restore_after_scan):
+                self.assertEqual(store.exclude_lost(), 2)
+            self.assertNotIn(self.identity("202"), store.ignored_media())
+            self.assertEqual(self.listed(store), 3)
+
+    def test_rescan_preserves_the_path_and_size_during_a_read_error(self):
+        photo = self.files["101"]
+        with self.store() as store:
+            original = store._file
+
+            def unreadable(path):
+                return ("", None, photo.name) if Path(path) == photo else original(path)
+
+            with patch.object(store, "_file", side_effect=unreadable):
+                store.import_legacy(refresh=True)
+            item = store._db.execute("SELECT path,filesize FROM media WHERE tweet_id='101'").fetchone()
+            self.assertEqual(tuple(item), (str(photo), photo.stat().st_size))
+
+    def test_a_file_returned_to_last_path_is_not_offered_before_next_save(self):
+        with self.store() as store:
+            store.exclude_lost([self.identity("202")])
+            store.release_excluded([self.identity("202")])
+            self.files["202"].write_bytes(b"returned")
+            self.assertEqual(store.lost_count(), 2)
+            self.assertEqual(store.lost_media()["total"], 2)
+            self.assertEqual(store.exclude_lost([self.identity("202")]), 0)
+
     def test_lost_media_are_the_gallerys_missing_tiles(self):
         with self.store() as store:
             self.assertEqual(self.listed(store), 5)                 # two photos and three "파일 없음" tiles
@@ -219,6 +284,7 @@ class ControllerTests(LostCatalog):
         self.assertTrue(all(row["canRetry"] and "폴더에 없습니다" in row["detail"] for row in rows))
         self.assertEqual({row["author"] for row in rows}, {"@writer"})
         self.assertEqual(self.records.retryableCount, 3)
+        self.assertEqual(self.records.attentionCount, 3)
         self.assertEqual((self.records.unsavedCount, self.records.excludedCount), (0, 0))
 
     def test_excluding_one_moves_it_to_the_excluded_list_and_tells_the_gallery(self):
@@ -258,6 +324,7 @@ class ControllerTests(LostCatalog):
         for token in tokens[:2]:
             self.records.toggleUnsavedSelected(token)
         self.records.retrySelected()
+        self.wait(lambda: len(self.retries) == 1, "selection was not rechecked")
         self.assertEqual(len(self.retries), 1)
         self.assertEqual(len(self.retries[0]), 2)
         self.assertTrue(set(self.retries[0]) <= {archive_key(*self.identity(tweet)) for tweet in GONE})
@@ -273,6 +340,15 @@ class ControllerTests(LostCatalog):
         self.records.selectUnsavedPage()
         self.records.settleSelected()
         self.wait(lambda: self.records.excludedCount == 0 and self.records.missingCount == 3, "the chosen were not released")
+
+    def test_retry_rechecks_selected_files_and_leaves_a_restored_photo_alone(self):
+        self.open()
+        self.records.selectUnsavedPage()
+        self.files["201"].write_bytes(b"returned")
+        self.records.retrySelected()
+        self.wait(lambda: not self.records.unsavedMutating)
+        self.assertEqual([set(request) for request in self.retries],
+                         [{archive_key(*self.identity(tweet)) for tweet in ("202", "203")}])
 
     def test_all_at_once(self):
         self.open()

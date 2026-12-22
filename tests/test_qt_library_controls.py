@@ -90,6 +90,18 @@ class LibraryControlsTests(unittest.TestCase):
         self.library.setLibrary("other", str(Path(tempfile.gettempdir()) / "other-controls"), False)
         self.assertEqual(self.library.selectedKeys, [])
 
+    def test_inversion_is_reversible_and_skips_unavailable_photos(self):
+        keys = [row["key"] for row in self.library.model._rows]
+        self.library.toggleSelection(keys[1])
+        self.library.invertSelection()
+        self.assertEqual(self.library.selectedKeys, [keys[0]])
+        self.library.invertSelection()
+        self.assertEqual(self.library.selectedKeys, [keys[1]])
+        self.repository.missing.add(keys[0].split("_")[2])
+        self.library.invertSelection()
+        self.assertEqual(self.library.selectedKeys, [])
+        self.assertIn("제외", self.library.status)
+
     def test_select_loaded_keeps_present_files_when_an_item_is_missing(self):
         keys = [row["key"] for row in self.library.model._rows]
         self.repository.missing.add(keys[0].split("_")[2])

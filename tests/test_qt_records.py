@@ -126,10 +126,13 @@ class RecordsControllerTests(unittest.TestCase):
         self.assertFalse(by_reason['size']['canRetry'])
         self.assertIn('크기 제한', by_reason['size']['hint'])
         self.assertEqual(self.records.retryableCount, 1)
+        self.records.selectUnsavedPage()
+        self.assertEqual((self.records.unsavedSelectedCount, self.records.selectedRetryableCount), (2, 1))
         self.records.retry(by_reason['size']['token'])
         self.assertEqual(self.retries, [])
         self.records.setVideoLimit(500)
         self.assertEqual(self.records.retryableCount, 2)
+        self.assertEqual(self.records.selectedRetryableCount, 2)
         self.records.retry({row['reason']: row for row in self.records.unsavedRows}['size']['token'])
         self.assertEqual(self.retries, [('200_video_1',)])
 
@@ -362,6 +365,30 @@ class RecordsControllerTests(unittest.TestCase):
         self.assertEqual(len(tokens), self.records.unsavedTotal)
         self.assertEqual(len(tokens), len(set(tokens)))
 
+    def test_retry_batches_reach_the_end_even_if_earlier_items_keep_failing(self):
+        paths = resolve_storage(self.output, 'alice')
+        with HistoryStore.for_storage(paths) as store:
+            store.set_missing_ignored([(str(n), 1, 'photo') for n in range(10000, 12003)], True)
+        self.open_unsaved('excluded')
+        self.wait(lambda: self.records.excludedCount == 2003)
+        self.records.retryAll()
+        self.wait(lambda: len(self.retries) == 1)
+        self.assertEqual(len(self.retries[0]), 2000)
+        self.assertEqual(self.records.retryRemaining, 3)
+        self.records.setActive('unsaved', False)
+        self.records.setActive('unsaved', True)
+        self.wait(lambda: not self.records.unsavedBusy)
+        self.records.retryAll()
+        self.wait(lambda: len(self.retries) == 2)
+        self.assertEqual(len(self.retries[1]), 3)
+        self.assertEqual(len(set(self.retries[0] + self.retries[1])), 2003)
+        self.assertEqual(self.records.retryRemaining, 0)
+        self.records.retryAll()
+        self.wait(lambda: len(self.retries) == 3)
+        self.assertEqual(self.retries[0], self.retries[2])
+        self.records.setLibrary('other', str(self.output), False)
+        self.assertEqual(self.records.retryRemaining, 0)
+
     def test_missing_through_reads_lost_items_in_a_single_pass(self):
         paths = resolve_storage(self.output, 'alice')
         paths.media_dir.mkdir(parents=True, exist_ok=True)
@@ -376,9 +403,11 @@ class RecordsControllerTests(unittest.TestCase):
         self.wait(lambda: len(self.records.unsavedRows) == 50)
         self.records.loadMoreUnsaved()
         self.wait(lambda: len(self.records.unsavedRows) == 60 and not self.records.unsavedBusy)
-        with patch.object(HistoryStore, '_lost_items', wraps=HistoryStore._lost_items, autospec=True) as lost_spy:
+        with patch.object(HistoryStore, '_lost_items', autospec=True, side_effect=HistoryStore._lost_items) as lost_spy, \
+                patch.object(self.records, '_missing_total', wraps=self.records._missing_total) as counts:
             self.records.refresh()
             self.wait(lambda: not self.records.unsavedBusy and not self.records._pending and self.records.missingCount == 60)
+        self.assertEqual(counts.call_count, 0)
         self.assertEqual(lost_spy.call_count, 1)  # single-pass missing through read without duplicate _lost_items in counts()
         self.assertEqual(len(self.records.unsavedRows), 60)
 

@@ -34,7 +34,7 @@ def check_scene():
 
     class Records(QObject):
         @Property(int, constant=True)
-        def unsavedCount(self): return 3
+        def attentionCount(self): return 3
 
     class Fixture(QObject):
         preferencesChanged = Signal()

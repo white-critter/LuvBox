@@ -19,12 +19,17 @@ Item {
     readonly property var records: app ? app.records : null
     readonly property string view: records ? records.unsavedView : "unsaved"
     readonly property int chosen: records ? records.unsavedSelectedCount : 0
+    readonly property int eligible: records ? records.selectedRetryableCount : 0
     // Acting on a whole list asks once more; it lapses after a few seconds.
     property bool confirmAll: false
     // The tile a click just picked or let go of, and how it was before (see the tile's double click).
     property string clickedToken: ""
     property bool clickedWasPicked: false
     readonly property string retryWord: view === "unsaved" ? "다시 저장" : "다시 받기"
+    readonly property int remaining: records ? records.retryRemaining : 0
+    readonly property int pending: records ? (remaining || records.retryableCount) : 0
+    readonly property int batch: records ? Math.min(pending, records.retryLimit) : 0
+    readonly property bool grouped: chosen === 0 && (remaining > 0 || pending > batch)
     readonly property string settleWord: view === "excluded" ? "제외 해제"
         : view === "missing" ? "갤러리에서 빼기" : "목록에서 지우기"
 
@@ -63,6 +68,10 @@ Item {
 
     onViewChanged: confirmAll = false
     onChosenChanged: confirmAll = false
+    Connections {
+        target: review.records
+        function onUnsavedRowsChanged() { review.confirmAll = false }
+    }
     onVisibleChanged: if (!visible) {
         confirmAll = false
         confirmTimer.stop()
@@ -111,6 +120,19 @@ Item {
                         color: Theme.text
                     }
                     Item { Layout.fillWidth: true }
+                    FlatButton {
+                        objectName: "unsavedRefresh"
+                        focusPolicy: Qt.TabFocus
+                        compact: true
+                        tone: "ghost"
+                        text: "새로고침"
+                        tip: "파일과 목록을 다시 확인하고 선택을 해제합니다."
+                        enabled: !!review.records && !review.records.unsavedBusy && !review.records.unsavedMutating
+                        onClicked: {
+                            review.confirmAll = false
+                            review.records.refreshUnsaved()
+                        }
+                    }
                     Label {
                         objectName: "unsavedLoadedCount"
                         visible: !!review.records && review.records.unsavedTotal > 0
@@ -168,8 +190,16 @@ Item {
                     objectName: "unsavedGuide"
                     Layout.fillWidth: true
                     // In a low window the guide left less than one row of tiles to see.
-                    visible: review.height >= 560
-                    text: review.view === "excluded"
+                    visible: review.grouped || review.chosen > review.eligible || review.height >= 560
+                    text: review.chosen > review.eligible
+                        ? "고른 항목 중 " + (review.chosen - review.eligible).toLocaleString()
+                            + "개는 크기 제한을 올린 뒤 다시 저장할 수 있습니다."
+                        : review.grouped
+                        ? "이번에 " + review.batch.toLocaleString() + "개를 요청합니다. "
+                            + (review.pending > review.batch
+                               ? "나머지 " + (review.pending - review.batch).toLocaleString() + "개는 돌아와서 이어서 받으세요."
+                               : "이번이 마지막 묶음입니다.")
+                        : review.view === "excluded"
                         ? "‘제외 해제’하면 다음 저장에 포함됩니다."
                         : review.view === "missing"
                         ? "갤러리에서 뺀 항목은 ‘직접 제외’에서 되돌릴 수 있습니다."
@@ -187,12 +217,14 @@ Item {
                     FlatButton {
                         objectName: "unsavedRetry"
                         tone: "primary"
-                        text: review.chosen > 0 ? "선택한 " + review.chosen.toLocaleString() + "개 " + review.retryWord
-                                                : "모두 " + review.retryWord
+                        text: review.chosen > 0 ? (review.eligible === review.chosen ? "선택한 " : "가능한 ")
+                            + review.eligible.toLocaleString() + "개 " + review.retryWord
+                            : review.grouped ? (review.remaining > 0 ? "다음 " : "먼저 ") + review.batch.toLocaleString() + "개 " + review.retryWord
+                            : "모두 " + review.retryWord
                         enabled: !!review.app && review.app.canStart
                             && review.app.accounts.authenticationState !== "reconnect_required"
-                            && !!review.records && !review.records.unsavedMutating
-                            && (review.chosen > 0 || review.records.retryableCount > 0)
+                            && !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
+                            && (review.chosen > 0 ? review.eligible > 0 : review.records.retryableCount > 0)
                         tip: !enabled && !!review.records && review.records.unsavedMutating
                             ? "선택한 항목을 정리하는 중…"
                             : (!enabled && !!review.app && (!review.app.canStart
@@ -201,11 +233,30 @@ Item {
                                 : (!enabled && !!review.records && review.chosen === 0 && review.records.retryableCount === 0
                                     ? "크기 제한 초과 등으로 다시 받을 수 있는 항목이 없습니다" : ""))
                         onDoubleClicked: {}
-                        onClicked: review.chosen > 0 ? review.records.retrySelected() : review.records.retryAll()
+                        onClicked: {
+                            review.confirmAll = false
+                            if (review.chosen > 0)
+                                review.records.retrySelected()
+                            else
+                                review.records.retryAll()
+                        }
+                    }
+                    FlatButton {
+                        objectName: "unsavedRestart"
+                        focusPolicy: Qt.TabFocus
+                        visible: review.remaining > 0 && review.chosen === 0
+                        enabled: !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
+                        tone: "ghost"
+                        text: "처음부터"
+                        tip: "목록의 처음으로 순서만 되돌립니다. 저장은 시작하지 않습니다."
+                        onClicked: {
+                            review.confirmAll = false
+                            review.records.resetRetryRound()
+                        }
                     }
                     FlatButton {
                         objectName: "unsavedSettle"
-                        enabled: !!review.records && !review.records.unsavedMutating
+                        enabled: !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
                         text: review.chosen > 0 ? "선택한 " + review.chosen.toLocaleString() + "개 " + review.settleWord
                             : review.confirmAll ? "한 번 더 누르면 모두 " + review.settleWord
                             : "모두 " + review.settleWord
@@ -240,6 +291,15 @@ Item {
                         text: review.chosen > 0 ? "선택 해제" : "불러온 것 모두 선택"
                         tip: review.chosen > 0 ? "선택 해제 (Esc)" : "모두 선택 (Ctrl+A) · 범위 선택 (Shift+클릭) · 사각형 선택 (끌기)"
                         onClicked: review.chosen > 0 ? review.records.clearUnsavedSelection() : review.selectAll()
+                    }
+                    FlatButton {
+                        objectName: "unsavedInvert"
+                        focusPolicy: Qt.TabFocus
+                        tone: "ghost"
+                        text: "선택 반전"
+                        tip: "불러온 항목 중 고르지 않은 것만 선택 (Ctrl+I)"
+                        enabled: !!review.records && !review.records.unsavedMutating
+                        onClicked: review.records.invertUnsavedSelection()
                     }
                     FlatButton {
                         objectName: "unsavedOpenSource"

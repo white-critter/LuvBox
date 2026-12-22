@@ -294,6 +294,12 @@ def scene():
         first, last = find("localFolderSelectLoaded"), find("localFolderRecycleSelected")
         assert abs(point_of(first).y() - point_of(last).y()) <= 1, (point_of(first), point_of(last))
         bar = find("localFolderSelectionBar")
+        picked = list(local.selectedKeys)
+        click(find("localFolderInvertSelection"))
+        assert not set(picked).intersection(local.selectedKeys)
+        assert len(picked) + local.selectedCount == local.model.count
+        QTest.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+        wait(lambda: local.selectedKeys == picked, "reverse the folder selection again")
         assert bar.mapToScene(QPointF(bar.width(), 0)).x() >= last.mapToScene(QPointF(last.width(), 0)).x()
         window.resize(1280, 860)
         settle(120)

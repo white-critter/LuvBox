@@ -305,6 +305,11 @@ Item {
         onActivated: view.folder.selectLoaded()
     }
     Shortcut {
+        sequence: "Ctrl+I"
+        enabled: view.screenActive && !view.listEngaged && !view.menuOpen && !searchField.activeFocus && !!view.folder
+        onActivated: view.folder.invertSelection()
+    }
+    Shortcut {
         sequence: "D"
         enabled: view.letterKeysFree
         onActivated: if (view.folder) view.folder.setDuplicateOnly(!view.folder.filterDuplicateOnly)
@@ -1488,6 +1493,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "localFolderSelectLoaded"
+                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                         text: "불러온 항목 선택"
                         tone: "ghost"
                         focusPolicy: Qt.TabFocus
@@ -1495,7 +1501,17 @@ Item {
                         onClicked: if (view.folder) view.folder.selectLoaded()
                     }
                     FlatButton {
+                        objectName: "localFolderInvertSelection"
+                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
+                        text: "선택 반전"
+                        tone: "ghost"
+                        focusPolicy: Qt.TabFocus
+                        tip: "불러온 사진 중 고르지 않은 것만 선택 (Ctrl+I)"
+                        onClicked: if (view.folder) view.folder.invertSelection()
+                    }
+                    FlatButton {
                         objectName: "localFolderSelectionClear"
+                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                         text: "선택 해제"
                         tone: "ghost"
                         focusPolicy: Qt.TabFocus
@@ -1508,6 +1524,7 @@ Item {
                     spacing: Theme.gapSmall
                     FlatButton {
                         objectName: "localFolderTeachSelected"
+                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                         text: "분류 가르치기"
                         focusPolicy: Qt.TabFocus
                         enabled: !!view.folder && view.folder.selectedCount > 0 && !view.folder.tagsLocked && !view.folder.filesLocked
@@ -1516,6 +1533,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "localFolderTagSelected"
+                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                         text: "태그 추가"
                         focusPolicy: Qt.TabFocus
                         enabled: !!view.folder && view.folder.selectedCount > 0 && !view.folder.tagsLocked && !view.folder.busy
@@ -1524,6 +1542,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "localFolderRecycleSelected"
+                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
                         text: "휴지통으로"
                         tone: "danger"
                         focusPolicy: Qt.TabFocus

@@ -262,6 +262,10 @@ def scene(shots=None):
         # Ctrl+A picks every loaded tile.
         QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
         wait(lambda: records.unsavedSelectedCount == TOTAL, "ctrl+a picked all loaded")
+        click("unsavedInvert")
+        wait(lambda: records.unsavedSelectedCount == 0, "inverted by button")
+        QTest.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+        wait(lambda: records.unsavedSelectedCount == TOTAL, "inverted by shortcut")
         assert find("unsavedSelectPage").property("text") == "선택 해제"
         click("unsavedSelectPage")
         wait(lambda: records.unsavedSelectedCount == 0, "selection cleared by its button")
@@ -304,6 +308,32 @@ def scene(shots=None):
         assert grid.property("contentY") > grid.property("originY") + 10, "the view did not jump to the top"
         assert records.unsavedSelectedCount == 0
         shot("4-after-release")
+
+        # Make the list just longer than a single save. Only collect requests.
+        requests = []
+        records.retryRequested.disconnect(controller.retryUnsaved)
+        records.retryRequested.connect(requests.append)
+        controller.accounts._connected = True
+        controller.accounts.changed.emit()
+        controller.changed.emit()
+        with closing(HistoryStore.for_storage(paths)) as store:
+            extra = 2003 - store.excluded_media()["total"]
+            store.set_missing_ignored([(str(10000 + i), 1, "photo") for i in range(extra)], True)
+        window.resize(680, 480)
+        click("unsavedRefresh")
+        wait(lambda: not records.unsavedBusy and records.unsavedTotal == 2003, "bulk refresh")
+        assert not records.unsavedStatus
+        assert "먼저" in find("unsavedRetry").property("text")
+        assert "3개" in find("unsavedGuide").property("text")
+        shot("5-first-group")
+        click("unsavedRetry")
+        wait(lambda: len(requests) == 1 and records.retryRemaining == 3, "one group only")
+        assert len(requests[0]) == 2000 and grid.height() > 40
+        assert "다음 3개" in find("unsavedRetry").property("text")
+        shot("6-next-group")
+        click("unsavedRestart")
+        assert len(requests) == 1 and records.retryRemaining == 0
+        assert "먼저" in find("unsavedRetry").property("text")
 
         # Esc with nothing picked returns to the gallery.
         QTest.keyClick(window, Qt.Key.Key_Escape)

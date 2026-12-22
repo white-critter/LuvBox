@@ -286,6 +286,17 @@ def scene():
             wait(lambda: not confirm.property("visible"), "ai clear cancelled")
             date_from, date_to = find("galleryDateFrom"), find("galleryDateTo")
             picker = find("galleryDatePickerPopup")
+            from datetime import date, timedelta
+            for button, days in (("galleryRecentWeek", 7), ("galleryRecentMonth", 30)):
+                click("galleryDateFrom")
+                wait(lambda: picker.property("visible"), "quick range calendar")
+                today_date = date.fromisoformat(picker.property("todayIso"))
+                click(button)
+                wait(lambda: not picker.property("visible") and not controller.library.model.busy, "range applied")
+                assert controller.library.dateFrom == (today_date - timedelta(days=days - 1)).isoformat()
+                assert controller.library.dateTo == today_date.isoformat()
+            controller.library.setAdvancedFilters(controller.library.filterAuthor, controller.library.dateField, "", "")
+            wait(lambda: not controller.library.model.busy, "cleared quick range")
             # A date is applied the moment it is chosen: Space opens the calendar, a day closes it.
             invoke(date_from, "forceActiveFocus")
             settle()
@@ -462,6 +473,14 @@ def scene():
             click("gallerySelectionToggle")
             click("gallerySelectLoaded")
             assert controller.library.selectedCount == 2
+            click("galleryInvertSelection")
+            assert controller.library.selectedCount == 0
+            invoke(find("galleryAuthorFilter"), "forceActiveFocus")
+            QTest.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+            assert controller.library.selectedCount == 0, "filter focus must block selection shortcuts"
+            invoke(find("galleryGrid"), "forceActiveFocus")
+            QTest.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+            wait(lambda: controller.library.selectedCount == 2, "invert loaded gallery items")
             if width == 680:
                 with patch.object(controller.library, "deletionManifest", side_effect=ValueError("changed")):
                     click("galleryRecycleSelected")
