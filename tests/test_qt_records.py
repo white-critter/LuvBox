@@ -85,6 +85,27 @@ class RecordsControllerTests(unittest.TestCase):
         self.records.setUnsavedView(view)
         self.wait(lambda: not self.records.unsavedBusy)
 
+    def test_clear_all_does_not_erase_new_or_updated_failures(self):
+        self.add([self.item('100'), self.item('101')])
+        self.open_unsaved()
+        self.add([self.item('101'), self.item('102')])
+        self.records.dismissAll()
+        self.wait(lambda: not self.records.unsavedMutating and not self.records.unsavedBusy)
+        self.assertEqual({row['tweet_id'] for row in self.records._unsaved_tokens.values()}, {'101', '102'})
+
+    def test_a_later_exclusion_of_the_same_item_is_not_released_or_retried(self):
+        self.exclude('100')
+        self.exclude('200')
+        self.open_unsaved('excluded')
+        self.exclude('200')
+        self.exclude('300')
+        self.records.retryAll()
+        self.wait(lambda: not self.records.unsavedMutating)
+        self.assertEqual(self.retries, [('100_animated_gif_1',)])
+        self.records.releaseAll()
+        self.wait(lambda: not self.records.unsavedMutating and not self.records.unsavedBusy)
+        self.assertEqual({row['tweet_id'] for row in self.records._unsaved_tokens.values()}, {'200', '300'})
+
     def test_a_count_refresh_does_not_replace_the_loaded_page(self):
         self.add([self.item('100')])
         self.open_unsaved()
@@ -386,6 +407,26 @@ class RecordsControllerTests(unittest.TestCase):
         self.records.retryAll()
         self.wait(lambda: len(self.retries) == 3)
         self.assertEqual(self.retries[0], self.retries[2])
+        self.records.setLibrary('other', str(self.output), False)
+        self.assertEqual(self.records.retryRemaining, 0)
+
+    def test_retry_round_survives_closing_after_acceptance_and_respects_account(self):
+        paths = resolve_storage(self.output, 'alice')
+        with HistoryStore.for_storage(paths) as store:
+            store.set_missing_ignored([(str(n), 1, 'photo') for n in range(10000, 12001)], True)
+        self.open_unsaved('excluded')
+        self.records.retryAll()
+        self.wait(lambda: bool(self.retries))
+        self.records.retry_start_result(True)
+        self.close()
+        self.records = RecordsController()
+        self.records.retryRequested.connect(self.retries.append)
+        self.open_unsaved('excluded')
+        self.assertEqual(self.records.retryRemaining, 1)
+        self.records.retryAll()
+        self.wait(lambda: len(self.retries) == 2)
+        self.assertEqual(len(set(self.retries[0] + self.retries[1])), 2001)
+        self.records.retry_start_result(True)
         self.records.setLibrary('other', str(self.output), False)
         self.assertEqual(self.records.retryRemaining, 0)
 

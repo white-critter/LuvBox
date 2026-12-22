@@ -210,6 +210,55 @@ class SettingsCommitTests(unittest.TestCase):
         self.controller.download.start.assert_not_called()
         self.assertFalse(self.controller._save_after_settings)
 
+    def test_retry_preparation_failure_restores_whole_batch(self):
+        from contextlib import closing
+        from luvbox.history import HistoryStore
+        from luvbox.storage import resolve_storage
+        app = self.controller
+        self.wait_for(lambda: app.canStart)
+        paths = resolve_storage(app.outputFolder, "example", app._preferences["separate_accounts"])
+        with closing(HistoryStore.for_storage(paths)) as store:
+            store.set_missing_ignored([(str(i), 1, "photo") for i in range(10000, 12003)], True)
+        records = app.records
+        records.setActive("unsaved", True)
+        records.setUnsavedView("excluded")
+        self.wait_for(lambda: not records.unsavedBusy and records.unsavedTotal == 2003)
+        with patch.object(app, "_prepare_save", side_effect=OSError("cannot open")):
+            records.retryAll()
+            self.wait_for(lambda: not app.busy and app.error)
+        self.assertFalse(records.retryRemaining)
+        app.download.start.assert_not_called()
+        records.retryAll()
+        self.wait_for(lambda: app.download.start.called)
+        self.assertEqual(len(app.download.start.call_args.args[0].targets), 2000)
+        self.assertEqual(records.retryRemaining, 3)
+
+    def test_save_and_recall_search_in_its_library_only(self):
+        from datetime import date, timedelta
+        app = self.controller
+        self.wait_for(lambda: not app.busy)
+        library = app.library
+        library.search("봄날")
+        library.setFilters("photo", "posted", "sample")
+        library.setFavoriteOnly(True)
+        library.recentDays(7)
+        self.assertEqual(app.editSearch("이번 주", False), "")
+        self.wait_for(lambda: not app.busy)
+        library.resetFilters()
+        self.assertTrue(app.openSearch("이번 주"))
+        self.assertTrue(library.filterFavoriteOnly)
+        self.assertEqual(library.filterAuthor, "sample")
+        self.assertEqual(library.dateFrom, (date.today() - timedelta(days=6)).isoformat())
+        self.assertIn("봄날", library.filterSummary)
+        self.assertTrue(app.editSearch("이번 주", False))
+        saved = app._output
+        app._output = saved + "2"
+        self.assertFalse(app.openSearch("이번 주"))
+        self.assertEqual(app.savedSearchNames, [])
+        app._output = saved
+        self.assertEqual(app.editSearch("이번 주", True), "")
+        self.assertEqual(app.savedSearchNames, [])
+
     def test_close_cancels_a_download_waiting_for_settings_commit(self):
         options = JobOptions("example", self.controller.outputFolder)
         self.patch("luvbox.qt_app.ApplicationController._prepare_save",

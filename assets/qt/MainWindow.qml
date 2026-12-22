@@ -33,7 +33,7 @@ ApplicationWindow {
         preferencesDialog.visible || saveReviewDialog.visible || storageDialog.visible || repairDialog.visible ||
         folderDialog.visible || deleteConfirmation.visible || alikeConfirmation.visible || scheduleDialog.visible ||
         runHistoryDialog.visible || datePickerPopup.visible || statisticsDialog.visible ||
-        tagBatchPopup.visible || aiClearConfirm.visible || teachPopup.visible || shortcutHelp.visible ||
+        resultDialog.visible || relinkDialog.visible || savedSearchDialog.visible || tagBatchPopup.visible || aiClearConfirm.visible || teachPopup.visible || shortcutHelp.visible ||
         aiTagManagerDialog.visible || (!!localFolderLoader.item && localFolderLoader.item.modalOpen)
     // A focused or open list takes letters for itself (jumping to "@bob" must not
     // toggle the favorites filter), so the single-letter shortcuts wait.
@@ -473,9 +473,8 @@ ApplicationWindow {
     // A date range stays in order: the date just chosen wins over the other end.
     function recentDays(days) {
         datePickerPopup.close()
-        const today = new Date()
-        const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - days + 1, 12)
-        applyFilters({ from: Qt.formatDate(start, "yyyy-MM-dd"), to: Qt.formatDate(today, "yyyy-MM-dd") })
+        if (app)
+            app.library.recentDays(days)
     }
 
     function applyFilters(changes) {
@@ -514,6 +513,14 @@ ApplicationWindow {
 
     Connections {
         target: window.app ? window.app.library : null
+        function onFiltersRestored(query, kind, order) {
+            searchDelay.stop()
+            search.clearText()
+            search.text = query
+            mediaFilter.currentIndex = ["all", "photo", "video", "animated_gif"].indexOf(kind)
+            orderChoice.currentIndex = ["saved", "posted", "posted_oldest", "liked"].indexOf(order)
+            savedSearchDialog.close()
+        }
         function onChanged() {
             const text = window.app.library.status
             if (text === window.seenLibraryStatus)
@@ -892,6 +899,14 @@ ApplicationWindow {
                                 color: Theme.textMuted
                                 text: preferencesDialog.saveSummary
                             }
+                        }
+                        FlatButton {
+                            objectName: "saveResultsButton"
+                            text: "저장 결과"
+                            tone: "chip"
+                            tip: "최근 저장 결과를 보고 남은 사진을 이어서 받습니다."
+                            enabled: !!window.app && !window.app.closing
+                            onClicked: window.app.records.openResults("")
                         }
                         FlatButton {
                             objectName: "saveOptionsButton"
@@ -1309,6 +1324,19 @@ ApplicationWindow {
                                     window.galleryModel.search("")
                                 search.forceActiveFocus()
                             }
+                        }
+                    }
+                    FlatButton {
+                        objectName: "gallerySavedSearches"
+                        tone: "chip"
+                        text: "내 검색"
+                        focusPolicy: Qt.TabFocus
+                        visible: !!window.app
+                        tip: "현재 조건을 저장하거나 이전 검색을 다시 엽니다."
+                        onClicked: {
+                            searchDelay.stop()
+                            window.app.library.search(search.displayText)
+                            savedSearchDialog.open()
                         }
                     }
                     FlatCombo {
@@ -3938,6 +3966,113 @@ ApplicationWindow {
         }
     }
 
+    SaveResultDialog {
+        id: resultDialog
+        parent: popupHost
+        app: window.app
+    }
+
+    RelinkDialog {
+        id: relinkDialog
+        parent: popupHost
+        app: window.app
+    }
+
+    FlatDialog {
+        id: savedSearchDialog
+        objectName: "savedSearchDialog"
+        parent: popupHost
+        title: "내 검색"
+        subtitle: "현재 검색과 필터를 이 보관함에 저장합니다. 최근 기간은 열 때마다 오늘에 맞춰집니다."
+        preferredWidth: 500
+        onOpened: {
+            searchName.clearText()
+            searchNotice.text = ""
+            searchName.forceActiveFocus()
+        }
+        footer: DialogButtons {
+            FlatButton { text: "닫기"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+        }
+        ColumnLayout {
+            width: parent.width
+            spacing: Theme.gapSmall
+            Label {
+                Layout.fillWidth: true
+                text: window.app && window.app.library.filterSummary ? window.app.library.filterSummary : "현재 정렬과 미디어 종류"
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                color: Theme.textMuted
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                FlatField {
+                    id: searchName
+                    objectName: "savedSearchName"
+                    Layout.fillWidth: true
+                    placeholderText: "검색 이름"
+                    Accessible.name: "검색 이름"
+                    maximumLength: 40
+                    onAccepted: if (saveSearchButton.enabled) saveSearchButton.click()
+                }
+                FlatButton {
+                    id: saveSearchButton
+                    objectName: "saveCurrentSearch"
+                    text: "검색 저장"
+                    tone: "primary"
+                    enabled: !!window.app && !window.app.busy && searchName.text.trim().length > 0
+                    onClicked: {
+                        searchNotice.text = window.app.editSearch(searchName.text, false)
+                        if (!searchNotice.text)
+                            searchName.clearText()
+                    }
+                }
+            }
+            Label {
+                id: searchNotice
+                Layout.fillWidth: true
+                visible: text.length > 0
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                color: Theme.textMuted
+            }
+            ListView {
+                id: savedList
+                objectName: "savedSearchList"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(count * 44, Math.max(50, popupHost.height - 320), 264)
+                clip: true
+                model: window.app ? window.app.savedSearchNames : []
+                ScrollBar.vertical: ScrollBar {}
+                delegate: RowLayout {
+                    id: savedRow
+                    required property string modelData
+                    width: savedList.width - 12
+                    height: 44
+                    FlatButton {
+                        objectName: "applySavedSearch"
+                        Layout.fillWidth: true
+                        text: savedRow.modelData
+                        tip: "저장한 조건으로 검색"
+                        onClicked: {
+                            if (window.app.openSearch(savedRow.modelData))
+                                savedSearchDialog.close()
+                            else
+                                searchNotice.text = "검색 조건을 확인해 주세요. 사용 중인 AI 태그가 바뀌었을 수 있습니다."
+                        }
+                    }
+                    FlatButton {
+                        tone: "ghost"
+                        text: "삭제"
+                        Accessible.name: savedRow.modelData + " 검색 삭제"
+                        tip: "검색 조건만 삭제합니다. 사진은 그대로 남습니다."
+                        enabled: !!window.app && !window.app.busy
+                        onClicked: searchNotice.text = window.app.editSearch(savedRow.modelData, true)
+                    }
+                }
+            }
+        }
+    }
+
     BatchTagDialog {
         id: tagBatchPopup
         objectName: "tagBatchPopup"
@@ -4060,6 +4195,8 @@ ApplicationWindow {
         function onLoginRequested() { connectionDialog.open() }
         // A retry runs on the save screen, where its progress shows.
         function onRetryStarted() {
+            resultDialog.close()
+            runHistoryDialog.close()
             preferencesDialog.close()
             window.currentScreen = 0
         }

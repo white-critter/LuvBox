@@ -1543,6 +1543,8 @@ class LibraryController(QObject):
     selectionChanged = Signal()
     # Page loads also emit changed. The author list and the chosen author are
     # not part of a page, so the combo must not rebuild while the grid scrolls.
+    filtersRestored = Signal(str, str, str)
+    reset_on_switch = True
     authorsChanged = Signal()
     authorFilterChanged = Signal()
     hashtagsChanged = Signal()
@@ -1666,6 +1668,7 @@ class LibraryController(QObject):
         self._ai_scanning = False
         self._ai_current = 0
         self._ai_total = 0
+        self._recent_days = 0
         self._date_field = "posted"
         self._date_from = self._date_to = ""
         self._selection_mode = False
@@ -2118,8 +2121,11 @@ class LibraryController(QObject):
         library = (normalized, output_dir, bool(separate_accounts))
         if self._library_set and library == (self._account, self._output_dir, bool(self._separate_accounts)):
             return
+        reset = self._library_set and self.reset_on_switch
         self._library_set = True
         self._account, self._output_dir, self._separate_accounts = library
+        if reset:
+            self._clear_filters()
         self._counts_loaded = False
         self._ai_counts = []
         self.aiCountsChanged.emit()
@@ -2307,6 +2313,8 @@ class LibraryController(QObject):
         results_change = (author != self._author or first != self._date_from or last != self._date_to
                           or (bool(first or last) and date_field != self._date_field)
                           or (hashtag is not None and hashtag != self._hashtag))
+        if (first, last) != (self._date_from, self._date_to):
+            self._recent_days = 0
         author_changed = author != self._author
         hashtag_changed = hashtag is not None and hashtag != self._hashtag
         self._author, self._date_field, self._date_from, self._date_to = author, date_field, first, last
@@ -2322,8 +2330,65 @@ class LibraryController(QObject):
             self.changed.emit()
         return True
 
+    @Slot(int)
+    def recentDays(self, days):
+        if days not in (7, 30):
+            return
+        today = date.today()
+        if self.setAdvancedFilters(self._author, self._date_field, (today - timedelta(days=days-1)).isoformat(),
+                                   today.isoformat(), self._hashtag):
+            self._recent_days = days
+
+    def search_settings(self):
+        return dict(query=self._query, author=self._author, hashtag=self._hashtag, tag=self._user_tag,
+                    ai=self._ai_category, favorites=self._favorite_only, duplicates=self._duplicate_only,
+                    basis=self._date_field, first=self._date_from, last=self._date_to, days=self._recent_days,
+                    kind=self._media_type, order=self._order)
+
+    def restore_search(self, saved):
+        if self._closed or not isinstance(saved, dict):
+            return False
+        for name, default in self.search_settings().items():
+            value = saved.get(name)
+            if type(value) is not type(default) or (isinstance(value, str) and len(value) > 500):
+                return False
+        first, last, days = saved["first"], saved["last"], saved["days"]
+        if (saved["kind"] not in _KINDS or saved["order"] not in _ORDERS or days not in (0, 7, 30)
+                or saved["basis"] not in ("posted", "saved") or not re.fullmatch(r"[A-Za-z0-9_]{0,15}", saved["author"])
+                or (saved["ai"] and saved["ai"] not in self._ai_tag_names)):
+            return False
+        if days:
+            today = date.today()
+            first, last = (today - timedelta(days=days-1)).isoformat(), today.isoformat()
+        try:
+            for value in (first, last):
+                if value and date.fromisoformat(value).isoformat() != value:
+                    return False
+            if last and (last < first or last == "9999-12-31"):
+                return False
+        except ValueError:
+            return False
+        self._query, self._author, self._hashtag = saved["query"], saved["author"], saved["hashtag"]
+        self._user_tag, self._ai_category, self._ai_origin = saved["tag"], saved["ai"], ""
+        self._favorite_only, self._duplicate_only = saved["favorites"], saved["duplicates"]
+        self._date_field, self._date_from, self._date_to, self._recent_days = saved["basis"], first, last, days
+        self._media_type, self._order = saved["kind"], saved["order"]
+        self.authorFilterChanged.emit()
+        self.hashtagFilterChanged.emit()
+        self.userTagFilterChanged.emit()
+        self.favoriteFilterChanged.emit()
+        self.duplicateFilterChanged.emit()
+        self.filtersRestored.emit(self._query, self._media_type, self._order)
+        self._refresh(reload_authors=False)
+        return True
+
     @Slot()
     def resetFilters(self):
+        self._clear_filters()
+        self._refresh(reload_authors=False)
+
+    def _clear_filters(self):
+        self._recent_days = 0
         author_changed = self._author != ""
         hashtag_changed = self._hashtag != ""
         fav_changed = self._favorite_only
@@ -2348,7 +2413,7 @@ class LibraryController(QObject):
             self.duplicateFilterChanged.emit()
         self._date_field = "posted"
         self._media_type, self._order = "all", "saved"
-        self._refresh(reload_authors=False)
+        self.filtersRestored.emit("", "all", "saved")
 
     @Slot(str)
     def setUserTag(self, tag):

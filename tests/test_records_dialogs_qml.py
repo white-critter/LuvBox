@@ -36,7 +36,7 @@ def scene():
     from shiboken6 import delete
 
     sys.path.insert(0, str(ROOT))
-    from luvbox import thumbcache, unsaved
+    from luvbox import save_results, thumbcache, unsaved
     from luvbox.activity import record_outcome
     from luvbox.history import HistoryStore
     from luvbox.qt_app import ApplicationController
@@ -154,7 +154,9 @@ def scene():
             Image.new("RGB", (48, 32), (30, 200, 50)).save(gone)
             store.record_media("flat", {"tweet_id": "400", "num": 1, "type": "photo", "author": {"name": "erin"},
                                         "date": datetime(2026, 10, 3, 12, tzinfo=timezone(timedelta(hours=9)))}, gone)
-            gone.unlink()
+            moved = paths.media_dir / "옮긴 사진" / gone.name
+            moved.parent.mkdir()
+            gone.rename(moved)
             run_id = store.start_run("flat", scan_mode="full")
             store.finish_run(run_id, "finished", saved=2, skipped=0, message="이전 저장 완료")
             # A run only the catalog remembers (saved before the ledger existed).
@@ -187,6 +189,13 @@ def scene():
              "detail": "저장 확인에서 ‘이 사진 다시 받지 않기’를 골랐습니다."},
         ]
         unsaved.record(fixture_rows, account="offline", output_dir=str(paths.output_dir))
+        scope = save_results.scope("offline", paths.output_dir, False)
+        receipt, _ = save_results.begin(scope, run_id, ())
+        save_results.finish(scope, receipt, "stopped", 1, 0, {
+            ("100", 1, "photo"): ("waiting", "", 0, 0),  # already saved
+            ("300", 1, "photo"): ("failed", "carol", 0, 0),
+            ("301", 2, "video"): ("size", "carol", 340 * 1048576, 200),
+            ("303", 1, "photo"): ("waiting", "", 0, 0)}, set())
         preview_cache = thumbcache.Cache("offline")
         try:
             preview_cache.put(("302", 1, "animated_gif"), Image.new("RGB", (48, 32), (20, 80, 200)))
@@ -231,6 +240,35 @@ def scene():
             assert any("저장하지 못한 미디어 2개" in text for text in visible_texts())
             assert "이미 저장됨" in find("saveCounters").property("text")
             shot(f"{tag}-save")
+            started.clear()
+            reveal(find("saveResultsButton"))
+            click("saveResultsButton")
+            results = find("saveResultDialog")
+            wait(lambda: results.property("visible") and not controller.records.resultBusy, "results")
+            report = controller.records.saveResult
+            assert report.get("totals") == [3, 1, 1, 1], report
+            shot(f"{tag}-results")
+            click_text("미시도 1")
+            wait(lambda: controller.records.saveResult.get("filter") == "waiting", "remaining only")
+            click(next(item for item in inside(results) if item.objectName() == "pickResultRow"))
+            controller.records.changed.emit()
+            assert "선택한 1개" in find("resumeSaveResult").property("text")
+            click("resumeSaveResult")
+            wait(lambda: started and not controller.busy and not results.property("visible"), "resume")
+            assert started[0].targets == ("303_1",)
+            window.setProperty("currentScreen", 1)
+            wait(lambda: find("gallerySavedSearches").property("visible"), "search button")
+            click("gallerySavedSearches")
+            searches = find("savedSearchDialog")
+            wait(lambda: searches.property("opened"), "searches")
+            find("savedSearchName").setProperty("text", "내 사진 " + tag)
+            click("saveCurrentSearch")
+            wait(lambda: "내 사진 " + tag in controller.savedSearchNames and not controller.busy, "named search")
+            shot(f"{tag}-searches")
+            click_text("내 사진 " + tag)
+            wait(lambda: not searches.property("visible"), "search applied")
+            window.setProperty("currentScreen", 0)
+            QTest.qWait(80)
 
             # Settings → advanced reaches automatic save, run history and unsaved media.
             click_text("설정")
@@ -360,6 +398,12 @@ def scene():
                 history.setProperty("chosenHeight", 720)
                 QTest.qWait(40)
             shot(f"{tag}-run-history")
+            click(next(item for item in inside(history) if item.property("text") == "저장 결과"
+                       and item.property("visible") and item.metaObject().indexOfSignal("clicked()") >= 0))
+            wait(lambda: results.property("visible") and controller.records.saveResult.get("id") == receipt,
+                 "open the matching result from history")
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            wait(lambda: not results.property("visible") and history.property("visible"), "back to history")
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: not history.property("visible"), "history closed")
             assert preferences.property("visible")
@@ -393,7 +437,7 @@ def scene():
             assert find("unsavedViewFailed").property("text") == "저장하지 못함 (2)"
             assert find("unsavedViewMissing").property("text") == "없어진 파일 (1)"
             assert find("unsavedViewExcluded").property("text") == "직접 제외 (1)"
-            assert find("unsavedRetry").property("text") == "모두 다시 저장"
+            assert find("unsavedRetry").property("text") == "가능한 1개 다시 저장"
             shot(f"{tag}-unsaved")
 
             click("unsavedViewExcluded")
@@ -417,6 +461,14 @@ def scene():
             assert find("unsavedRetry").property("text") == "선택한 1개 다시 받기"
             assert find("unsavedOpenSource").property("visible")
             shot(f"{tag}-unsaved-missing")
+            click("locatePhoto")
+            relink = find("relinkDialog")
+            wait(lambda: relink.property("visible"), "moved photo")
+            shot(f"{tag}-relink")
+            assert any("옮긴 사진" in text for text in visible_texts())
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            wait(lambda: not relink.property("visible"), "cancel relink")
+            assert moved.exists() and not gone.exists()
             click("unsavedSettle")
             wait(lambda: controller.records.missingCount == 0 and controller.records.excludedCount == 2
                  and not controller.records.unsavedBusy, "missing file excluded")
@@ -517,7 +569,35 @@ def scene():
             click("unsavedBack")
             wait(lambda: window.property("currentScreen") == 1, "back button")
 
+        window.setProperty("currentScreen", 2)
+        click("unsavedViewMissing")
+        wait(lambda: not controller.records.unsavedBusy and controller.records.unsavedView == "missing"
+             and len(tiles()) == 1, "reopen missing to confirm")
+        click(tiles()[0])
+        click("locatePhoto")
+        wait(lambda: relink.property("visible"), "confirm photo")
+        click("confirmRelink")
+        wait(lambda: not controller.records.unsavedBusy and not controller.records.unsavedMutating
+             and controller.records.missingCount == 0, "linked moved photo")
+        assert moved.is_file() and not gone.exists()
         assert {path: path.read_bytes() for path in files} == original
+        # Paging must not turn a one-photo retry into a request for everything.
+        window.setProperty("currentScreen", 0)
+        large, _ = save_results.begin(scope, old_run, ())
+        save_results.finish(scope, large, "stopped", 0, 0,
+                            {(str(n), 1, "photo"): ("failed", "", 0, 0) for n in range(600, 701)}, set())
+        reveal(find("saveResultsButton"))
+        click("saveResultsButton")
+        wait(lambda: controller.records.saveResult.get("id") == large, "large result")
+        click(next(item for item in inside(results) if item.objectName() == "pickResultRow"))
+        click("resultNextPage")
+        wait(lambda: controller.records.saveResult.get("page") == 1, "result page two")
+        assert "선택한 1개" in find("resumeSaveResult").property("text")
+        started.clear()
+        click("resumeSaveResult")
+        wait(lambda: started and not controller.busy, "one selected across pages")
+        assert started[0].targets == ("600_1",), started[0].targets
+
         controller.requestClose()
         wait(lambda: controller.shutdownReady, "shutdown")
         window.close()

@@ -349,6 +349,8 @@ def scene(part, shots=None):
             QMetaObject.invokeMethod(search, "forceActiveFocus")
             settle()
             key(Qt.Key.Key_Tab)
+            wait(lambda: find("gallerySavedSearches").property("activeFocus"), "Tab reaches saved searches")
+            key(Qt.Key.Key_Tab)
             wait(lambda: order.property("activeFocus"), "Tab reaches the sort list")
             assert order.property("visualFocus"), "the sort list shows that it has the keys"
             shot("3-tab-to-sort")
@@ -359,6 +361,8 @@ def scene(part, shots=None):
             # A list the keyboard reached keeps the keys after its own arrows change it.
             QMetaObject.invokeMethod(search, "forceActiveFocus")
             settle()
+            key(Qt.Key.Key_Tab)
+            wait(lambda: find("gallerySavedSearches").property("activeFocus"), "Tab reaches saved searches")
             key(Qt.Key.Key_Tab)
             wait(lambda: order.property("activeFocus"), "Tab reaches the sort list again")
             generation = library._generation

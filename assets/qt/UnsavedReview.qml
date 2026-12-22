@@ -190,7 +190,11 @@ Item {
                     objectName: "unsavedGuide"
                     Layout.fillWidth: true
                     // In a low window the guide left less than one row of tiles to see.
+                    readonly property int blocked: review.view === "unsaved" && review.records
+                        ? Math.max(0, review.records.unsavedTotal - review.records.retryableCount) : 0
+                    readonly property bool capped: review.view === "unsaved" && !!review.records && review.records.unsavedTotal >= 500
                     visible: review.grouped || review.chosen > review.eligible || review.height >= 560
+                             || capped || (review.chosen === 0 && blocked > 0)
                     text: review.chosen > review.eligible
                         ? "고른 항목 중 " + (review.chosen - review.eligible).toLocaleString()
                             + "개는 크기 제한을 올린 뒤 다시 저장할 수 있습니다."
@@ -199,6 +203,9 @@ Item {
                             + (review.pending > review.batch
                                ? "나머지 " + (review.pending - review.batch).toLocaleString() + "개는 돌아와서 이어서 받으세요."
                                : "이번이 마지막 묶음입니다.")
+                        : capped || (review.chosen === 0 && blocked > 0)
+                        ? (capped ? "저장 실패와 용량 제한은 최근 500개까지 표시합니다. " : "")
+                          + (blocked > 0 ? blocked.toLocaleString() + "개는 크기 제한을 올리면 다시 받을 수 있습니다." : "")
                         : review.view === "excluded"
                         ? "‘제외 해제’하면 다음 저장에 포함됩니다."
                         : review.view === "missing"
@@ -220,7 +227,9 @@ Item {
                         text: review.chosen > 0 ? (review.eligible === review.chosen ? "선택한 " : "가능한 ")
                             + review.eligible.toLocaleString() + "개 " + review.retryWord
                             : review.grouped ? (review.remaining > 0 ? "다음 " : "먼저 ") + review.batch.toLocaleString() + "개 " + review.retryWord
-                            : "모두 " + review.retryWord
+                            : review.view === "unsaved" && review.records && review.records.retryableCount < review.records.unsavedTotal
+                              ? "가능한 " + review.records.retryableCount.toLocaleString() + "개 다시 저장"
+                              : "모두 " + review.retryWord
                         enabled: !!review.app && review.app.canStart
                             && review.app.accounts.authenticationState !== "reconnect_required"
                             && !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
@@ -300,6 +309,15 @@ Item {
                         tip: "불러온 항목 중 고르지 않은 것만 선택 (Ctrl+I)"
                         enabled: !!review.records && !review.records.unsavedMutating
                         onClicked: review.records.invertUnsavedSelection()
+                    }
+                    FlatButton {
+                        objectName: "locatePhoto"
+                        tone: "chip"
+                        visible: !!review.records && review.records.canLocatePhoto
+                        text: review.records && review.records.findingPhoto ? "찾기 중단" : "옮긴 사진 찾기"
+                        enabled: !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
+                        tip: "저장 폴더 안에서 이름이나 크기가 일치하는 사진을 찾습니다."
+                        onClicked: review.records.findingPhoto ? review.records.clearCandidates() : review.records.findPhoto()
                     }
                     FlatButton {
                         objectName: "unsavedOpenSource"

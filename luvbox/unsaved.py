@@ -164,10 +164,10 @@ def record(items, *, account, output_dir, resolved=(), refused=None, counted_att
 
 
 @contextmanager
-def _reader():
+def _reader(path=None):
     """Read from one ledger snapshot without creating a missing database."""
     try:
-        path = unsaved_path()
+        path = path or unsaved_path()
         with _WRITE_LOCK, file_mutex(path):
             _plain(path)
             if not path.is_file():
@@ -237,7 +237,7 @@ def retryable_count(account, output_dir, limit_mb) -> int:
     return int(row["total"])
 
 
-def page(account, output_dir, kinds=(FAILED, SIZE), page=0, page_size=50) -> dict:
+def page(account, output_dir, kinds=(FAILED, SIZE), page=0, page_size=50, with_scope=False) -> dict:
     kinds = [kind for kind in kinds if kind in REASONS]
     if (type(page) is not int or page < 0 or type(page_size) is not int or not 1 <= page_size <= 200
             or not kinds):
@@ -253,7 +253,11 @@ def page(account, output_dir, kinds=(FAILED, SIZE), page=0, page_size=50) -> dic
         page = min(page, max(0, pages - 1))
         rows = _rows(database, "SELECT *" + where + " ORDER BY last_seen DESC,rowid DESC LIMIT ? OFFSET ?",
                      (*parameters, page_size, page * page_size)) if total else []
-    return {"rows": rows, "total": total, "page": page, "pages": pages, "page_size": page_size}
+        result = {"rows": rows, "total": total, "page": page, "pages": pages, "page_size": page_size}
+        if with_scope:
+            result["scope"] = {(r["tweet_id"], r["num"], r["media_type"]): r["last_seen"]
+                               for r in _rows(database, "SELECT tweet_id,num,media_type,last_seen" + where, parameters)}
+        return result
 
 
 def remove(account, output_dir, items=None, kinds=None) -> int:
@@ -269,10 +273,17 @@ def remove(account, output_dir, items=None, kinds=None) -> int:
                 _prepare(database)
                 removed = 0
                 if items is not None:
-                    for tweet_id, num, media_type in items:
-                        removed += database.execute(
-                            "DELETE FROM unsaved WHERE account=? AND folder=? AND tweet_id=? AND media_type=? AND num=?",
-                            (account, folder, str(tweet_id), media_type, num)).rowcount
+                    for identity in items:
+                        tweet_id, num, media_type = identity
+                        clause = "DELETE FROM unsaved WHERE account=? AND folder=? AND tweet_id=? AND media_type=? AND num=?"
+                        args = (account, folder, str(tweet_id), media_type, num)
+                        if isinstance(items, dict):
+                            clause += " AND last_seen=?"
+                            args += (items[identity],)
+                        if kinds is not None:
+                            clause += " AND reason IN (" + ",".join("?" for _ in kinds) + ")"
+                            args += tuple(kinds)
+                        removed += database.execute(clause, args).rowcount
                 else:
                     selected = REASONS if kinds is None else kinds
                     kinds = [kind for kind in selected if kind in REASONS]

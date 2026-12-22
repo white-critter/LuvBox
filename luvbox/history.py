@@ -1385,7 +1385,7 @@ class HistoryStore:
                 continue
             yield from self._scan_files(root, restricted)
 
-    def _scan_files(self, root, restricted):
+    def _scan_files(self, root, restricted, *, photo_search=None):
         pending = [root]
         account_names = set()
         record_names = {name.lower() if os.name == "nt" else name for name in _RECORD_FOLDERS}
@@ -1405,6 +1405,11 @@ class HistoryStore:
             account_names.add(self.legacy_dir.name.lower() if os.name == "nt" else self.legacy_dir.name)
         while pending:
             directory = pending.pop()
+            if photo_search is not None:
+                if photo_search():
+                    return
+                if not self._real_folders(directory):
+                    continue
             try:
                 with os.scandir(directory) as entries:
                     items = list(entries)
@@ -1431,7 +1436,11 @@ class HistoryStore:
                     pending.append(path)
                 else:
                     try:
-                        if entry.is_file(follow_symlinks=False) and _FILENAME.fullmatch(entry.name):
+                        if photo_search is not None and photo_search():
+                            return
+                        if entry.is_file(follow_symlinks=False) and (
+                                _FILENAME.fullmatch(entry.name) if photo_search is None
+                                else path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}):
                             yield path, root, restricted
                     except OSError:
                         continue
@@ -2116,6 +2125,12 @@ class HistoryStore:
             return []
         return [(row["tweet_id"], row["num"], row["media_type"]) for row in found]
 
+    def _excluded_scope(self):
+        rows = self._read_skipped(
+            "SELECT tweet_id,num,media_type,updated_at FROM missing_choices WHERE ignored=1 "
+            "ORDER BY updated_at DESC,tweet_id,num")
+        return {(row["tweet_id"], row["num"], row["media_type"]): row["updated_at"] for row in rows or ()}
+
     def _excluded_display(self, limit, offset) -> list[dict]:
         """One page of skips, with author and post time from the catalog.
 
@@ -2204,6 +2219,16 @@ class HistoryStore:
         return False
 
     def _lost_identities(self) -> set:
+        # Share parent lookups only for this read. Exclusion and retry checks
+        # must inspect the actual path again, even within one connection.
+        previous = self._folder_cache
+        self._folder_cache = {}
+        try:
+            return self._scan_lost_identities()
+        finally:
+            self._folder_cache = previous
+
+    def _scan_lost_identities(self) -> set:
         """Count and list the same gallery items. A surviving copy protects all layouts."""
         if not self._available_media_folder():
             return set()

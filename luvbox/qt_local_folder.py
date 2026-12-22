@@ -1081,6 +1081,7 @@ class LocalFolderController(LibraryController):
     _folderChecked = Signal(int, object, str)
     _overlapChecked = Signal(int, bool)
     image_provider = "localthumbs"
+    reset_on_switch = False            # openFolder handles folder changes, retaining filters on recursion toggles
     lazy_workers = True                 # made at every start; its threads start with the first folder
 
     def __init__(self, parent=None):

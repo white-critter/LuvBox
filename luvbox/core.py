@@ -717,7 +717,7 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
     from gallery_dl import config, exception, job, output
     from gallery_dl.extractor import common
     from requests.exceptions import RequestException
-    from . import unsaved
+    from . import save_results, unsaved
     from .metadata import available, embed_source, failure_message, persistent
 
     saved = skipped = review_skipped = review_never = 0
@@ -781,6 +781,11 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
     last_tweet_id = last_posted_at = ""
     # Media this run could not store, and earlier unsaved media it did store.
     # Both are written once at the end, as (tweet_id, num, media_type).
+    receipt_id = None
+    receipt_scope = None
+    outstanding = {}
+    previous_pending = set()
+    resolved_pending = set()
     unsaved_items = {}
     unsaved_known = set()
     unsaved_resolved = set()
@@ -849,6 +854,13 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         tweet_id, number, media_type = identity or (details["tweet_id"], details["num"], details["media_type"])
         key = (tweet_id, number, media_type)
         existing = unsaved_items.get(key)
+        if reason == unsaved.EXCLUDED:
+            outstanding.pop(key, None)
+            resolved_pending.add(key)
+        else:
+            prior = outstanding.get(key, (None, "", 0, 0))
+            outstanding[key] = (reason, str(details.get("author") or prior[1])[:15],
+                                size or prior[2], normalized.max_video_mb if reason == unsaved.SIZE else 0)
         if existing is None and len(unsaved_items) >= unsaved.MAX_ITEMS:
             # The ledger keeps the newest failures. Dropping a later one used to
             # forget the media that stopped the run, so its refusal never counted
@@ -1475,6 +1487,9 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
                         failed_media.discard(identity)
                         size_limited_media.discard(identity)
                         unsaved_items.pop(identity, None)
+                        outstanding.pop(identity, None)
+                        if identity in previous_pending:
+                            resolved_pending.add(identity)
                         if identity in unsaved_known:
                             unsaved_resolved.add(identity)
                         if targets:
@@ -2062,6 +2077,12 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         run_id = history.start_run(normalized.folder_mode,
                                    scan_mode="retry" if targets else "quick" if quick_scan else "full",
                                    media_signature=normalized.media_signature)
+        receipt_scope = save_results.scope(normalized.account, normalized.output_dir, normalized.separate_accounts)
+        outstanding = {_key_identity(k): (save_results.WAITING, "", 0, 0) for k in normalized.targets}
+        try:
+            receipt_id, previous_pending = save_results.begin(receipt_scope, run_id, outstanding)
+        except OSError:
+            emit({"type": "log", "level": "warning", "message": "이번 저장 결과를 따로 보관할 수 없습니다."})
         # Only walking the Like list tells where a Like belongs in its order.
         likes = None if targets else history.like_order(run_id)
         metadata_available = available()
@@ -2237,6 +2258,13 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         elif (listed and refused_now in unsaved_items and status == "error"
               and refused_runs.get(refused_now, 0) + 1 >= REFUSED_LIMIT):
             message += f" 같은 미디어에서 {REFUSED_LIMIT}번 멈춰 다음 저장부터는 이 미디어를 건너뜁니다."
+        if receipt_id is not None:
+            try:
+                for key in review_declined:
+                    outstanding.pop(_key_identity(key), None)
+                save_results.finish(receipt_scope, receipt_id, status, saved, skipped, outstanding, resolved_pending)
+            except OSError:
+                emit({"type": "log", "level": "warning", "message": "저장 결과를 갱신하지 못했습니다. 실행 기록을 확인해 주세요."})
         if history is not None:
             try:
                 # Persist completed retries even if a later tweet was stopped

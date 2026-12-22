@@ -282,6 +282,49 @@ class ApplicationController(QObject):
     def preferences(self):
         return {name: self._preferences[name] for name in _PUBLIC_PREFERENCES}
 
+    def _search_scope(self):
+        return (self._account.strip().lstrip("@").lower() + "|" +
+                str(int(self._preferences["separate_accounts"])) + "|" + os.path.normcase(os.path.normpath(self._output)))
+
+    def _saved_searches(self):
+        groups = self._preferences.get("saved_searches")
+        searches = groups.get(self._search_scope()) if isinstance(groups, dict) else None
+        return searches if isinstance(searches, dict) else {}
+
+    @Property("QStringList", notify=changed)
+    def savedSearchNames(self):
+        return [key for key in self._saved_searches() if isinstance(key, str) and 0 < len(key) <= 40]
+
+    @Slot(str, bool, result=str)
+    def editSearch(self, name, remove):
+        name = name.strip()
+        if not self._account or not self._output or self._closing:
+            return "먼저 계정과 저장 위치를 선택해 주세요."
+        if not name or len(name) > 40 or not name.isprintable():
+            return "검색 이름을 40자 이내로 입력해 주세요."
+        searches = dict(self._saved_searches())
+        if remove:
+            searches.pop(name, None)
+        else:
+            if name in searches:
+                return "같은 이름의 검색이 있습니다. 다른 이름을 입력해 주세요."
+            if len(searches) >= 50:
+                return "저장한 검색이 50개입니다. 쓰지 않는 검색을 먼저 지워 주세요."
+            searches[name] = self._library.search_settings()
+        groups = self._preferences.get("saved_searches")
+        groups = dict(groups) if isinstance(groups, dict) else {}
+        if searches:
+            groups[self._search_scope()] = searches
+        else:
+            groups.pop(self._search_scope(), None)
+        self._persist({"saved_searches": groups})
+        self._state_changed()
+        return ""
+
+    @Slot(str, result=bool)
+    def openSearch(self, name):
+        return self._library.restore_search(self._saved_searches().get(name))
+
     def window_geometry(self):
         """The size and place the window had when it was last closed, or {}."""
         saved = self._preferences.get("window")
@@ -528,6 +571,8 @@ class ApplicationController(QObject):
                     self._record_manual_outcome({"status": "error", "message": message})
                     self._state_changed()
                 elif self._download.start(options):
+                    if options.targets:
+                        self._records.retry_start_result(True)
                     # A damaged catalog is reported for this save's records,
                     # even if the folder or account changes afterwards.
                     self._repair_target = (options.account, options.output_dir, options.separate_accounts)
@@ -835,6 +880,7 @@ class ApplicationController(QObject):
     def retryUnsaved(self, targets):
         """Save chosen unsaved media again with the downloader's one-tweet-at-a-time retry."""
         if not self.canStart or self._accounts.authenticationState == "reconnect_required":
+            self._records.retry_start_result(False)
             self._error = "계정을 연결하고 다른 작업이 끝난 뒤 다시 시도해 주세요."
             self.changed.emit()
             return
@@ -1160,6 +1206,7 @@ class ApplicationController(QObject):
     def _record_manual_outcome(self, outcome):
         info, self._activity_info = self._activity_info, None
         if info is not None:
+            self._records.retry_start_result(False)
             self._commands.put(("activity", {**info, "outcome": {**outcome, "run_id": info["run_id"]}}))
 
     def _prepare_review(self, candidate):

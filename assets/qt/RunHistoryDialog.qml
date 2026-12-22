@@ -185,6 +185,12 @@ FlatDialog {
                             elide: Text.ElideRight
                         }
                         FlatButton {
+                            visible: !!card.modelData.hasResult
+                            compact: true
+                            text: "저장 결과"
+                            onClicked: dialog.records.openResults(card.modelData.token)
+                        }
+                        FlatButton {
                             visible: card.modelData.hasLog
                             compact: true
                             text: "상세 기록"

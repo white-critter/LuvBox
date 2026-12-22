@@ -350,6 +350,18 @@ class ControllerTests(LostCatalog):
         self.assertEqual([set(request) for request in self.retries],
                          [{archive_key(*self.identity(tweet)) for tweet in ("202", "203")}])
 
+    def test_bulk_work_never_adds_newly_missing_files_even_when_the_total_is_unchanged(self):
+        self.open()
+        self.files["201"].write_bytes(b"restored")
+        other = next(key for key in self.files if key not in GONE and self.files[key].exists())
+        self.files[other].rename(self.files[other].with_suffix(".moved"))
+        self.records.retryAll()
+        self.wait(lambda: self.retries, "retry not requested")
+        self.assertEqual(set(self.retries[0]), {archive_key(*self.identity(x)) for x in ("202", "203")})
+        self.records.excludeAll()
+        self.wait(lambda: not self.records.unsavedMutating and not self.records.unsavedBusy, "bulk exclusion")
+        self.assertEqual((self.records.excludedCount, self.records.missingCount), (2, 1))
+
     def test_all_at_once(self):
         self.open()
         self.records.retryAll()

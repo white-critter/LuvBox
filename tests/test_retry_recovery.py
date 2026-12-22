@@ -123,6 +123,19 @@ class RetryRecoveryTests(unittest.TestCase):
             self.assertEqual(set(db.execute("SELECT tweet_id,num,media_type FROM missing_choices WHERE ignored=1")),
                              {("200", 1, "photo")})
 
+    def test_receipt_keeps_only_the_unattempted_target_on_stop(self):
+        from luvbox import save_results
+
+        self.saved_then_deleted()
+        code, events = self.retry(["100_1", "200_1"], {"100": [(1, "photo")]}, stop_after=1)
+        self.assertEqual((code, events[-1]["status"]), (0, "stopped"))
+        scope = save_results.scope("myaccount", self.output, False)
+        _, run, pending = save_results.read(scope)
+        self.assertEqual((run["waiting"], run["failed"]), (1, 0))
+        self.assertEqual([(r["tweet"], r["reason"]) for r in pending], [("200", "waiting")])
+        self.retry(["200_1"], {"200": [(1, "photo")]})
+        self.assertFalse(save_results.read(scope, run["id"])[2])
+
     def test_successful_hidden_retry_is_restored_before_user_stop(self):
         self.hide_deleted_files()
         code, events = self.retry(["100_1", "200_1"], {"100": [(1, "photo")]}, stop_after=1)

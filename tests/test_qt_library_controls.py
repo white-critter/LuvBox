@@ -90,6 +90,15 @@ class LibraryControlsTests(unittest.TestCase):
         self.library.setLibrary("other", str(Path(tempfile.gettempdir()) / "other-controls"), False)
         self.assertEqual(self.library.selectedKeys, [])
 
+    def test_account_switch_clears_filters_but_refresh_preserves_them(self):
+        self.library.search("102")
+        self.wait(lambda: not self.library.model.busy)
+        self.library.refresh()
+        self.wait(lambda: not self.library.model.busy)
+        self.assertIn("102", self.library.filterSummary)
+        self.library.setLibrary("other", str(Path(tempfile.gettempdir()) / "other-controls"), False)
+        self.assertEqual(self.library.filterSummary, "")
+
     def test_inversion_is_reversible_and_skips_unavailable_photos(self):
         keys = [row["key"] for row in self.library.model._rows]
         self.library.toggleSelection(keys[1])
