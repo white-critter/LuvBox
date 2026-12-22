@@ -20,10 +20,9 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests import app_data_isolation  # noqa: F401
-from luvbox import ai_profile, deletion, file_safety, local_deletion, local_store, recovery, run_history, storage
+from luvbox import deletion, file_safety, local_deletion, local_store, recovery, run_history, storage
 from luvbox import browser_bridge, download_service, login, metadata, thumbcache, unsaved, updater
-from luvbox.clip_model import ACTIVE_MODEL_ID, embedding_bytes
-from luvbox.history import HistoryStore, _normalize_tag
+from luvbox.history import HistoryStore
 from luvbox.local_store import LocalFolderError, LocalFolderStore
 from luvbox.qt_local_folder import LocalFolderRepository
 from luvbox.recycling import file_signature
@@ -123,15 +122,6 @@ class HistoryStorageAuditTests(unittest.TestCase):
             self.record_photo(store, "102", ("author", "flat"))
             self.assertEqual(store._db.execute("SELECT COUNT(*) FROM media").fetchone()[0], 4)
             self.assertEqual(store.lost_count(), 0)
-            self.assertFalse(store.has_embeddings())
-            self.assertFalse(store.ai_cleared())
-            vector = bytes(embedding_bytes(ACTIVE_MODEL_ID))
-            store.save_embeddings([(layout, "102", 1, "photo", vector, 0.9)
-                                   for layout in ("author", "flat")])
-            self.assertTrue(store.has_embeddings())
-            self.assertEqual(store.count_embeddings(), 1)
-            store.clear_ai_tags()
-            self.assertTrue(store.ai_cleared())
             path.unlink()
             self.assertEqual(store.lost_count(), 1)
             self.assertEqual(store.lost_media()["total"], 1)
@@ -244,7 +234,7 @@ class FileSafetyAuditTests(unittest.TestCase):
             _winapi.CreateJunction(str(destination), str(junction))
             self.addCleanup(junction.rmdir)
             cases.append((junction, True, False))
-        checks = (HistoryStore._linked, storage._linked, recovery._linked, ai_profile._linked, local_store._linked)
+        checks = (HistoryStore._linked, storage._linked, recovery._linked, local_store._linked)
         for path, linked, regular in cases:
             with self.subTest(path=path.name):
                 self.assertEqual([check(path) for check in checks], [linked] * len(checks))
@@ -272,21 +262,6 @@ class FileSafetyAuditTests(unittest.TestCase):
         self.assertTrue(file_safety.is_link_stat(link.lstat()))
         self.assertTrue(file_safety.is_reparse_or_link(link))
         self.assertIsNone(file_safety.regular_file_stat(link))
-
-    def test_tags_stored_by_1_12_13_keep_their_identity(self):
-        examples = {"  ## Ａbc  ": "Ａbc", " #AbC ": "AbC", "あ#猫🐈 ": "あ#猫🐈",
-                    "ｶﾀｶﾅ": "ｶﾀｶﾅ", "#Ａ\x1fｂ\x7f": "Ａｂ"}
-        normalizers = (_normalize_tag, ai_profile.normalize_tag, local_store.normalize_tag)
-        path = self.root / "tags.sqlite3"
-        with LocalFolderStore(self.root, path=path) as store:
-            LocalStoreAuditTests.add_rows(store, [("a.jpg", "a.jpg", 100, 1, 0)])
-            with store._write() as db:
-                db.executemany("INSERT INTO local_tags VALUES ('a.jpg', ?, 'user', 'now')",
-                               ((stored,) for stored in examples.values()))
-            for entered, stored in examples.items():
-                with self.subTest(tag=stored):
-                    self.assertEqual([normalizer(entered) for normalizer in normalizers], [stored] * 3)
-                    self.assertEqual(store.records(user_tag=entered)[0], 1)
 
     def test_a_gallery_file_offloaded_after_selection_is_not_recycled(self):
         with patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "appdata")}):

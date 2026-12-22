@@ -20,9 +20,8 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .clip_model import ACTIVE_MODEL_ID, CATEGORY_NAMES, LEGACY_MODEL_ID, embedding_bytes
-from .file_safety import is_reparse_or_link, normalize_tag as _normalize_tag, regular_file_stat
-from .storage import (_RECORD_FOLDERS, StoragePaths, _DamagedDatabase, _feedback_to_tag_feedback,
+from .file_safety import is_reparse_or_link, regular_file_stat
+from .storage import (_RECORD_FOLDERS, StoragePaths, _DamagedDatabase, _upgrade_post_text,
                       migrate_legacy_databases, prepare_storage, records_root)
 from .user_errors import UserFacingError
 
@@ -47,7 +46,7 @@ _SOURCE_URL_BATCH = 500
 _RUN_FIELDS = {"saved", "skipped", "size_skipped", "visited", "last_tweet_id",
                "last_posted_at", "message"}
 _COUNTERS = {"saved", "skipped", "size_skipped", "visited"}
-_TWEET_TEXT_LIMIT = 5000
+_TWEET_TEXT_LIMIT = 32_768
 # Catalog rows joined with what is known per tweet (Like order and text).
 _JOINED = ("media LEFT JOIN likes ON likes.tweet_id=media.tweet_id "
            "LEFT JOIN tweets ON tweets.tweet_id=media.tweet_id")
@@ -71,17 +70,6 @@ _MEDIA_READ_INDEX_SQL = (
       if os.name == "nt" else ()),
 )
 _PERIOD_FIELDS = {"posted": "media.posted_at", "saved": "media.saved_at"}
-# The five default AI tags. Any tag can be an AI tag now (see ai_profile); these
-# names still decide what an old single-label "none of these" answer meant.
-_AI_CATEGORIES = frozenset(CATEGORY_NAMES)
-_TAG_LIMIT = 50
-# Photos a scoring pass writes in one transaction.
-_LABEL_CHUNK = 200
-# The empty AI row: a classification looked at the photo and gave it no AI tag. Up to
-# 1.11.9 "none of these" stored it as source='confirmed'; it is the same mark.
-_LOOKED_AT = ("INSERT INTO media_tags(folder_mode, tweet_id, num, media_type, tag, source, created_at) "
-              "VALUES (?,?,?,?,'','ai',?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) "
-              "DO UPDATE SET source='ai'")
 # 'retry' runs download chosen missing files by tweet, not the Like list.
 _SCAN_MODES = {"full", "quick", "retry"}
 _DELETION_STATUSES = {"pending", "recycled", "failed", "cancelled", "interrupted"}
@@ -394,7 +382,7 @@ def _fileless_elsewhere(alias: str) -> str:
 def _on_file(mark: str, media: str = "media") -> str:
     """SQL: a row of a mark table (aliased ``mark``) set on any record of the file ``media`` points at.
 
-    A favorite, a tag or a taught category belongs to the file, whichever of
+    A favorite belongs to the file, whichever of
     its records was shown when the person set it.
     """
     return (
@@ -420,21 +408,6 @@ def _on_file_rowids(table: str, alias: str, extra: str = "") -> str:
         f"CROSS JOIN media AS m ON m.folder_mode IN {_MODE_LIST} "
         f"AND m.tweet_id={alias}.tweet_id AND m.path=marked.path{_SAME_TEXT} "
         f"WHERE +{alias}.folder_mode IN {_MODE_LIST}{extra} AND marked.path!=''"
-    )
-
-
-def _ai_tag_predicate(media: str) -> str:
-    """SQL with two ``?`` (the tag twice): the record carries this AI tag.
-
-    An AI label (estimated or confirmed) belongs to the record it was given to;
-    a tag the person typed belongs to the file, whichever record was shown.
-    """
-    return (
-        f"(EXISTS (SELECT 1 FROM media_tags AS label WHERE label.folder_mode={media}.folder_mode "
-        f"AND label.tweet_id={media}.tweet_id AND label.num={media}.num AND label.media_type={media}.media_type "
-        "AND label.tag=? AND label.source IN ('ai','confirmed')) "
-        f"OR EXISTS (SELECT 1 FROM media_tags AS mark WHERE {_on_file('mark', media)} "
-        "AND +mark.source='user' AND +mark.tag=?))"
     )
 
 
@@ -530,21 +503,6 @@ def archive_key(tweet_id: str, number: int, media_type: str) -> str:
     return f"{tweet_id}_{number}" if media_type == "photo" else f"{tweet_id}_{media_type}_{number}"
 
 
-_HASHTAG_TOKEN = re.compile(r"(?:^|(?<=\s))#(\w+)", re.UNICODE)
-
-
-def _extract_hashtags(content: str) -> str:
-    """Extract space-separated #tag tokens from tweet text for legacy backfill."""
-    if not isinstance(content, str) or "#" not in content:
-        return ""
-    seen = []
-    for match in _HASHTAG_TOKEN.finditer(content):
-        tag = "#" + _clean_text(match.group(1), 140)
-        if len(tag) > 1 and tag not in seen:
-            seen.append(tag)
-    return " ".join(seen)[:2000]
-
-
 class HistoryStore:
     @_safe
     def __init__(self, account_dir: Path, *, media_dir: Path | None = None,
@@ -570,7 +528,7 @@ class HistoryStore:
             # Flush WAL commits so progress is more durable after an OS crash.
             # Hardware/filesystem failures still cannot be fully guaranteed.
             self._db.execute("PRAGMA synchronous=FULL")
-            self._db.executescript(f"""
+            self._db.executescript("""
                 CREATE TABLE IF NOT EXISTS media (
                     folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
                     media_type TEXT NOT NULL, author TEXT NOT NULL DEFAULT '',
@@ -598,7 +556,7 @@ class HistoryStore:
                 CREATE INDEX IF NOT EXISTS likes_order ON likes(like_key);
                 CREATE TABLE IF NOT EXISTS tweets (
                     tweet_id TEXT PRIMARY KEY, content TEXT NOT NULL DEFAULT '',
-                    hashtags TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS missing_choices (
                     tweet_id TEXT NOT NULL, num INTEGER NOT NULL, media_type TEXT NOT NULL,
@@ -623,41 +581,6 @@ class HistoryStore:
                     media_type TEXT NOT NULL, created_at TEXT NOT NULL,
                     PRIMARY KEY(folder_mode, tweet_id, num, media_type)
                 );
-                CREATE TABLE IF NOT EXISTS media_tags (
-                    folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
-                    media_type TEXT NOT NULL, tag TEXT NOT NULL,
-                    source TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL,
-                    PRIMARY KEY(folder_mode, tweet_id, num, media_type, tag)
-                );
-                CREATE INDEX IF NOT EXISTS media_tags_lookup ON media_tags(tag);
-                CREATE INDEX IF NOT EXISTS media_tags_source_tag ON media_tags(source, tag);
-                CREATE TABLE IF NOT EXISTS ai_embeddings (
-                    folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
-                    media_type TEXT NOT NULL, embedding BLOB NOT NULL, confidence REAL,
-                    updated_at TEXT NOT NULL, model_id TEXT NOT NULL DEFAULT '{LEGACY_MODEL_ID}',
-                    PRIMARY KEY(folder_mode, tweet_id, num, media_type)
-                );
-                CREATE TABLE IF NOT EXISTS ai_feedback (
-                    folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
-                    media_type TEXT NOT NULL, category TEXT NOT NULL, updated_at TEXT NOT NULL,
-                    PRIMARY KEY(folder_mode, tweet_id, num, media_type)
-                );
-                CREATE TABLE IF NOT EXISTS ai_unreadable (
-                    folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
-                    media_type TEXT NOT NULL, filesize INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY(folder_mode, tweet_id, num, media_type)
-                );
-                -- What the person said about one AI tag on one photo: +1 "yes", -1 "not this".
-                -- A photo can carry several AI tags, so this replaces ai_feedback's single answer;
-                -- ai_feedback is kept for older versions that read a merged snapshot.
-                CREATE TABLE IF NOT EXISTS ai_tag_feedback (
-                    folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
-                    media_type TEXT NOT NULL, tag TEXT NOT NULL, label INTEGER NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY(folder_mode, tweet_id, num, media_type, tag)
-                );
-                CREATE INDEX IF NOT EXISTS ai_tag_feedback_tag ON ai_tag_feedback(tag, label);
                 CREATE TABLE IF NOT EXISTS image_hashes (
                     folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
                     media_type TEXT NOT NULL, filesize INTEGER NOT NULL,
@@ -711,7 +634,6 @@ class HistoryStore:
             if source_url_pending:
                 self._backfill_source_urls()
             run_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(runs)")}
-            tweet_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(tweets)")}
             hash_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(image_hashes)")} if self._has_table("image_hashes") else set()
             with self._db:
                 # Runs from earlier versions keep 'full' with no signature, so
@@ -720,45 +642,12 @@ class HistoryStore:
                     self._db.execute("ALTER TABLE runs ADD COLUMN scan_mode TEXT NOT NULL DEFAULT 'full'")
                 if "media_signature" not in run_columns:
                     self._db.execute("ALTER TABLE runs ADD COLUMN media_signature TEXT NOT NULL DEFAULT ''")
-                if "hashtags" not in tweet_columns:
-                    self._db.execute("ALTER TABLE tweets ADD COLUMN hashtags TEXT NOT NULL DEFAULT ''")
-                    updates = []
-                    for row in self._db.execute("SELECT tweet_id, content FROM tweets WHERE content LIKE '%#%'"):
-                        extracted = _extract_hashtags(row["content"])
-                        if extracted:
-                            updates.append((extracted, row["tweet_id"]))
-                    if updates:
-                        self._db.executemany("UPDATE tweets SET hashtags=? WHERE tweet_id=?", updates)
+                _upgrade_post_text(self._db)
                 if "cluster_id" not in hash_columns and self._has_table("image_hashes"):
                     self._db.execute("ALTER TABLE image_hashes ADD COLUMN cluster_id INTEGER NOT NULL DEFAULT 0")
                     self._db.execute("CREATE INDEX IF NOT EXISTS image_hashes_cluster ON image_hashes(cluster_id)")
                 if "file_signature" not in hash_columns:
                     self._db.execute("ALTER TABLE image_hashes ADD COLUMN file_signature TEXT NOT NULL DEFAULT ''")
-                # Features stored before the SigLIP 2 switch are CLIP ViT-B/32's (512-d). They keep
-                # that model id and are never read as SigLIP features.
-                embedding_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(ai_embeddings)")}
-                if "model_id" not in embedding_columns:
-                    self._db.execute("ALTER TABLE ai_embeddings ADD COLUMN model_id TEXT NOT NULL DEFAULT "
-                                     f"'{LEGACY_MODEL_ID}'")
-                self._db.execute(
-                    "CREATE INDEX IF NOT EXISTS ai_embeddings_model_len "
-                    "ON ai_embeddings(model_id, LENGTH(embedding), folder_mode, tweet_id, num, media_type)"
-                )
-                self._db.execute(
-                    "CREATE INDEX IF NOT EXISTS tweets_hashtags_nonempty "
-                    "ON tweets(tweet_id) WHERE hashtags != ''"
-                )
-                # Each answer of the single-label teaching becomes one answer per tag, once.
-                migrated = self._db.execute(
-                    "SELECT 1 FROM catalog_meta WHERE key='ai_feedback_migrated_v2'").fetchone()
-                if migrated is None:
-                    _feedback_to_tag_feedback(self._db, self._db.execute(
-                        "SELECT folder_mode, tweet_id, num, media_type, category, updated_at FROM ai_feedback"
-                    ).fetchall())
-                    # The old "none of these" row is the empty AI row now (see _LOOKED_AT).
-                    self._db.execute("UPDATE media_tags SET source='ai' WHERE tag='' AND source='confirmed'")
-                    self._db.execute("INSERT OR REPLACE INTO catalog_meta(key, value) "
-                                     "VALUES ('ai_feedback_migrated_v2', '1')")
             self._known_tables = None
             self._known_columns = None
             self._media_roots = self._read_media_roots()
@@ -857,7 +746,7 @@ class HistoryStore:
 
     @property
     def media_roots(self) -> tuple[Path, ...]:
-        """Selected output roots whose known files may still be opened or tagged."""
+        """Selected output roots whose known files may still be opened."""
         return self._media_roots
 
     @staticmethod
@@ -1198,9 +1087,8 @@ class HistoryStore:
         Only a path in the current media folder that is verifiably gone is
         cleared: a former folder or a drive that is not connected keeps its
         place. The record keeps its last location, so a file that comes back
-        is connected again. What the person set on the photo (a star, a tag
-        they typed, a taught category) belongs to the file and is carried to
-        the record that has it now; the old record keeps its copy.
+        is connected again. The favorite follows the file and the old
+        record keeps its copy.
         """
         others = sorted(_MODES - {row["folder_mode"]})
         identity = (row["tweet_id"], row["num"], row["media_type"])
@@ -1213,7 +1101,6 @@ class HistoryStore:
                 and self._deletion_path_absent(old["path"])]
         if not gone:
             return
-        target = (row["folder_mode"], *identity)
         where = "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?"
         stamp = _now()
         for old in gone:
@@ -1225,62 +1112,6 @@ class HistoryStore:
                 "INSERT INTO favorites(folder_mode,tweet_id,num,media_type,created_at) "
                 "SELECT ?,tweet_id,num,media_type,created_at FROM favorites " + where + " ON CONFLICT DO NOTHING",
                 (row["folder_mode"], *record))
-            self._db.execute(
-                "INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                "SELECT ?,tweet_id,num,media_type,tag,source,created_at FROM media_tags " + where +
-                " AND source='user' AND tag!='' "
-                "ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) DO UPDATE SET source='user'",
-                (row["folder_mode"], *record))
-            # The file is the same, so are its image feature and the AI tags it was given, all of them.
-            self._db.execute(
-                "INSERT INTO ai_embeddings(folder_mode,tweet_id,num,media_type,embedding,confidence,updated_at,model_id) "
-                "SELECT ?,tweet_id,num,media_type,embedding,confidence,updated_at,model_id FROM ai_embeddings "
-                + where + " ON CONFLICT DO NOTHING", (row["folder_mode"], *record))
-            if self._db.execute("SELECT 1 FROM media_tags " + where + " AND source='ai' LIMIT 1", target).fetchone() is None:
-                self._db.execute(
-                    "INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                    "SELECT ?,tweet_id,num,media_type,tag,source,created_at FROM media_tags " + where +
-                    " AND source='ai' ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) DO NOTHING",
-                    (row["folder_mode"], *record))
-            # Kept for older versions that read a merged snapshot.
-            self._db.execute(
-                "INSERT INTO ai_feedback(folder_mode,tweet_id,num,media_type,category,updated_at) "
-                "SELECT ?,tweet_id,num,media_type,category,updated_at FROM ai_feedback " + where +
-                " ON CONFLICT DO NOTHING", (row["folder_mode"], *record))
-            # Each answer about an AI tag goes along; a later answer already here wins.
-            self._db.execute(
-                "INSERT INTO ai_tag_feedback(folder_mode,tweet_id,num,media_type,tag,label,updated_at) "
-                "SELECT ?,tweet_id,num,media_type,tag,label,updated_at FROM ai_tag_feedback " + where +
-                " ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) DO UPDATE SET "
-                "label=excluded.label, updated_at=excluded.updated_at "
-                "WHERE excluded.updated_at > ai_tag_feedback.updated_at", (row["folder_mode"], *record))
-            self._db.execute(
-                "DELETE FROM ai_tag_feedback " + where +
-                " AND label<0 AND EXISTS (SELECT 1 FROM media_tags mt "
-                "WHERE mt.folder_mode=ai_tag_feedback.folder_mode AND mt.tweet_id=ai_tag_feedback.tweet_id "
-                "AND mt.num=ai_tag_feedback.num AND mt.media_type=ai_tag_feedback.media_type "
-                "AND mt.tag=ai_tag_feedback.tag AND mt.source='user')",
-                target,
-            )
-            # As set_tag_feedback leaves it: "yes" shows the tag as confirmed, "not this" takes it away.
-            removed_ai = False
-            for answer in self._db.execute(
-                    "SELECT tag, label, updated_at FROM ai_tag_feedback " + where, target).fetchall():
-                if answer["label"] > 0:
-                    self._db.execute(
-                        "INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                        "VALUES (?,?,?,?,?,'confirmed',?) ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) "
-                        "DO UPDATE SET source=CASE WHEN media_tags.source='user' THEN 'user' ELSE 'confirmed' END",
-                        (*target, answer["tag"], answer["updated_at"]))
-                else:
-                    cur = self._db.execute(
-                        "DELETE FROM media_tags " + where + " AND tag=? AND source IN ('ai','confirmed')",
-                        (*target, answer["tag"]))
-                    if cur.rowcount > 0:
-                        removed_ai = True
-            if removed_ai and self._db.execute(
-                    "SELECT 1 FROM media_tags " + where + " AND source='ai' LIMIT 1", target).fetchone() is None:
-                self._db.execute(_LOOKED_AT, (*target, stamp))
 
     @_safe
     def record_declined(self, folder_mode: str, metadata: dict, path: Path | str) -> None:
@@ -1858,11 +1689,10 @@ class HistoryStore:
                     "UPDATE media SET last_path=path,missing_since=?,path='',filesize=NULL,updated_at=? "
                     "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND path=?",
                     (stamp, stamp, *record)).rowcount:
-                for table in ("image_hashes", "ai_unreadable"):
-                    if self._has_table(table):
-                        self._db.execute(
-                            "DELETE FROM " + table + " WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
-                            record[:4])
+                if self._has_table("image_hashes"):
+                    self._db.execute(
+                        "DELETE FROM image_hashes WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
+                        record[:4])
 
         self._write_batches(excluded, put_away)
 
@@ -2075,16 +1905,14 @@ class HistoryStore:
         tweets = sorted({item["tweet_id"] for item in items})
         details = {}
         if tweets and self._has_table("tweets"):
-            has_hashtags = self._has_column("tweets", "hashtags")
-            select_cols = "tweet_id,content,hashtags" if has_hashtags else "tweet_id,content,'' AS hashtags"
             for start in range(0, len(tweets), 500):
                 chunk = tweets[start:start + 500]
                 marks = ",".join("?" for _ in chunk)
-                for row in self._db.execute(f"SELECT {select_cols} FROM tweets WHERE tweet_id IN (" + marks + ")",
+                for row in self._db.execute("SELECT tweet_id,content FROM tweets WHERE tweet_id IN (" + marks + ")",
                                             chunk):
-                    details[row[0]] = (row[1], row[2])
+                    details[row[0]] = row[1]
         for item in items:
-            item["content"], item["hashtags"] = details.get(item["tweet_id"], ("", ""))
+            item["content"] = details.get(item["tweet_id"], "")
         return items
 
     @_safe
@@ -2333,7 +2161,7 @@ class HistoryStore:
 
     @_safe
     def lost_count(self) -> int:
-        """Count without fetching post text, tags or metadata for the whole library."""
+        """Count without fetching post text or metadata for the whole library."""
         with self._read_snapshot():
             return len(self._lost_identities())
 
@@ -2434,11 +2262,10 @@ class HistoryStore:
                         "UPDATE media SET last_path=path,missing_since=?,path='',filesize=NULL,updated_at=? "
                         "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND path=?",
                         (stamp, stamp, *record, row["path"]))
-                    for table in ("image_hashes", "ai_unreadable"):
-                        if self._has_table(table):
-                            self._db.execute(
-                                "DELETE FROM " + table + " WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
-                                record)
+                    if self._has_table("image_hashes"):
+                        self._db.execute(
+                            "DELETE FROM image_hashes WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
+                            record)
                 self._db.execute(
                     "INSERT INTO missing_choices(tweet_id,num,media_type,ignored,updated_at) VALUES (?,?,?,1,?) "
                     "ON CONFLICT(tweet_id,num,media_type) DO UPDATE SET ignored=1,updated_at=excluded.updated_at",
@@ -2683,10 +2510,6 @@ class HistoryStore:
                     self._db.execute(
                         "DELETE FROM image_hashes WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
                         (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]))
-                if self._has_table("ai_unreadable"):
-                    self._db.execute(
-                        "DELETE FROM ai_unreadable WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
-                        (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]))
         for identity in identities:
             self._db.execute(
                 "INSERT INTO missing_choices(tweet_id,num,media_type,ignored,updated_at) VALUES (?,?,?,?,?) "
@@ -2764,10 +2587,9 @@ class HistoryStore:
         return self._page("deletion_items", (), page, page_size, reader)
 
     @staticmethod
-    def _record_filter(media_type, query, period=None, author="", include_deleted=True, hashtag="",
-                       favorite_only=False, user_tag="", duplicate_only=False,
-                       ai_category="", ai_origin="", *,
-                       has_hashtags=True, has_favorites=True, has_media_tags=True, has_image_hashes=True,
+    def _record_filter(media_type, query, period=None, author="", include_deleted=True,
+                       favorite_only=False, duplicate_only=False, *,
+                       has_favorites=True, has_image_hashes=True,
                        has_cluster_id=True, selective_filters=()):
         """WHERE clause on media; ``period`` is (field, first day, last day).
 
@@ -2804,29 +2626,18 @@ class HistoryStore:
         if media_type != "all":
             clauses.append("media.media_type=?")
             params.append(media_type)
+        query = query.strip()
         if query:
+            # The search field is a single line. Match each tab or line break
+            # as one space, preserving offsets and repeated spaces in the post.
+            query = query.replace("\r\n", "\n").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+            content = ("replace(replace(tweets.content, char(10), ' '), char(9), ' ')"
+                       if " " in query else "tweets.content")
             escaped_q = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            if has_hashtags:
-                clauses.append("(media.author LIKE ? ESCAPE '\\' OR media.tweet_id LIKE ? ESCAPE '\\' OR media.filename LIKE ? ESCAPE '\\'"
-                               " OR tweets.content LIKE ? ESCAPE '\\' OR tweets.hashtags LIKE ? ESCAPE '\\')")
-                params.extend(["%" + escaped_q + "%"] * 5)
-            else:
-                clauses.append("(media.author LIKE ? ESCAPE '\\' OR media.tweet_id LIKE ? ESCAPE '\\' OR media.filename LIKE ? ESCAPE '\\'"
-                               " OR tweets.content LIKE ? ESCAPE '\\')")
-                params.extend(["%" + escaped_q + "%"] * 4)
-        if hashtag:
-            if not isinstance(hashtag, str):
-                raise HistoryError(_HISTORY_HELP)
-            tag = hashtag.strip()
-            if tag and not tag.startswith("#"):
-                tag = "#" + tag
-            if tag and tag != "#":
-                if not has_hashtags:
-                    clauses.append("0")
-                else:
-                    escaped = tag.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                    clauses.append("(' ' || tweets.hashtags || ' ') LIKE ? ESCAPE '\\'")
-                    params.append("% " + escaped + " %")
+            fields = (content,) if query.startswith("#") else (
+                "media.author", "media.tweet_id", "media.filename", content)
+            clauses.append("(" + " OR ".join(field + " LIKE ? ESCAPE '\\'" for field in fields) + ")")
+            params.extend(["%" + escaped_q + "%"] * len(fields))
         if favorite_only:
             if not has_favorites:
                 clauses.append("0")
@@ -2834,57 +2645,6 @@ class HistoryStore:
                 clauses.append("media.rowid IN (" + _on_file_rowids("favorites", "mark") + ")")
             else:
                 clauses.append("EXISTS (SELECT 1 FROM favorites AS mark WHERE " + _on_file("mark") + ")")
-        if user_tag:
-            tag = _normalize_tag(user_tag)
-            if tag:
-                if not has_media_tags:
-                    clauses.append("0")
-                elif "user_tag" in selective_filters:
-                    clauses.append("media.rowid IN (" + _on_file_rowids(
-                        "media_tags", "mark", " AND mark.source='user' AND mark.tag=?") + ")")
-                    params.extend((tag, tag))
-                else:
-                    # Keep the correlated primary-key lookup on media_tags instead of
-                    # scanning every row with this (source, tag) pair in the library.
-                    clauses.append("EXISTS (SELECT 1 FROM media_tags AS mark WHERE " + _on_file("mark") +
-                                   " AND +mark.source='user' AND +mark.tag=?)")
-                    params.append(tag)
-        if ai_category:
-            tag = _normalize_tag(ai_category) if isinstance(ai_category, str) else ""
-            if not tag or len(tag) > _TAG_LIMIT or not has_media_tags:
-                clauses.append("0")
-            else:
-                origin = ai_origin if ai_origin in {"ai", "confirmed"} else ""
-                if origin:
-                    if "ai_category" in selective_filters:
-                        clauses.append(
-                            "media.rowid IN (SELECT m.rowid FROM media_tags AS label CROSS JOIN media AS m "
-                            "ON m.folder_mode=label.folder_mode AND m.tweet_id=label.tweet_id "
-                            "AND m.num=label.num AND m.media_type=label.media_type "
-                            "WHERE label.source=? AND label.tag=?)"
-                        )
-                        params.extend((origin, tag))
-                    else:
-                        clauses.append("EXISTS (SELECT 1 FROM media_tags WHERE media_tags.folder_mode=media.folder_mode "
-                                       "AND media_tags.tweet_id=media.tweet_id AND media_tags.num=media.num "
-                                       "AND media_tags.media_type=media.media_type AND media_tags.tag=? "
-                                       "AND media_tags.source=?)")
-                        params.extend((tag, origin))
-                elif "ai_category" in selective_filters:
-                    clauses.append(
-                        "media.rowid IN ("
-                        "SELECT m.rowid FROM media_tags AS label CROSS JOIN media AS m "
-                        "ON m.folder_mode=label.folder_mode AND m.tweet_id=label.tweet_id "
-                        "AND m.num=label.num AND m.media_type=label.media_type "
-                        "WHERE label.source IN ('ai','confirmed') AND label.tag=? UNION "
-                        + _on_file_rowids("media_tags", "mark", " AND mark.source='user' AND mark.tag=?") + ")"
-                    )
-                    params.extend((tag, tag, tag))
-                else:
-                    # One list per AI tag: what the AI gave the photo, what the person confirmed,
-                    # and the photos the person tagged that way themselves.
-                    clauses.append(_ai_tag_predicate("media"))
-                    params.extend((tag, tag))
         if duplicate_only:
             if not has_image_hashes:
                 clauses.append("0")
@@ -2937,39 +2697,15 @@ class HistoryStore:
                 params.append(following.isoformat())
         return " WHERE " + " AND ".join(clauses) if clauses else "", params
 
-    def _filter_clause(self, media_type, query, period=None, author="", include_deleted=True, hashtag="",
-                       favorite_only=False, user_tag="", duplicate_only=False, ai_category="", ai_origin=""):
+    def _filter_clause(self, media_type, query, period=None, author="", include_deleted=True,
+                       favorite_only=False, duplicate_only=False):
         has_favorites = self._has_table("favorites")
-        has_media_tags = self._has_table("media_tags")
         has_image_hashes = self._has_table("image_hashes")
         has_cluster_id = self._has_column("image_hashes", "cluster_id")
         selective = set()
         if favorite_only and has_favorites:
             if self._db.execute("SELECT COUNT(*) FROM (SELECT 1 FROM favorites LIMIT 1001)").fetchone()[0] <= 1000:
                 selective.add("favorite_only")
-        if user_tag and has_media_tags:
-            tag = _normalize_tag(user_tag)
-            if tag and self._db.execute(
-                "SELECT COUNT(*) FROM (SELECT 1 FROM media_tags WHERE source='user' AND tag=? LIMIT 1001)",
-                (tag,),
-            ).fetchone()[0] <= 1000:
-                selective.add("user_tag")
-        if ai_category and has_media_tags and isinstance(ai_category, str):
-            tag = _normalize_tag(ai_category)
-            if tag and len(tag) <= _TAG_LIMIT:
-                origin = ai_origin if ai_origin in {"ai", "confirmed"} else ""
-                if origin:
-                    if self._db.execute(
-                        "SELECT COUNT(*) FROM (SELECT 1 FROM media_tags WHERE source=? AND tag=? LIMIT 1001)",
-                        (origin, tag),
-                    ).fetchone()[0] <= 1000:
-                        selective.add("ai_category")
-                else:
-                    if self._db.execute(
-                        "SELECT COUNT(*) FROM (SELECT 1 FROM media_tags WHERE source IN ('ai','confirmed','user') AND tag=? LIMIT 1001)",
-                        (tag,),
-                    ).fetchone()[0] <= 1000:
-                        selective.add("ai_category")
         if duplicate_only and has_image_hashes:
             if has_cluster_id:
                 clustered = self._db.execute(
@@ -2987,11 +2723,8 @@ class HistoryStore:
                     selective.add("duplicate_only")
         return self._record_filter(
             media_type, query, period, author, include_deleted,
-            hashtag=hashtag, favorite_only=favorite_only, user_tag=user_tag, duplicate_only=duplicate_only,
-            ai_category=ai_category, ai_origin=ai_origin,
-            has_hashtags=self._has_column("tweets", "hashtags"),
+            favorite_only=favorite_only, duplicate_only=duplicate_only,
             has_favorites=has_favorites,
-            has_media_tags=has_media_tags,
             has_image_hashes=has_image_hashes,
             has_cluster_id=has_cluster_id,
             selective_filters=frozenset(selective),
@@ -3016,9 +2749,8 @@ class HistoryStore:
         # of each page's time in a large library. Only Like order and a text
         # search need the other tables while choosing.
         source = _JOINED if self._needs_joined_where(where, order) else "media"
-        hashtags_col = "tweets.hashtags" if self._has_column("tweets", "hashtags") else "'' AS hashtags"
         return self._read_rows("SELECT media.*,likes.like_key,likes.liked_after,likes.liked_before,"
-                                "tweets.content," + hashtags_col + " FROM (SELECT media.rowid AS chosen FROM " +
+                                "tweets.content FROM (SELECT media.rowid AS chosen FROM " +
                                 source + where + order_by + " LIMIT ? OFFSET ?) AS page "
                                 "JOIN media ON media.rowid=page.chosen "
                                 "LEFT JOIN likes ON likes.tweet_id=media.tweet_id "
@@ -3027,17 +2759,14 @@ class HistoryStore:
 
     @_safe
     def records(self, limit=100, offset=0, media_type="all", query="", *, order="saved", period=None,
-                author="", include_deleted=True, after=None, hashtag="", favorite_only=False, user_tag="",
-                duplicate_only=False, ai_category="", ai_origin="") -> list[dict]:
+                author="", include_deleted=True, after=None, favorite_only=False, duplicate_only=False) -> list[dict]:
         if (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10000 or
                 isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or
                 media_type not in _TYPES | {"all"} or not isinstance(query, str) or order not in _ORDERS or
-                not isinstance(hashtag, str) or type(favorite_only) is not bool or not isinstance(user_tag, str) or
-                type(duplicate_only) is not bool or not isinstance(ai_category, str) or not isinstance(ai_origin, str)):
+                type(favorite_only) is not bool or type(duplicate_only) is not bool):
             raise HistoryError(_HISTORY_HELP)
-        where, params = self._filter_clause(media_type, query, period, author, include_deleted, hashtag=hashtag,
-                                            favorite_only=favorite_only, user_tag=user_tag, duplicate_only=duplicate_only,
-                                            ai_category=ai_category, ai_origin=ai_origin)
+        where, params = self._filter_clause(media_type, query, period, author, include_deleted,
+                                            favorite_only=favorite_only, duplicate_only=duplicate_only)
         return self._records_filtered(limit, offset, where, params, order=order, after=after)
 
     @_safe
@@ -3058,41 +2787,36 @@ class HistoryStore:
 
     @_safe
     def record_page(self, page=0, page_size=100, media_type="all", query="", *, order="saved", period=None,
-                    author="", include_deleted=True, after=None, hashtag="", favorite_only=False, user_tag="",
-                    duplicate_only=False, ai_category="", ai_origin="", count_total: bool = True) -> dict:
+                    author="", include_deleted=True, after=None, favorite_only=False,
+                    duplicate_only=False, count_total: bool = True) -> dict:
         if after is not None and page != 0:
             raise HistoryError(_HISTORY_HELP)
         if type(count_total) is not bool:
             raise HistoryError(_HISTORY_HELP)
         if (media_type not in _TYPES | {"all"} or not isinstance(query, str) or order not in _ORDERS or
-                not isinstance(hashtag, str) or type(favorite_only) is not bool or not isinstance(user_tag, str) or
-                type(duplicate_only) is not bool or not isinstance(ai_category, str) or not isinstance(ai_origin, str)):
+                type(favorite_only) is not bool or type(duplicate_only) is not bool):
             raise HistoryError(_HISTORY_HELP)
         if not count_total:
             return self._page("media", (), page, page_size,
                               lambda limit, offset: self.records(limit, offset, media_type, query,
                                                                  order=order, period=period, author=author,
                                                                  include_deleted=include_deleted, after=after,
-                                                                 hashtag=hashtag, favorite_only=favorite_only,
-                                                                 user_tag=user_tag, duplicate_only=duplicate_only,
-                                                                 ai_category=ai_category, ai_origin=ai_origin),
+                                                                 favorite_only=favorite_only,
+                                                                 duplicate_only=duplicate_only),
                               count_total=False)
-        where, params = self._filter_clause(media_type, query, period, author, include_deleted, hashtag=hashtag,
-                                            favorite_only=favorite_only, user_tag=user_tag, duplicate_only=duplicate_only,
-                                            ai_category=ai_category, ai_origin=ai_origin)
+        where, params = self._filter_clause(media_type, query, period, author, include_deleted,
+                                            favorite_only=favorite_only, duplicate_only=duplicate_only)
         records_patched = "records" in self.__dict__ or type(self).records is not HistoryStore.records
         reader = (
             (lambda limit, offset: self.records(limit, offset, media_type, query,
                                                 order=order, period=period, author=author,
                                                 include_deleted=include_deleted, after=after,
-                                                hashtag=hashtag, favorite_only=favorite_only,
-                                                user_tag=user_tag, duplicate_only=duplicate_only,
-                                                ai_category=ai_category, ai_origin=ai_origin))
+                                                favorite_only=favorite_only, duplicate_only=duplicate_only))
             if records_patched else
             (lambda limit, offset: self._records_filtered(limit, offset, where, params, order=order, after=after))
         )
         # Only a text search reads tweets; the joins never change the count.
-        return self._page((_JOINED if query or hashtag else "media") + where, params, page, page_size,
+        return self._page((_JOINED if query else "media") + where, params, page, page_size,
                           reader, count_total=True)
 
     @_safe
@@ -3109,34 +2833,6 @@ class HistoryStore:
         return [{"author": row["author"], "count": row["count"]}
                 for row in rows if re.fullmatch(r"[A-Za-z0-9_]{1,15}", row["author"] or "")]
 
-    @_safe
-    def hashtags(self, *, include_deleted=False, limit=200) -> list[dict]:
-        if not self._has_column("tweets", "hashtags"):
-            return []
-        where, params = self._filter_clause("all", "", include_deleted=include_deleted)
-        clause = (where + " AND " if where else " WHERE ") + "tweets.hashtags!=''"
-        counts = Counter()
-        display = {}
-        with closing(self._db.cursor()) as cursor:
-            cursor.row_factory = None
-            cursor.execute(
-                "SELECT tweets.hashtags "
-                "FROM tweets JOIN media ON media.tweet_id=tweets.tweet_id" + clause,
-                params,
-            )
-            for (raw_hashtags,) in cursor:
-                if not raw_hashtags:
-                    continue
-                seen = set()
-                for tag in raw_hashtags.split():
-                    clean = tag.strip()
-                    if clean.startswith("#") and len(clean) > 1:
-                        lower = clean.lower()
-                        if lower not in seen:
-                            seen.add(lower)
-                            counts[lower] += 1
-                            display.setdefault(lower, clean)
-        return [{"tag": display[key], "count": count} for key, count in counts.most_common(limit)]
 
     @_safe
     def toggle_favorite(self, folder_mode: str, tweet_id: str, num: int, media_type: str) -> bool:
@@ -3163,7 +2859,7 @@ class HistoryStore:
         """Every record of the file this record points at, itself first.
 
         One file can be recorded once per folder layout. What a person sets
-        on a photo (a star, a tag, a taught category) belongs to the file.
+        on a photo (a star) belongs to the file.
         """
         own = (folder_mode, tweet_id, num, media_type)
         stored = self._db.execute(
@@ -3188,6 +2884,12 @@ class HistoryStore:
         return any(self._db.execute(
             "SELECT 1 FROM favorites WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
             record).fetchone() for record in self._file_records(folder_mode, tweet_id, num, media_type))
+
+    @_safe
+    def favorite_count(self) -> int:
+        """Count the same visible files as an unfiltered favorites page, without reading any photos."""
+        where, params = self._filter_clause("all", "", include_deleted=False, favorite_only=True)
+        return self._db.execute("SELECT COUNT(*) FROM media" + where, params).fetchone()[0]
 
     @_safe
     def favorite_identities(self) -> set[tuple]:
@@ -3227,1022 +2929,6 @@ class HistoryStore:
             )
             found.update((row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]) for row in rows)
         return found
-
-    def _clear_legacy_feedback(self, records, tag: str, *, refusals_only: bool) -> None:
-        if not records or not self._has_table("ai_feedback"):
-            return
-        from .clip_model import DEFAULT_CATEGORIES
-
-        in_defaults = tag in DEFAULT_CATEGORIES
-        if refusals_only:
-            if in_defaults:
-                self._db.executemany(
-                    "DELETE FROM ai_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND category=''", records)
-            return
-        if in_defaults:
-            self._db.executemany(
-                "DELETE FROM ai_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                "AND category IN (?,'')", [(*record, tag) for record in records])
-        else:
-            self._db.executemany(
-                "DELETE FROM ai_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                "AND category=?", [(*record, tag) for record in records])
-
-    def _forget_refusals(self, identities, tag: str) -> None:
-        """A tag the person puts on a photo outweighs an earlier "not this" for the same tag."""
-        has_feedback = self._has_table("ai_tag_feedback")
-        has_legacy = self._has_table("ai_feedback")
-        if not has_feedback and not has_legacy:
-            return
-        records = []
-        for ident in identities:
-            records.extend(self._file_records(*tuple(ident)[:4]))
-        if not records:
-            return
-        if has_feedback:
-            self._db.executemany(
-                "DELETE FROM ai_tag_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                "AND tag=? AND label<0", [(*record, tag) for record in records])
-        if has_legacy:
-            self._clear_legacy_feedback(records, tag, refusals_only=True)
-
-    @_safe
-    def add_tag(self, folder_mode: str, tweet_id: str, num: int, media_type: str, tag: str, source: str = "user") -> bool:
-        tag = _normalize_tag(tag)
-        if not tag or len(tag) > _TAG_LIMIT:
-            return False
-        with self._db:
-            if source == "user":
-                self._keep_looked_at([(folder_mode, tweet_id, num, media_type)], tag)
-            self._db.execute(
-                "INSERT INTO media_tags(folder_mode, tweet_id, num, media_type, tag, source, created_at) "
-                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO UPDATE SET "
-                "source=CASE WHEN excluded.source='user' THEN 'user' ELSE media_tags.source END",
-                (folder_mode, tweet_id, num, media_type, tag, source, _now())
-            )
-            if source == "user":
-                self._forget_refusals([(folder_mode, tweet_id, num, media_type)], tag)
-            return True
-
-    def _keep_looked_at(self, identities, tag: str) -> None:
-        """Typing the tag the AI gave keeps the photo counted as looked at (inside a transaction).
-
-        The typed tag takes the AI row's place; without the empty AI row the photo
-        would count as never classified, and once the person took the tag away
-        again the next run would put the AI's guess straight back.
-        """
-        stamp = _now()
-        for ident in identities:
-            record = tuple(ident[:4])
-            if self._db.execute(
-                    "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND tag=? AND source='ai'", (*record, tag)).fetchone() is None:
-                continue
-            if self._db.execute(
-                    "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND source='ai' AND tag NOT IN ('', ?) LIMIT 1", (*record, tag)).fetchone() is None:
-                self._db.execute(_LOOKED_AT, (*record, stamp))
-
-    @_safe
-    def add_tags_batch(self, identities: list[tuple], tag: str, source: str = "user") -> int:
-        tag = _normalize_tag(tag)
-        if not identities or not tag or len(tag) > _TAG_LIMIT or not self._has_table("media_tags"):
-            return 0
-        now = _now()
-        rows = [(ident[0], ident[1], ident[2], ident[3], tag, source, now) for ident in identities]
-        with self._db:
-            if source == "user":
-                self._keep_looked_at(identities, tag)
-            self._db.executemany(
-                "INSERT INTO media_tags(folder_mode, tweet_id, num, media_type, tag, source, created_at) "
-                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO UPDATE SET "
-                "source=CASE WHEN excluded.source='user' THEN 'user' ELSE media_tags.source END",
-                rows
-            )
-            if source == "user":
-                self._forget_refusals(identities, tag)
-        return len(rows)
-
-    @_safe
-    def remove_tag_detailed(self, folder_mode: str, tweet_id: str, num: int, media_type: str, tag: str) -> tuple[bool, bool]:
-        """Remove a tag and return ``(removed, confirmed_restored)`` without re-reading the photo."""
-        tag = _normalize_tag(tag)
-        if not tag:
-            return False, False
-        with self._db:
-            own = (folder_mode, tweet_id, num, media_type)
-            records = self._file_records(*own)
-            row = self._db.execute(
-                "SELECT source FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND tag=?",
-                (*own, tag),
-            ).fetchone()
-            # The chip shows the tag as typed when any record of the file has it typed (item_tags);
-            # the × means what the chip showed.
-            typed = any(self._db.execute(
-                "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND tag=? "
-                "AND source='user'", (*record, tag)).fetchone() is not None for record in records)
-            if not typed and row is not None and row["source"] in ("ai", "confirmed"):
-                # Taking an AI tag away says "not this" about the photo: remembered per tag, so
-                # neither the next classification nor a merged snapshot puts it back, and the
-                # AI learns from it.
-                self._apply_tag_feedback(records, tag, -1, _now())
-                return True, False
-            if row is not None and row["source"] == "ai":
-                # The AI's own row of this tag goes with the typed one; the photo stays looked at.
-                self._keep_looked_at([own], tag)
-            removed = False
-            confirmed_restored = False
-            for record in records:
-                # A tag the person typed belongs to the file and goes from every record;
-                # another record's own AI label is that record's.
-                cur = self._db.execute(
-                    "DELETE FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND tag=? "
-                    "AND (source='user' OR (folder_mode=? AND tweet_id=? AND num=? AND media_type=?))",
-                    (*record, tag, *own))
-                if cur.rowcount <= 0:
-                    continue
-                removed = True
-                # A "yes" taught for this tag still holds; the label stays as confirmed.
-                taught = self._db.execute(
-                    "SELECT label FROM ai_tag_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND tag=?", (*record, tag)).fetchone() if self._has_table("ai_tag_feedback") else None
-                if taught is not None and taught["label"] > 0:
-                    self._db.execute(
-                        "INSERT INTO media_tags(folder_mode, tweet_id, num, media_type, tag, source, created_at) "
-                        "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO NOTHING",
-                        (*record, tag, "confirmed", _now()))
-                    if record == own:
-                        confirmed_restored = True
-        return removed, confirmed_restored
-
-    @_safe
-    def remove_tag(self, folder_mode: str, tweet_id: str, num: int, media_type: str, tag: str) -> bool:
-        return self.remove_tag_detailed(folder_mode, tweet_id, num, media_type, tag)[0]
-
-    def _apply_tag_feedback(self, records, tag: str, label: int, stamp: str) -> None:
-        """Record one answer about ``tag`` on these records and show it (inside a transaction).
-
-        "Yes" shows the tag as confirmed, unless the person typed it themselves.
-        "Not this" removes the AI and confirmed label of that tag; a record left
-        with no AI tag keeps the empty AI row, so it counts as looked at.
-        """
-        self._clear_legacy_feedback(records, tag, refusals_only=False)
-        for record in records:
-            self._db.execute(
-                "INSERT INTO ai_tag_feedback(folder_mode, tweet_id, num, media_type, tag, label, updated_at) "
-                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO UPDATE SET "
-                "label=excluded.label, updated_at=excluded.updated_at", (*record, tag, label, stamp))
-            if label > 0:
-                self._db.execute(
-                    "INSERT INTO media_tags(folder_mode, tweet_id, num, media_type, tag, source, created_at) "
-                    "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO UPDATE SET "
-                    "source=CASE WHEN media_tags.source='user' THEN 'user' ELSE 'confirmed' END",
-                    (*record, tag, "confirmed", stamp))
-                continue
-            self._db.execute(
-                "DELETE FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND tag=? "
-                "AND source IN ('ai','confirmed')", (*record, tag))
-            if self._db.execute(
-                    "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND source='ai' AND tag!='' LIMIT 1", record).fetchone() is None:
-                self._db.execute(_LOOKED_AT, (*record, stamp))
-
-    @_safe
-    def item_tags(self, folder_mode: str, tweet_id: str, num: int, media_type: str) -> list[dict]:
-        if not self._has_table("media_tags"):
-            return []
-        own = (folder_mode, tweet_id, num, media_type)
-        rows = self._read_rows(
-            "SELECT tag, source, created_at FROM media_tags "
-            "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND tag != '' ORDER BY created_at ASC",
-            own
-        )
-        tags = [{"tag": row["tag"], "source": row["source"]} for row in rows]
-        known = {item["tag"] for item in tags}
-        # Tags the person typed while another record of this file was shown.
-        for record in self._file_records(*own)[1:]:
-            for row in self._read_rows(
-                    "SELECT tag, source FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND tag != '' AND source='user' ORDER BY created_at ASC", record):
-                if row["tag"] in known:
-                    for item in tags:
-                        if item["tag"] == row["tag"]:
-                            item["source"] = "user"
-                else:
-                    known.add(row["tag"])
-                    tags.append({"tag": row["tag"], "source": "user"})
-        return tags
-
-    @_safe
-    def user_tags(self, limit: int = 200) -> list[dict]:
-        if not self._has_table("media_tags"):
-            return []
-        # Count files: drive from user-tag index into media primary keys.
-        rows = self._read_rows(
-            "SELECT tag, COUNT(*) AS count FROM (SELECT DISTINCT mark.tag AS tag, media.rowid AS file "
-            "FROM media_tags AS mark "
-            f"CROSS JOIN media ON media.folder_mode IN {_MODE_LIST} AND media.tweet_id=mark.tweet_id "
-            "AND " + _on_file("mark") + " "
-            "WHERE mark.tag != '' AND mark.source='user' AND " + _listed("media") + ") "
-            "GROUP BY tag ORDER BY count DESC, tag ASC LIMIT ?",
-            (limit,)
-        )
-        return [{"tag": row["tag"], "count": row["count"]} for row in rows]
-
-    @_safe
-    def unclassified_photo_records(self, limit: int | None = None) -> list[dict]:
-        """Return active photo records that have not yet been evaluated by AI (source='ai')."""
-        if not self._has_table("media_tags"):
-            return []
-        query = (
-            "SELECT folder_mode, tweet_id, num, media_type, path, filename "
-            "FROM media WHERE media_type='photo' AND " + _listed("media") + " "
-            "AND NOT EXISTS (SELECT 1 FROM media_tags WHERE media_tags.folder_mode=media.folder_mode "
-            "AND media_tags.tweet_id=media.tweet_id AND media_tags.num=media.num "
-            "AND media_tags.media_type=media.media_type AND media_tags.source IN ('ai','confirmed')) "
-            "AND NOT EXISTS (SELECT 1 FROM ai_feedback WHERE ai_feedback.folder_mode=media.folder_mode "
-            "AND ai_feedback.tweet_id=media.tweet_id AND ai_feedback.num=media.num "
-            "AND ai_feedback.media_type=media.media_type) "
-            "ORDER BY rowid ASC"
-        )
-        if limit is not None and limit > 0:
-            query += f" LIMIT {int(limit)}"
-        return self._read_rows(query)
-
-    @_safe
-    def save_ai_tags(self, tags: list[tuple]) -> int:
-        """Save AI classification tags and mark evaluated items.
-
-        tags is a list of (folder_mode, tweet_id, num, media_type, tag).
-        When tag is empty or None, a sentinel row (tag='', source='ai') is saved
-        so incremental scans do not repeatedly re-evaluate low-confidence images.
-        Returns the count of non-empty tags applied.
-        """
-        if not tags or not self._has_table("media_tags"):
-            return 0
-        now = _now()
-        rows = []
-        applied = 0
-        for t in tags:
-            clean_tag = _normalize_tag(t[4] or "")
-            if len(clean_tag) > 50:
-                continue
-            if clean_tag:
-                applied += 1
-            rows.append((t[0], t[1], t[2], t[3], clean_tag, "ai", now))
-        if not rows:
-            return 0
-        with self._db:
-            self._db.executemany(
-                "INSERT INTO media_tags(folder_mode, tweet_id, num, media_type, tag, source, created_at) "
-                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO NOTHING",
-                rows
-            )
-        return applied
-
-    def _model_match(self, alias: str) -> str:
-        """SQL: the feature of ``alias`` is one of the model given by ``_model_params``.
-
-        A catalog not yet opened for writing since the SigLIP 2 switch has no
-        model column; all its features are then the old model's.
-        """
-        if self._has_column("ai_embeddings", "model_id"):
-            return f"{alias}.model_id=? AND LENGTH({alias}.embedding)=?"
-        return f"?=? AND LENGTH({alias}.embedding)=?"
-
-    def _model_params(self, model_id: str) -> tuple:
-        prefix = () if self._has_column("ai_embeddings", "model_id") else (LEGACY_MODEL_ID,)
-        return (*prefix, model_id, embedding_bytes(model_id))
-
-    @_safe
-    def photos_without_embeddings(self, model_id: str = ACTIVE_MODEL_ID) -> list[dict]:
-        """Active photos without a stored feature of ``model_id``.
-
-        A photo that has only an older model's feature is among them: it is encoded once more.
-        """
-        if not self._has_table("ai_embeddings"):
-            return self.photo_records_for_scan()
-        match = self._model_match("e")
-        return self._read_rows(
-            "SELECT folder_mode, tweet_id, num, media_type, path, filename "
-            "FROM media WHERE media_type='photo' AND " + _listed("media") + " "
-            "AND NOT EXISTS (SELECT 1 FROM ai_embeddings e WHERE e.folder_mode=media.folder_mode "
-            "AND e.tweet_id=media.tweet_id AND e.num=media.num AND e.media_type=media.media_type "
-            "AND " + match + ") ORDER BY rowid ASC",
-            self._model_params(model_id),
-        )
-
-    def _embedding_sql(self, unlabeled: bool, *, rowid_order: bool = False) -> str:
-        """Listed photos with a feature of the model given as the first parameters.
-
-        ``unlabeled`` keeps only photos no classification has looked at yet:
-        clearing AI tags removes that evaluation, while every scored photo keeps
-        at least one ``source='ai'`` row (the empty one when no AI tag applied).
-        """
-        match = self._model_match("e")
-        tags = ""
-        if unlabeled and self._has_table("media_tags"):
-            tags = (
-                "AND NOT EXISTS (SELECT 1 FROM media_tags t WHERE t.folder_mode=e.folder_mode "
-                "AND t.tweet_id=e.tweet_id AND t.num=e.num AND t.media_type=e.media_type "
-                "AND t.source='ai') "
-            )
-        if rowid_order:
-            return (
-                "FROM media m CROSS JOIN ai_embeddings e "
-                "ON e.folder_mode=m.folder_mode AND e.tweet_id=m.tweet_id "
-                "AND e.num=m.num AND e.media_type=m.media_type "
-                "WHERE m.media_type='photo' AND " + _listed("m") + " AND " + match + " " + tags
-            )
-        return (
-            "FROM ai_embeddings e "
-            "JOIN media m ON m.folder_mode=e.folder_mode AND m.tweet_id=e.tweet_id "
-            "AND m.num=e.num AND m.media_type=e.media_type "
-            "WHERE " + match + " AND m.media_type='photo' AND " + _listed("m") + " " + tags
-        )
-
-    @_safe
-    def has_embeddings(self, model_id: str = ACTIVE_MODEL_ID, *, unlabeled: bool = False) -> bool:
-        if not self._has_table("ai_embeddings"):
-            return False
-        return self._db.execute(
-            "SELECT 1 " + self._embedding_sql(unlabeled) + " LIMIT 1",
-            self._model_params(model_id),
-        ).fetchone() is not None
-
-    @_safe
-    def count_embeddings(self, model_id: str = ACTIVE_MODEL_ID, *, unlabeled: bool = False) -> int:
-        if not self._has_table("ai_embeddings"):
-            return 0
-        row = self._db.execute("SELECT COUNT(*) " + self._embedding_sql(unlabeled),
-                               self._model_params(model_id)).fetchone()
-        return int(row[0] or 0) if row else 0
-
-    @_safe
-    def count_embeddings_without_labels(self, model_id: str = ACTIVE_MODEL_ID) -> int:
-        return self.count_embeddings(model_id, unlabeled=True)
-
-    def iter_embeddings(self, model_id: str = ACTIVE_MODEL_ID, batch: int = 512, *, unlabeled: bool = False):
-        """Yield listed photos' features of one model in rowid order, a batch at a time.
-
-        Callers that already hold the catalog lock iterate this directly. It is
-        not wrapped, so a failed read surfaces to that caller.
-        """
-        if not self._has_table("ai_embeddings"):
-            return
-        batch = max(1, min(int(batch), 1000))
-        last = 0
-        columns = (
-            "SELECT e.folder_mode AS folder_mode, e.tweet_id AS tweet_id, e.num AS num, "
-            "e.media_type AS media_type, e.embedding AS embedding, e.confidence AS confidence, "
-            "m.rowid AS rowid "
-        )
-        params = self._model_params(model_id)
-        sql = columns + self._embedding_sql(unlabeled, rowid_order=True) + " AND m.rowid>? ORDER BY m.rowid ASC LIMIT ?"
-        while True:
-            rows = self._read_rows(sql, (*params, last, batch))
-            if not rows:
-                return
-            last = int(rows[-1]["rowid"])
-            yield rows
-
-    def iter_embeddings_without_labels(self, batch: int = 256, model_id: str = ACTIVE_MODEL_ID):
-        """Unscored photos only; see ``iter_embeddings``."""
-        yield from self.iter_embeddings(model_id, batch, unlabeled=True)
-
-    @_safe
-    def embeddings_without_labels(self, model_id: str = ACTIVE_MODEL_ID) -> list[dict]:
-        """Active photos that have a feature of ``model_id`` but no AI evaluation."""
-        rows = []
-        for batch in self.iter_embeddings_without_labels(model_id=model_id):
-            for row in batch:
-                row.pop("rowid", None)
-                rows.append(row)
-        return rows
-
-    @_safe
-    def photo_rows_for_identities(self, identities) -> dict[tuple, dict]:
-        """Active photo rows for the requested identities, without reading the whole library."""
-        found = {}
-        if not identities:
-            return found
-        for clause, params in _identity_chunks(identities):
-            rows = self._read_rows(
-                "SELECT folder_mode, tweet_id, num, media_type, path, filename FROM media "
-                "WHERE media_type='photo' AND path != '' "
-                f"AND (folder_mode, tweet_id, num, media_type) IN (VALUES {clause})",
-                params,
-            )
-            for row in rows:
-                found[(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])] = row
-        return found
-
-    @_safe
-    def embeddings_for(self, identities, model_id: str = ACTIVE_MODEL_ID) -> dict:
-        """Stored features of ``model_id`` for the requested identities only."""
-        found = {}
-        if not identities or not self._has_table("ai_embeddings"):
-            return found
-        size = embedding_bytes(model_id)
-        match = self._model_match("ai_embeddings")
-        for clause, params in _identity_chunks(identities):
-            rows = self._read_rows(
-                "SELECT folder_mode, tweet_id, num, media_type, embedding, confidence FROM ai_embeddings "
-                f"WHERE (folder_mode, tweet_id, num, media_type) IN (VALUES {clause}) AND " + match,
-                (*params, *self._model_params(model_id)),
-            )
-            for row in rows:
-                blob = row["embedding"]
-                if isinstance(blob, memoryview):
-                    blob = blob.tobytes()
-                if isinstance(blob, (bytes, bytearray)) and len(blob) == size:
-                    found[(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])] = (
-                        bytes(blob), row["confidence"],
-                    )
-        return found
-
-    @_safe
-    def feedback_count(self) -> int:
-        """Answers about AI tags (one per photo and tag)."""
-        if not self._has_table("ai_tag_feedback"):
-            return 0
-        row = self._db.execute("SELECT COUNT(*) FROM ai_tag_feedback").fetchone()
-        return int(row[0] or 0) if row else 0
-
-    @_safe
-    def unreadable_signatures(self) -> dict[tuple, tuple[int, int]]:
-        """``(size, mtime_ns)`` of photos that could not be encoded until the file changes."""
-        if not self._has_table("ai_unreadable"):
-            return {}
-        rows = self._read_rows(
-            "SELECT folder_mode, tweet_id, num, media_type, filesize, mtime_ns FROM ai_unreadable"
-        )
-        return {
-            (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]): (
-                int(row["filesize"]), int(row["mtime_ns"]),
-            )
-            for row in rows
-        }
-
-    @_safe
-    def remember_unreadable(self, rows: list[tuple]) -> int:
-        """rows are (folder_mode, tweet_id, num, media_type, filesize, mtime_ns)."""
-        if not rows or not self._has_table("ai_unreadable"):
-            return 0
-        now = _now()
-        stored = []
-        for row in rows:
-            try:
-                size = int(row[4])
-                mtime_ns = int(row[5])
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if size < 0 or mtime_ns < 0:
-                continue
-            stored.append((row[0], row[1], row[2], row[3], size, mtime_ns, now))
-        if not stored:
-            return 0
-        with self._db:
-            self._db.executemany(
-                "INSERT INTO ai_unreadable(folder_mode, tweet_id, num, media_type, filesize, mtime_ns, updated_at) "
-                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type) DO UPDATE SET "
-                "filesize=excluded.filesize, mtime_ns=excluded.mtime_ns, updated_at=excluded.updated_at",
-                stored,
-            )
-        return len(stored)
-
-    @_safe
-    def forget_unreadable(self, identities) -> int:
-        if not identities or not self._has_table("ai_unreadable"):
-            return 0
-        removed = 0
-        with self._db:
-            for clause, params in _identity_chunks(identities):
-                cursor = self._db.execute(
-                    "DELETE FROM ai_unreadable WHERE (folder_mode, tweet_id, num, media_type) "
-                    f"IN (VALUES {clause})",
-                    params,
-                )
-                removed += int(cursor.rowcount or 0)
-        return removed
-
-    @_safe
-    def save_embeddings(self, rows: list[tuple], model_id: str = ACTIVE_MODEL_ID) -> int:
-        """rows are (folder_mode, tweet_id, num, media_type, embedding_bytes, confidence)."""
-        if not rows or not self._has_table("ai_embeddings"):
-            return 0
-        size = embedding_bytes(model_id)
-        if not size:
-            return 0
-        now = _now()
-        stored = []
-        for row in rows:
-            blob = row[4]
-            if not isinstance(blob, (bytes, bytearray)) or len(blob) != size:
-                continue
-            confidence = row[5]
-            if confidence is not None and not isinstance(confidence, (int, float)):
-                confidence = None
-            stored.append((row[0], row[1], row[2], row[3], bytes(blob), confidence, now, model_id))
-        if not stored:
-            return 0
-        with self._db:
-            self._db.executemany(
-                "INSERT INTO ai_embeddings(folder_mode, tweet_id, num, media_type, embedding, confidence, updated_at, "
-                "model_id) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type) DO UPDATE SET "
-                "embedding=excluded.embedding, confidence=excluded.confidence, updated_at=excluded.updated_at, "
-                "model_id=excluded.model_id",
-                stored,
-            )
-        return len(stored)
-
-    def _feedback_rows(self, identities=None) -> list[dict]:
-        if not self._has_table("ai_tag_feedback"):
-            return []
-        if identities is None:
-            return self._read_rows("SELECT folder_mode, tweet_id, num, media_type, tag, label FROM ai_tag_feedback")
-        rows = []
-        for clause, params in _identity_chunks(identities):
-            rows.extend(self._read_rows(
-                "SELECT folder_mode, tweet_id, num, media_type, tag, label FROM ai_tag_feedback "
-                f"WHERE (folder_mode, tweet_id, num, media_type) IN (VALUES {clause})", params))
-        return rows
-
-    @_safe
-    def tag_feedback(self, identities=None) -> dict[tuple, dict[str, int]]:
-        """``{identity: {tag: +1 or -1}}`` of what the person answered about AI tags."""
-        found: dict[tuple, dict[str, int]] = {}
-        for row in self._feedback_rows(identities):
-            found.setdefault((row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]), {})[row["tag"]] = (
-                1 if row["label"] > 0 else -1)
-        return found
-
-    @_safe
-    def learning_state(self, *, include_embeddings: bool = True,
-                       model_id: str = ACTIVE_MODEL_ID) -> tuple[dict, dict, dict]:
-        """Return ``(embeddings, feedback, estimated)``.
-
-        ``embeddings`` maps an identity to ``(bytes, confidence)`` of ``model_id``'s
-        feature; ``feedback`` maps it to ``{tag: +1 or -1}``; ``estimated`` maps it
-        to the set of its AI-estimated tags (empty for a photo looked at that got none).
-        """
-        embeddings, estimated = {}, {}
-        if include_embeddings:
-            for batch in self.iter_embeddings(model_id, 1000):
-                for row in batch:
-                    embeddings[(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])] = (
-                        bytes(row["embedding"]), row["confidence"])
-        feedback = self.tag_feedback()
-        if self._has_table("media_tags"):
-            for row in self._read_rows(
-                "SELECT folder_mode, tweet_id, num, media_type, tag FROM media_tags WHERE source='ai'"
-            ):
-                ident = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                tags = estimated.setdefault(ident, set())
-                if row["tag"]:
-                    tags.add(row["tag"])
-        return embeddings, feedback, estimated
-
-    @_safe
-    def ai_tags_of(self, folder_mode: str, tweet_id: str, num: int, media_type: str) -> list[dict]:
-        """The AI tags shown on one photo: ``[{tag, source, confirmed}]``, confirmed ones first."""
-        if not self._has_table("media_tags"):
-            return []
-        rows = self._read_rows(
-            "SELECT tag, source FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-            "AND source IN ('ai','confirmed') AND tag!='' ORDER BY source='ai', created_at ASC, tag ASC",
-            (folder_mode, tweet_id, num, media_type))
-        return [{"tag": row["tag"], "source": row["source"], "confirmed": row["source"] == "confirmed"}
-                for row in rows]
-
-    @_safe
-    def classification_of(self, folder_mode: str, tweet_id: str, num: int, media_type: str) -> dict:
-        """The first AI tag shown for one photo, whether the person confirmed it, and the photo's score.
-
-        A photo can carry several AI tags (``ai_tags_of``); this is the one older
-        callers show. ``confirmed`` is also true for a photo whose AI tags the
-        person all turned down.
-        """
-        category, confirmed, confidence = "", False, None
-        tags = self.ai_tags_of(folder_mode, tweet_id, num, media_type)
-        if tags:
-            category, confirmed = tags[0]["tag"], tags[0]["confirmed"]
-        elif self._has_table("ai_tag_feedback"):
-            for record in self._file_records(folder_mode, tweet_id, num, media_type):
-                if self._db.execute(
-                        "SELECT 1 FROM ai_tag_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                        "LIMIT 1", record).fetchone() is not None:
-                    confirmed = True
-                    break
-        elif self._has_table("ai_feedback"):
-            for record in self._file_records(folder_mode, tweet_id, num, media_type):
-                row = self._db.execute(
-                    "SELECT category FROM ai_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "ORDER BY updated_at DESC LIMIT 1", record).fetchone()
-                if row is not None:
-                    category = row["category"] or ""
-                    confirmed = True
-                    break
-        if self._has_table("ai_embeddings"):
-            with closing(self._db.execute(
-                f"SELECT confidence FROM ai_embeddings WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                f"AND {self._model_match('ai_embeddings')}",
-                (folder_mode, tweet_id, num, media_type, *self._model_params(ACTIVE_MODEL_ID)),
-            )) as cursor:
-                row = cursor.fetchone()
-            if row is not None:
-                confidence = row["confidence"]
-        return {"category": category, "confirmed": confirmed, "confidence": confidence}
-
-    def _file_set(self, identities) -> list[tuple]:
-        records, seen = [], set()
-        for ident in identities:
-            # Every record of the file learns the same answer, so it holds
-            # whichever record later stands for the file.
-            for record in self._file_records(*tuple(ident)[:4]):
-                if record not in seen:
-                    seen.add(record)
-                    records.append(record)
-        return records
-
-    @_safe
-    def set_tag_feedback(self, identities: list[tuple], tag: str, positive: bool) -> int:
-        """Remember "yes, this" (or "not this") about one AI tag on each photo and show it.
-
-        Other AI tags of the photos are left as they are. Returns how many photos
-        were given the answer.
-        """
-        tag = _normalize_tag(tag)
-        if not identities or not tag or len(tag) > _TAG_LIMIT or not self._has_table("ai_tag_feedback"):
-            return 0
-        stamp = _now()
-        with self._db:
-            self._apply_tag_feedback(self._file_set(identities), tag, 1 if positive else -1, stamp)
-            self._db.execute("DELETE FROM catalog_meta WHERE key='ai_cleared'")
-        return len(identities)
-
-    @_safe
-    def refuse_ai_tags(self, identities: list[tuple], active_tags=None) -> int:
-        """"None of these": "not this" for every AI tag the photos show now. Returns the answers stored."""
-        if not identities or not self._has_table("ai_tag_feedback"):
-            return 0
-        active = ({tag for tag in (_normalize_tag(item) for item in active_tags) if tag}
-                  if active_tags is not None else None)
-        stamp = _now()
-        answers = 0
-        applied: set[tuple[tuple, str]] = set()
-        looked_at: list[tuple] = []
-        looked_set: set[tuple] = set()
-        with self._db:
-            for ident in identities:
-                file_records = self._file_records(*tuple(ident)[:4])
-                if not file_records:
-                    continue
-                shown = set()
-                for record in file_records:
-                    for row in self._db.execute(
-                            "SELECT tag FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                            "AND source IN ('ai','confirmed') AND tag!=''", record).fetchall():
-                        if active is None or row["tag"] in active:
-                            shown.add(row["tag"])
-                if not shown:
-                    for record in file_records:
-                        if record not in looked_set:
-                            looked_set.add(record)
-                            looked_at.append(record)
-                    continue
-                for tag in sorted(shown):
-                    pending = [record for record in file_records if (record, tag) not in applied]
-                    if not pending:
-                        continue
-                    self._apply_tag_feedback(pending, tag, -1, stamp)
-                    for record in pending:
-                        applied.add((record, tag))
-                    answers += len(pending)
-            for record in looked_at:
-                if self._db.execute(
-                        "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                        "AND source='ai' AND tag!='' LIMIT 1", record).fetchone() is None:
-                    self._db.execute(_LOOKED_AT, (*record, stamp))
-            self._db.execute("DELETE FROM catalog_meta WHERE key='ai_cleared'")
-        return answers
-
-    @_safe
-    def set_taught_categories(self, identities: list[tuple], category: str) -> int:
-        """The single-label teaching of earlier versions: "yes" for one tag, or "" for none of the shown ones."""
-        if not identities:
-            return 0
-        if category:
-            return self.set_tag_feedback(identities, category, True)
-        self.refuse_ai_tags(identities)
-        return len(identities)
-
-    # What ai_pipeline asks of a store: a photo is named by its record (a 4-tuple) here.
-    @staticmethod
-    def row_identity(row) -> tuple:
-        return (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-
-    @staticmethod
-    def feature_row(ident, blob) -> dict:
-        return {"folder_mode": ident[0], "tweet_id": ident[1], "num": ident[2], "media_type": ident[3],
-                "embedding": blob}
-
-    def save_features(self, triples) -> int:
-        """``(ident, feature bytes, confidence)`` of the current model."""
-        return self.save_embeddings([(*ident, blob, confidence) for ident, blob, confidence in triples],
-                                    ACTIVE_MODEL_ID)
-
-    def remember_unreadable_idents(self, triples) -> int:
-        """``(ident, filesize, mtime_ns)`` of photos the model could not read."""
-        return self.remember_unreadable([(*ident, size, mtime) for ident, size, mtime in triples])
-
-    def store_ai_tags(self, pairs) -> tuple[int, int]:
-        """``(ident, tags)``: see replace_ai_tags."""
-        return self.replace_ai_tags([(*ident, tags) for ident, tags in pairs])
-
-    @_safe
-    def replace_ai_tags(self, rows) -> tuple[int, int]:
-        """Store what a classification estimated: rows are (folder_mode, tweet_id, num, media_type, tags).
-
-        Each photo's AI-estimated tags become exactly ``tags``, except a tag the
-        person answered about or typed on that photo: the person's decision is
-        never overridden. A photo left with none keeps the empty AI row, which
-        marks it as looked at. Returns ``(photos changed, photos that now show
-        an AI tag among them)``.
-        """
-        if not rows or not self._has_table("media_tags"):
-            return 0, 0
-        wanted: dict[tuple, list[str]] = {}
-        for row in rows:
-            ident = tuple(row[:4])
-            tags = []
-            for tag in row[4] or ():
-                clean = _normalize_tag(tag)
-                if clean and len(clean) <= _TAG_LIMIT and clean not in tags:
-                    tags.append(clean)
-            wanted[ident] = tags
-        changed = tagged = 0
-        idents = list(wanted)
-        for start in range(0, len(idents), _LABEL_CHUNK):
-            chunk = idents[start:start + _LABEL_CHUNK]
-            stamp = _now()
-            # Pre-check outside the write lock so unchanged chunks do not acquire BEGIN IMMEDIATE.
-            with self._read_snapshot():
-                _, _, pre_updates = self._ai_tag_chunk_updates(chunk, wanted)
-            if not pre_updates:
-                continue
-            with self._db:
-                if not self._db.in_transaction:
-                    self._db.execute("BEGIN IMMEDIATE")
-                _, _, updates = self._ai_tag_chunk_updates(chunk, wanted)
-                for ident, final in updates:
-                    self._db.execute("DELETE FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? "
-                                     "AND media_type=? AND source='ai'", ident)
-                    if final == {""}:
-                        self._db.execute(_LOOKED_AT, (*ident, stamp))
-                    else:
-                        self._db.executemany(
-                            "INSERT INTO media_tags(folder_mode, tweet_id, num, media_type, tag, source, created_at) "
-                            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO NOTHING",
-                            [(*ident, tag, "ai", stamp) for tag in sorted(final)])
-                    changed += 1
-                    if final != {""}:
-                        tagged += 1
-                if any(final != {""} for _ident, final in updates):
-                    self._db.execute("DELETE FROM catalog_meta WHERE key='ai_cleared'")
-        return changed, tagged
-
-    def _ai_tag_chunk_updates(self, chunk: list[tuple], wanted: dict[tuple, list[str]]) -> tuple[dict, dict, list]:
-        record_to_idents: dict[tuple, list[tuple]] = {}
-        all_records: list[tuple] = []
-        seen_records: set[tuple] = set()
-        chunk_paths: dict[tuple, str] = {}
-        for clause, params in _identity_chunks(chunk):
-            for row in self._read_rows(
-                    "SELECT folder_mode, tweet_id, num, media_type, path FROM media "
-                    f"WHERE (folder_mode, tweet_id, num, media_type) IN (VALUES {clause})", params):
-                rec = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                chunk_paths[rec] = row["path"] or ""
-        by_file: dict[tuple, list[tuple]] = {}
-        tweet_ids = sorted({ident[1] for ident in chunk if chunk_paths.get(ident)})
-        if tweet_ids:
-            modes = sorted(_MODES)
-            mode_marks = ",".join("?" for _ in modes)
-            for start_t in range(0, len(tweet_ids), 400):
-                batch_tids = tweet_ids[start_t:start_t + 400]
-                tid_marks = ",".join("?" for _ in batch_tids)
-                for row in self._read_rows(
-                        f"SELECT folder_mode, tweet_id, num, media_type, path FROM media "
-                        f"WHERE folder_mode IN ({mode_marks}) AND tweet_id IN ({tid_marks}) AND path!=''",
-                        (*modes, *batch_tids)):
-                    rec = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                    by_file.setdefault((row["tweet_id"], self._file_key(row["path"])), []).append(rec)
-        for ident in chunk:
-            path = chunk_paths.get(ident, "")
-            if not path:
-                file_records = [ident]
-            else:
-                siblings = by_file.get((ident[1], self._file_key(path)), ())
-                file_records = [ident] + [rec for rec in siblings if rec != ident]
-            for rec in file_records:
-                record_to_idents.setdefault(rec, []).append(ident)
-                if rec not in seen_records:
-                    seen_records.add(rec)
-                    all_records.append(rec)
-        decided: dict[tuple, set] = {}
-        current: dict[tuple, set] = {}
-        for rec, answers in self.tag_feedback(all_records).items():
-            for target_ident in record_to_idents.get(rec, ()):
-                decided.setdefault(target_ident, set()).update(answers)
-        for clause, params in _identity_chunks(all_records):
-            for row in self._read_rows(
-                    "SELECT folder_mode, tweet_id, num, media_type, tag, source FROM media_tags "
-                    f"WHERE (folder_mode, tweet_id, num, media_type) IN (VALUES {clause})", params):
-                rec = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                if row["source"] == "ai":
-                    if rec in wanted:
-                        current.setdefault(rec, set()).add(row["tag"])
-                elif row["tag"]:
-                    for target_ident in record_to_idents.get(rec, ()):
-                        decided.setdefault(target_ident, set()).add(row["tag"])
-        updates = []
-        for ident in chunk:
-            final = {tag for tag in wanted[ident] if tag not in decided.get(ident, set())} or {""}
-            if current.get(ident) != final:
-                updates.append((ident, final))
-        return decided, current, updates
-
-    @_safe
-    def replace_estimated_labels(self, labels: list[tuple]) -> int:
-        """labels are (folder_mode, tweet_id, num, media_type, tag); one estimated tag ("" for none) per photo.
-
-        The last label given for a photo counts. Returns how many labels were given.
-        """
-        if not labels:
-            return 0
-        final: dict[tuple, list[str]] = {}
-        for folder_mode, tweet_id, num, media_type, tag in labels:
-            final[(folder_mode, tweet_id, num, media_type)] = [tag] if tag else []
-        self.replace_ai_tags([(*ident, tags) for ident, tags in final.items()])
-        return len(labels)
-
-    @_safe
-    def clear_ai_tags(self) -> int:
-        """Remove only AI-generated tags (source='ai'), preserving user tags."""
-        if not self._has_table("media_tags"):
-            return 0
-        with self._db:
-            visible_count = self._db.execute(
-                "SELECT COUNT(*) FROM media_tags WHERE source = 'ai' AND tag != ''"
-            ).fetchone()[0]
-            self._db.execute("DELETE FROM media_tags WHERE source = 'ai'")
-            self._db.execute("DELETE FROM catalog_meta WHERE key IN ('ai_scored_rules_version','ai_scored_model_id')")
-            self._db.execute("INSERT OR REPLACE INTO catalog_meta(key, value) VALUES ('ai_cleared', '1')")
-            return int(visible_count)
-
-    @_safe
-    def ai_cleared(self) -> bool:
-        """Whether AI tags were explicitly cleared and no new AI classification has run yet."""
-        if not self._has_table("catalog_meta"):
-            return False
-        row = self._db.execute("SELECT value FROM catalog_meta WHERE key='ai_cleared'").fetchone()
-        return row is not None and row[0] == "1"
-
-    @_safe
-    def ai_tag_stats(self) -> dict[str, int]:
-        """Return count of active items per AI/confirmed tag."""
-        if not self._has_table("media_tags"):
-            return {}
-        rows = self._read_rows(
-            "SELECT media_tags.tag AS tag, COUNT(*) AS count FROM media_tags "
-            "JOIN media ON media.folder_mode=media_tags.folder_mode AND media.tweet_id=media_tags.tweet_id "
-            "AND media.num=media_tags.num AND media.media_type=media_tags.media_type "
-            "WHERE media_tags.source IN ('ai', 'confirmed') AND media_tags.tag != '' AND " + _listed("media") + " "
-            "GROUP BY media_tags.tag ORDER BY count DESC, media_tags.tag ASC"
-        )
-        return {r["tag"]: r["count"] for r in rows}
-
-    @_safe
-    def ai_tag_counts(self, tags) -> dict[str, int]:
-        """Files under each AI tag's list: AI-estimated or confirmed, or typed by the person (see the filter)."""
-        names = [tag for tag in dict.fromkeys(_normalize_tag(tag) for tag in tags) if tag and len(tag) <= _TAG_LIMIT]
-        if not names or not self._has_table("media_tags"):
-            return {}
-        marks = ",".join("?" for _ in names)
-        rows = self._read_rows(
-            "SELECT tag, COUNT(*) AS count FROM (SELECT DISTINCT mark.tag AS tag, media.rowid AS file "
-            "FROM media_tags AS mark "
-            f"CROSS JOIN media ON media.folder_mode IN {_MODE_LIST} AND media.tweet_id=mark.tweet_id "
-            "AND ((mark.source IN ('ai','confirmed') AND mark.folder_mode=media.folder_mode AND mark.num=media.num "
-            "AND mark.media_type=media.media_type) OR (mark.source='user' AND " + _on_file("mark") + ")) "
-            f"WHERE mark.tag IN ({marks}) AND " + _listed("media") + ") GROUP BY tag", names)
-        return {row["tag"]: int(row["count"]) for row in rows}
-
-    @_safe
-    def ai_scored_state(self) -> tuple[str, str]:
-        """``(rules version, model id)`` this catalog's AI tags were last fully scored with."""
-        found = {row["key"]: row["value"] for row in self._read_rows(
-            "SELECT key, value FROM catalog_meta WHERE key IN ('ai_scored_rules_version','ai_scored_model_id')")}
-        return found.get("ai_scored_rules_version", ""), found.get("ai_scored_model_id", "")
-
-    @_safe
-    def set_ai_scored_state(self, rules_version: int, model_id: str) -> None:
-        with self._db:
-            self._db.executemany("INSERT OR REPLACE INTO catalog_meta(key, value) VALUES (?,?)",
-                                 (("ai_scored_rules_version", str(int(rules_version))),
-                                  ("ai_scored_model_id", str(model_id))))
-            self._db.execute("DELETE FROM catalog_meta WHERE key='ai_cleared'")
-
-    @_safe
-    def ai_examples(self, tags, model_id: str = ACTIVE_MODEL_ID) -> list[tuple]:
-        """What this catalog teaches the shared AI profile, for these tags.
-
-        Rows are (identity, tag, label, feature bytes) of listed photos that have
-        a feature of ``model_id``: every answer about an AI tag, and every photo
-        the person tagged with one of ``tags`` themselves (a "yes"). A typed tag
-        outweighs an answer about the same tag.
-        """
-        names = [tag for tag in dict.fromkeys(_normalize_tag(tag) for tag in tags) if tag and len(tag) <= _TAG_LIMIT]
-        if not names or not self._has_table("ai_embeddings"):
-            return []
-        marks = ",".join("?" for _ in names)
-        match = self._model_match("e")
-        params = self._model_params(model_id)
-        found: dict[tuple, tuple] = {}
-        join = ("CROSS JOIN media ON media.folder_mode IN " + _MODE_LIST + " AND media.tweet_id=mark.tweet_id "
-                "AND " + _on_file("mark") + " "
-                "JOIN ai_embeddings e ON e.folder_mode=media.folder_mode AND e.tweet_id=media.tweet_id "
-                "AND e.num=media.num AND e.media_type=media.media_type AND " + match + " ")
-        if self._has_table("ai_tag_feedback"):
-            for row in self._read_rows(
-                    "SELECT media.folder_mode AS folder_mode, media.tweet_id AS tweet_id, media.num AS num, "
-                    "media.media_type AS media_type, mark.tag AS tag, mark.label AS label, e.embedding AS embedding "
-                    "FROM ai_tag_feedback AS mark " + join +
-                    f"WHERE mark.tag IN ({marks}) AND " + _listed("media") + " ORDER BY mark.updated_at ASC",
-                    (*params, *names)):
-                ident = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                found[(ident, row["tag"])] = (ident, row["tag"], 1 if row["label"] > 0 else -1, bytes(row["embedding"]))
-        if self._has_table("media_tags"):
-            for row in self._read_rows(
-                    "SELECT media.folder_mode AS folder_mode, media.tweet_id AS tweet_id, media.num AS num, "
-                    "media.media_type AS media_type, mark.tag AS tag, e.embedding AS embedding "
-                    "FROM media_tags AS mark " + join +
-                    f"WHERE mark.source='user' AND mark.tag IN ({marks}) AND " + _listed("media"),
-                    (*params, *names)):
-                ident = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                found[(ident, row["tag"])] = (ident, row["tag"], 1, bytes(row["embedding"]))
-        return list(found.values())
-
-    @_safe
-    def taught_identities(self, tags) -> set[tuple]:
-        """Listed photos the person answered about, or tagged with one of ``tags`` themselves."""
-        names = [tag for tag in dict.fromkeys(_normalize_tag(tag) for tag in tags) if tag and len(tag) <= _TAG_LIMIT]
-        found = set()
-        join = (f"CROSS JOIN media ON media.folder_mode IN {_MODE_LIST} AND media.tweet_id=mark.tweet_id "
-                "AND " + _on_file("mark") + " ")
-        select = "SELECT DISTINCT media.folder_mode, media.tweet_id, media.num, media.media_type "
-        if self._has_table("ai_tag_feedback"):
-            with closing(self._db.execute(select + "FROM ai_tag_feedback AS mark " + join + "WHERE " + _listed("media"))) as cur:
-                for row in cur:
-                    found.add(tuple(row))
-        if names and self._has_table("media_tags"):
-            marks = ",".join("?" for _ in names)
-            with closing(self._db.execute(
-                    select + "FROM media_tags AS mark " + join +
-                    f"WHERE mark.source='user' AND mark.tag IN ({marks}) AND " + _listed("media"),
-                    names)) as cur:
-                for row in cur:
-                    found.add(tuple(row))
-        return found
-
-    @_safe
-    def background_embeddings(self, tag: str, limit: int, model_id: str = ACTIVE_MODEL_ID) -> list[bytes]:
-        """Features of up to ``limit`` listed photos that do not carry ``tag`` in any way, spread over the library."""
-        clean = _normalize_tag(tag)
-        wanted = int(limit)
-        if not clean or wanted <= 0 or not self._has_table("ai_embeddings"):
-            return []
-        total = self.count_embeddings(model_id)
-        if not total:
-            return []
-        fb_clause = ""
-        fb_params: tuple = ()
-        if self._has_table("ai_tag_feedback"):
-            fb_clause = ("AND NOT EXISTS (SELECT 1 FROM ai_tag_feedback AS fb "
-                         f"WHERE {_on_file('fb', 'm')} AND fb.tag=?) ")
-            fb_params = (clean,)
-        base = ("SELECT e.embedding AS embedding " + self._embedding_sql(False, rowid_order=True) +
-                "AND NOT " + _ai_tag_predicate("m") + " " + fb_clause)
-        base_params = (*self._model_params(model_id), clean, clean, *fb_params)
-        step = max(1, total // max(1, wanted))
-        rows = self._read_rows(base + "AND (m.rowid % ?)=0 ORDER BY m.rowid LIMIT ?", (*base_params, step, wanted))
-        if step > 1 and len(rows) < wanted:
-            rows.extend(self._read_rows(
-                base + "AND (m.rowid % ?)!=0 ORDER BY m.rowid LIMIT ?",
-                (*base_params, step, wanted - len(rows)),
-            ))
-        return [bytes(row["embedding"]) for row in rows]
 
     @_safe
     def save_image_hashes(self, hashes: list[tuple]) -> int:
@@ -4324,7 +3010,10 @@ class HistoryStore:
         return int(cursor.rowcount or 0)
 
     @_safe
-    def save_clusters(self, clusters: list[list[tuple]]) -> int:
+    def save_clusters(self, clusters: list[list[tuple]], *, rule=None, check_cancel=None) -> int:
+        """Publish the scan and its rule together. A late cancellation rolls back both."""
+        if rule is not None and rule not in {"near", "exact"}:
+            raise HistoryError(_HISTORY_HELP)
         if not self._has_table("image_hashes") or not self._has_column("image_hashes", "cluster_id"):
             return 0
         from .duplicates import split_distinct
@@ -4339,6 +3028,8 @@ class HistoryStore:
             grouped = 0
             cluster_id = 1
             for group in clusters:
+                if check_cancel:
+                    check_cancel()
                 if len(group) < 2:
                     continue
                 members = [(ident[0], ident[1], ident[2], ident[3]) for ident in group]
@@ -4354,13 +3045,21 @@ class HistoryStore:
                 if not parts:
                     cluster_id += 1               # the number stays with the files set aside
                 updates.extend((-base, *ident) for ident in members if ident not in placed)
+            if check_cancel:
+                check_cancel()
             self._db.execute("UPDATE image_hashes SET cluster_id=0 WHERE cluster_id!=0")
-            if updates:
+            for start in range(0, len(updates), 256):
+                if check_cancel:
+                    check_cancel()
                 self._db.executemany(
                     "UPDATE image_hashes SET cluster_id=? "
                     "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
-                    updates
+                    updates[start:start + 256]
                 )
+            if rule is not None:
+                self._db.execute("INSERT OR REPLACE INTO catalog_meta(key,value) VALUES ('duplicate_rule',?)", (rule,))
+            if check_cancel:
+                check_cancel()
         return grouped
 
     def _distinct_sets(self) -> list[frozenset]:
@@ -4686,8 +3385,7 @@ class HistoryStore:
         for row in rows:
             groups.setdefault((row["file_hash"], row["filesize"]), []).append(
                 (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]))
-        self.save_clusters([group for group in groups.values() if len(group) >= 2])
-        self.set_duplicate_rule("exact")
+        self.save_clusters([group for group in groups.values() if len(group) >= 2], rule="exact")
         return self.duplicate_counts()
 
     def _ranked_duplicates(self, extra_base_where: str = "") -> str:
@@ -4708,7 +3406,7 @@ class HistoryStore:
         return (
             "WITH base AS (SELECT h.folder_mode, h.tweet_id, h.num, h.media_type, h.cluster_id, "
             f"h.filesize, h.file_hash, {favorite} AS is_fav " + _LISTED_DUPLICATE_MEMBERS + extra_base_where + "), "
-            "ranked AS (SELECT base.folder_mode, base.tweet_id, base.num, base.media_type, base.cluster_id, "
+            "ranked AS (SELECT base.folder_mode, base.tweet_id, base.num, base.media_type, base.cluster_id, base.is_fav, "
             f"ROW_NUMBER() OVER (PARTITION BY base.cluster_id ORDER BY {order}) AS cluster_rank, "
             f"(base.file_hash!='' AND ROW_NUMBER() OVER (PARTITION BY base.cluster_id, base.file_hash ORDER BY {order})>1) "
             "AS cluster_copy, "
@@ -4717,7 +3415,7 @@ class HistoryStore:
 
     @_safe
     def duplicate_page(self, page=0, page_size=100, media_type="all", query="", *, period=None, author="",
-                       hashtag="", favorite_only=False, user_tag="", ai_category="", ai_origin="",
+                       favorite_only=False,
                        after=None, count_total: bool = True) -> dict:
         """Duplicates in group order: each group together, the photo to keep first.
 
@@ -4740,15 +3438,13 @@ class HistoryStore:
         empty = {"rows": [], "total": 0, "page": 0, "pages": 0, "page_size": page_size}
         if not self._has_table("image_hashes") or not self._has_column("image_hashes", "cluster_id"):
             return empty
-        where, params = self._filter_clause(media_type, query, period, author, False, hashtag=hashtag,
-                                            favorite_only=favorite_only, user_tag=user_tag,
-                                            ai_category=ai_category, ai_origin=ai_origin)
+        where, params = self._filter_clause(media_type, query, period, author, False, favorite_only=favorite_only)
         ranked = self._ranked_duplicates()
         source = ("FROM ranked JOIN media ON media.folder_mode=ranked.folder_mode AND media.tweet_id=ranked.tweet_id "
                   "AND media.num=ranked.num AND media.media_type=ranked.media_type "
                   "LEFT JOIN likes ON likes.tweet_id=media.tweet_id "
                   "LEFT JOIN tweets ON tweets.tweet_id=media.tweet_id")
-        count_source = (source if query or hashtag else
+        count_source = (source if query else
                         "FROM ranked JOIN media ON media.folder_mode=ranked.folder_mode "
                         "AND media.tweet_id=ranked.tweet_id AND media.num=ranked.num "
                         "AND media.media_type=ranked.media_type")
@@ -4762,13 +3458,12 @@ class HistoryStore:
             row_ranked = self._ranked_duplicates(" AND h.cluster_id>=?")
             row_condition += " AND (ranked.cluster_id>? OR (ranked.cluster_id=? AND ranked.cluster_rank>?))"
             row_params = [after[0], *params, after[0], after[0], after[1]]
-        hashtags_col = "tweets.hashtags" if self._has_column("tweets", "hashtags") else "'' AS hashtags"
         if not count_total:
             if page != 0:
                 raise HistoryError(_HISTORY_HELP)
             rows = self._read_rows(
                 row_ranked + "SELECT media.*,likes.like_key,likes.liked_after,likes.liked_before,tweets.content,"
-                + hashtags_col + ",ranked.cluster_id AS cluster_id,ranked.cluster_rank AS cluster_rank,"
+                "ranked.cluster_id AS cluster_id,ranked.cluster_rank AS cluster_rank,"
                 "ranked.cluster_copy AS cluster_copy,ranked.cluster_size AS cluster_size " + source + row_condition +
                 " ORDER BY ranked.cluster_id, ranked.cluster_rank LIMIT ?",
                 (*row_params, page_size + 1))
@@ -4781,7 +3476,7 @@ class HistoryStore:
             page = 0 if after is not None else min(page, max(0, pages - 1))
             rows = self._read_rows(
                 row_ranked + "SELECT media.*,likes.like_key,likes.liked_after,likes.liked_before,tweets.content,"
-                + hashtags_col + ",ranked.cluster_id AS cluster_id,ranked.cluster_rank AS cluster_rank,"
+                "ranked.cluster_id AS cluster_id,ranked.cluster_rank AS cluster_rank,"
                 "ranked.cluster_copy AS cluster_copy,ranked.cluster_size AS cluster_size " + source + row_condition +
                 " ORDER BY ranked.cluster_id, ranked.cluster_rank LIMIT ? OFFSET ?",
                 (*row_params, page_size, 0 if after is not None else page * page_size))
@@ -4804,11 +3499,10 @@ class HistoryStore:
 
     @_safe
     def duplicate_copy_identities(self, media_type="all", query="", *, period=None, author="",
-                                  hashtag="", favorite_only=False, user_tag="",
-                                  ai_category="", ai_origin="") -> list[tuple] | None:
+                                  favorite_only=False) -> list[tuple] | None:
         """Copies from the last scan: what the duplicate view calls '사본', group by group.
 
-        The favorite or largest file of each group stays, and so does every
+        All favorites and the first file of each group stay, and so does every
         photo whose bytes no photo before it in the group has (one grouped as
         the same picture at another size or quality); see ``_ranked_duplicates``.
         Returns an empty list when the last scan stored no clusters. Returns None
@@ -4816,20 +3510,17 @@ class HistoryStore:
         """
         if not self._has_table("image_hashes") or not self._has_column("image_hashes", "cluster_id"):
             return None
-        if (media_type == "all" and not query and period is None and not author and not hashtag
-                and not favorite_only and not user_tag and not ai_category and not ai_origin):
+        if media_type == "all" and not query and period is None and not author and not favorite_only:
             rows = self._read_rows(
                 self._ranked_duplicates() + "SELECT folder_mode, tweet_id, num, media_type FROM ranked "
-                "WHERE cluster_copy ORDER BY cluster_id, cluster_rank")
+                "WHERE cluster_copy AND NOT is_fav ORDER BY cluster_id, cluster_rank")
         else:
-            where, params = self._filter_clause(media_type, query, period, author, False, hashtag=hashtag,
-                                                favorite_only=favorite_only, user_tag=user_tag,
-                                                ai_category=ai_category, ai_origin=ai_origin)
+            where, params = self._filter_clause(media_type, query, period, author, False, favorite_only=favorite_only)
             source = ("FROM ranked JOIN media ON media.folder_mode=ranked.folder_mode AND media.tweet_id=ranked.tweet_id "
                       "AND media.num=ranked.num AND media.media_type=ranked.media_type "
                       "LEFT JOIN likes ON likes.tweet_id=media.tweet_id "
                       "LEFT JOIN tweets ON tweets.tweet_id=media.tweet_id")
-            condition = (where + " AND " if where else " WHERE ") + "ranked.cluster_size>=2 AND ranked.cluster_copy"
+            condition = (where + " AND " if where else " WHERE ") + "ranked.cluster_size>=2 AND ranked.cluster_copy AND NOT ranked.is_fav"
             rows = self._read_rows(
                 self._ranked_duplicates() + "SELECT ranked.folder_mode, ranked.tweet_id, ranked.num, ranked.media_type "
                 + source + condition + " ORDER BY ranked.cluster_id, ranked.cluster_rank", params)
@@ -4928,37 +3619,26 @@ class HistoryStore:
 
     @_safe
     def record_tweets(self, tweets) -> None:
-        """Keep each tweet's text and hashtags; ``tweets`` holds (id, text[, tags])."""
+        """Keep the searchable original text. A partial refresh cannot erase it."""
         rows = []
-        for entry in tweets:
-            if len(entry) == 2:
-                tweet_id, content = entry
-                hashtags = ()
-            else:
-                tweet_id, content, hashtags = entry
+        for tweet_id, content in tweets:
             tweet_id = str(tweet_id)
             if not re.fullmatch(r"[0-9]{1,20}", tweet_id):
                 continue
-            text = " ".join(_clean_text(" ".join(content.split()) if isinstance(content, str) else "",
-                                        _TWEET_TEXT_LIMIT).split())
-            tag_list = []
-            seen = set()
-            for tag in hashtags or ():
-                if not isinstance(tag, str):
-                    continue
-                cleaned = _clean_text(tag.strip().lstrip("#"), 140)
-                if cleaned and cleaned.lower() not in seen:
-                    seen.add(cleaned.lower())
-                    tag_list.append("#" + cleaned)
-            tags = " ".join(tag_list) if tag_list else _extract_hashtags(text)
-            rows.append((tweet_id, text, tags[:2000], _now()))
+            if not isinstance(content, str):
+                continue
+            # Preserve paragraph breaks, tabs and spacing in the post. Strip controls
+            # and unpaired surrogates that cannot be shown or serialized safely.
+            text = content[:_TWEET_TEXT_LIMIT].replace("\r\n", "\n").replace("\r", "\n")
+            text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]", "", text).strip()
+            if text:
+                rows.append((tweet_id, text, _now()))
         if not rows:
             return
         with self._db:
             self._db.executemany(
-                "INSERT INTO tweets(tweet_id,content,hashtags,updated_at) VALUES (?,?,?,?) "
+                "INSERT INTO tweets(tweet_id,content,updated_at) VALUES (?,?,?) "
                 "ON CONFLICT(tweet_id) DO UPDATE SET content=excluded.content,"
-                "hashtags=CASE WHEN excluded.hashtags!='' THEN excluded.hashtags ELSE tweets.hashtags END,"
                 "updated_at=excluded.updated_at", rows)
 
     @_safe

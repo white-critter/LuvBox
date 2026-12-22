@@ -259,6 +259,27 @@ class SettingsCommitTests(unittest.TestCase):
         self.assertEqual(app.editSearch("이번 주", True), "")
         self.assertEqual(app.savedSearchNames, [])
 
+    def test_legacy_search_only_converts_an_unambiguous_original_text_condition(self):
+        app = self.controller
+        self.wait_for(lambda: not app.busy)
+        library = app.library
+        preset = dict(library.search_settings(), hashtag="산책", ai="", tag="", author="sky")
+        searches = {"글자": preset, "이전 조건": dict(preset, tag="봄"), "두 단어": dict(preset, query="여름"),
+                    "이전 분류": dict(preset, ai="photo"), "일반": dict(preset, hashtag="", query="coffee")}
+        app._preferences["saved_searches"] = {app._search_scope(): searches}
+        self.assertTrue(app.openSearch("글자"))
+        self.assertEqual((library.searchText, library.filterAuthor), ("#산책", "sky"))
+        fresh = library.search_settings()
+        self.assertNotIn("tag", fresh)
+        self.assertNotIn("hashtag", fresh)
+        self.assertNotIn("ai", fresh)
+        for name in ("이전 조건", "이전 분류", "두 단어"):
+            self.assertFalse(app.openSearch(name))
+            self.assertEqual(library.search_settings(), fresh)
+            self.assertTrue(app.reviewSearch(name)["canReplace"])
+        self.assertTrue(app.openSearch("일반"))
+        self.assertEqual(library.searchText, "coffee")
+
     def test_a_new_day_does_not_make_a_relative_search_a_different_search(self):
         from datetime import date, timedelta
         app = self.controller
@@ -422,43 +443,19 @@ class SettingsCommitTests(unittest.TestCase):
         self.assertFalse(self.controller.preferences["include_videos"])
         self.assertEqual(self.controller.error, "")
 
-    def test_automatic_classification_follows_its_switch_and_a_failed_save_restores_it(self):
-        library = self.controller.library
-        self.assertTrue(library._auto_classify)                 # on unless switched off
-        self.controller.setPreference("auto_classify", False)
-        self.assertFalse(library._auto_classify)
+    def test_a_theme_change_is_saved_and_a_failed_change_rolls_back(self):
+        self.assertFalse(self.controller.preferences["dark_mode"])
+        self.controller.setPreference("dark_mode", True)
         self.wait_for(lambda: not self.controller.busy)
-        self.assertFalse(self.controller.preferences["auto_classify"])
-        self.settings.update.assert_called_with({"auto_classify": False})
-        # A save that fails puts the switch, and what the gallery does, back.
+        self.assertTrue(self.controller.preferences["dark_mode"])
+        self.settings.update.assert_called_with({"dark_mode": True})
         self.settings.update.side_effect = self.blocked_update
-        self.controller.setPreference("auto_classify", True)
+        self.controller.setPreference("dark_mode", False)
         self.assertTrue(self.entered.wait(1))
-        self.assertTrue(library._auto_classify)
+        self.assertFalse(self.controller.preferences["dark_mode"])
         self.release.set()
         self.wait_for(lambda: not self.controller.busy)
-        self.assertFalse(self.controller.preferences["auto_classify"])
-        self.assertFalse(library._auto_classify)
-
-    def test_a_finished_save_that_brought_files_asks_the_gallery_to_classify_them(self):
-        asked = []
-        self.controller.library.classifyNewPhotos = lambda: asked.append(True)
-        # Nothing saved: nothing to classify.
-        self.controller._download._saved = 0
-        self.controller._download_event({"type": "finished", "status": "finished"})
-        self.controller._download_event({"type": "process_exit", "code": 0})
-        self.assertEqual(asked, [])
-        # Files were saved: one request when the save's process has ended, not at every saved file.
-        self.controller._download._saved = 3
-        self.controller._download_event({"type": "saved", "path": "x.jpg"})
-        self.controller._download_event({"type": "finished", "status": "finished"})
-        self.assertEqual(asked, [])
-        self.controller._download_event({"type": "process_exit", "code": 0})
-        self.assertEqual(asked, [True])
-        # A save that ended with an error still classifies what it did bring.
-        self.controller._download_event({"type": "process_exit", "code": 1})
-        self.assertEqual(asked, [True, True])
-        self.wait_for(lambda: not self.controller.busy)
+        self.assertTrue(self.controller.preferences["dark_mode"])
 
     def test_abrupt_download_exit_keeps_observed_unsaved_reasons_in_history(self):
         from luvbox.activity import outcome_page

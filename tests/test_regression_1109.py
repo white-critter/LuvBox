@@ -566,7 +566,7 @@ class QtControllerRegressionTests(unittest.TestCase):
             self.assertLess(time.monotonic() - t0, 3.0)
             self.assertTrue(killed.is_set())
 
-    def test_library_partial_reload_and_teach_shutdown_and_duplicate_paging_filters(self):
+    def test_library_partial_reload_and_duplicate_paging_filters(self):
         paths = resolve_storage(self.root / "media", "alice")
         paths.media_dir.mkdir(parents=True)
         with closing(HistoryStore.for_storage(paths)) as store:
@@ -594,7 +594,7 @@ class QtControllerRegressionTests(unittest.TestCase):
         repo = LibraryRepository()
         repo.provider = types.SimpleNamespace(register=lambda *_a: None)
         req = _Request(1, "alice", str(paths.output_dir), False, "", "all", "saved",
-                       "", "posted", "", "", "", False, "", True, "", "")
+                       "", "posted", "", "", False, True)
         repo.configure(req)
         total, p0 = repo.read("1", 0, 2)
         self.assertEqual((total, len(p0)), (6, 2))
@@ -609,43 +609,28 @@ class QtControllerRegressionTests(unittest.TestCase):
         self.assertEqual(p_end, [])
 
         req_bob = _Request(2, "alice", str(paths.output_dir), False, "", "all", "saved",
-                           "bob", "posted", "", "", "", False, "", True, "", "")
+                           "bob", "posted", "", "", False, True)
         repo.configure(req_bob)
         self.assertEqual([k.split("_")[2] for k in repo.duplicate_copy_keys(2)], ["105"])
 
         repo.configure(req)
-
-        def fake_ensure_model(*, progress_callback=None):
-            repo.configure(None)
-            progress_callback(1, 2)
-
-        from luvbox import clip_classifier
-        from luvbox.duplicates import ScanCancelled
-        with patch.object(clip_classifier, "is_available", return_value=False), \
-                patch.object(clip_classifier, "ensure_model", side_effect=fake_ensure_model):
-            with self.assertRaises(ScanCancelled):
-                repo.teach_labels(1, [("flat", "101", 1, "photo")], "인물")
 
         ctrl = LibraryController()
         self.addCleanup(lambda: (ctrl.shutdown(), self.wait(lambda: ctrl.shutdownComplete)))
         ctrl._account = "alice"
         ctrl._output_dir = str(paths.output_dir)
         ctrl._separate_accounts = False
-        ctrl._authors_loaded = ctrl._hashtags_loaded = ctrl._user_tags_loaded = True
+        ctrl._authors_loaded = True
         ctrl._duplicate_counts_loaded = True
-        ctrl._distinct_counts_loaded = True
-        ctrl._ai_counts_loaded = False
+        ctrl._distinct_counts_loaded = False
         self.assertFalse(ctrl._counts_loaded)
         asked = []
         with patch.object(ctrl._repository, "authors", side_effect=lambda *_a: asked.append("authors") or []), \
-                patch.object(ctrl._repository, "hashtags", side_effect=lambda *_a: asked.append("hashtags") or []), \
-                patch.object(ctrl._repository, "user_tags", side_effect=lambda *_a: asked.append("user_tags") or []), \
                 patch.object(ctrl._repository, "duplicate_counts", side_effect=lambda *_a: asked.append("duplicate_counts") or 0), \
-                patch.object(ctrl._repository, "distinct_counts", side_effect=lambda *_a: asked.append("distinct_counts") or 0), \
-                patch.object(ctrl._repository, "ai_counts", side_effect=lambda *_a: asked.append("ai_counts") or []):
+                patch.object(ctrl._repository, "distinct_counts", side_effect=lambda *_a: asked.append("distinct_counts") or 0):
             ctrl._refresh(reload_authors=False)
-            self.wait(lambda: ctrl._ai_counts_loaded)
-        self.assertEqual(asked, ["ai_counts"])
+            self.wait(lambda: ctrl._distinct_counts_loaded)
+        self.assertEqual(asked, ["distinct_counts"])
         self.assertTrue(ctrl._counts_loaded)
 
     def test_records_priority_queue_retry_dedupe_and_missing_cache(self):
@@ -795,27 +780,23 @@ def _run_qml_scene():
         settle(40)
 
         controller.library.search("very_long_search_query_for_narrow_window_layout")
-        controller.library._status = "AI 분류 작업을 진행하는 중입니다. 상태 메시지가 길어져도 진행 표시가 화면 밖으로 밀리지 않습니다."
-        controller.library._ai_scanning = True
-        controller.library._ai_total = 10
-        controller.library._exclusive = "ai"
+        controller.library._status = "중복 검사을 진행하는 중입니다. 상태 메시지가 길어져도 진행 표시가 화면 밖으로 밀리지 않습니다."
+        controller.library._dup_total = 10
+        controller.library._exclusive = "duplicates"
         controller.library.changed.emit()
-        controller.library.aiScanningChanged.emit()
-        controller.library.aiScanProgress.emit(3, 10)
+        controller.library.duplicateScanProgress.emit(3, 10)
         settle(60)
         status_line = win.findChild(QObject, "galleryStatusLine")
         work_progress = win.findChild(QObject, "galleryWorkProgress")
-        cancel_ai = win.findChild(QObject, "cancelAiScanButton")
-        assert cancel_ai.isVisible() and work_progress.isVisible()
-        assert cancel_ai.x() + cancel_ai.width() <= status_line.width() + 1, (
-            cancel_ai.x(), cancel_ai.width(), status_line.width())
-        controller.library._ai_scanning = False
-        controller.library._ai_total = 0
+        cancel_dup = win.findChild(QObject, "cancelDuplicateScanButton")
+        assert cancel_dup.isVisible() and work_progress.isVisible()
+        assert cancel_dup.x() + cancel_dup.width() <= status_line.width() + 1, (
+            cancel_dup.x(), cancel_dup.width(), status_line.width())
+        controller.library._dup_total = 0
         controller.library._exclusive = ""
         controller.library._status = ""
         controller.library.search("")
-        controller.library.aiScanningChanged.emit()
-        controller.library.aiScanProgress.emit(0, 0)
+        controller.library.duplicateScanProgress.emit(0, 0)
 
         schedule_dialog = win.findChild(QObject, "scheduleDialog")
         assert schedule_dialog is not None

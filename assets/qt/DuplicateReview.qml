@@ -116,11 +116,13 @@ Item {
             readonly property var copies: {
                 const keys = []
                 for (let i = 0; i < items.length; i++) {
-                    if (items[i].copy && !items[i].missing)
+                    if (items[i].copy && !items[i].favorite && !items[i].missing)
                         keys.push(items[i].key)
                 }
                 return keys
             }
+            readonly property bool hasCopies: items.some(item => item.copy)
+            readonly property bool protectsFavorite: items.some(item => item.copy && item.favorite)
             // The photos of this card the person picked.
             readonly property var chosenKeys: {
                 const revision = review.library ? review.library.selectionRevision : -1
@@ -161,7 +163,7 @@ Item {
                     Label {
                         objectName: "duplicateGroupTitle"
                         Layout.fillWidth: true
-                        text: "묶음 " + card.number + (card.copies.length === 0 ? " · 비슷한 사진 " : " · 같은 사진 ")
+                        text: "묶음 " + card.number + (card.hasCopies ? " · 같은 사진 " : " · 비슷한 사진 ")
                             + card.size + "장" + (card.items.length < card.size ? " (" + card.items.length + "장 표시)" : "")
                         font.bold: true
                         font.pixelSize: Theme.fontSection
@@ -206,7 +208,8 @@ Item {
                         focusPolicy: Qt.TabFocus
                         text: card.copiesSelected ? "선택 해제" : "사본 " + card.copies.length + "장 선택"
                         enabled: card.copies.length > 0 && !!review.library && !review.library.copiesLocked && !review.settling
-                        tip: card.copies.length === 0 ? "완전히 같은 사본이 없습니다. 각 사진의 ‘비교’로 확인하세요" : ""
+                        tip: card.protectsFavorite ? "즐겨찾기에 있는 사본은 제외합니다"
+                            : card.copies.length === 0 ? "선택할 사본이 없습니다. 비슷한 사진은 ‘비교’로 확인하세요" : ""
                         Accessible.name: "묶음 " + card.number + " " + text
                         onActiveFocusChanged: if (activeFocus) list.revealFocus(selectCopies)
                         onClicked: {
@@ -248,13 +251,21 @@ Item {
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: (tile.modelData.keeper ? "남길 사진 " : tile.modelData.copy ? "사본 " : "비슷한 사진 ")
                                 + tile.modelData.caption
-                            Accessible.description: roleBadge.tip
+                            Accessible.description: (roleBadge.tip ? roleBadge.tip + " " : "")
+                                + favoriteAction.Accessible.name + " (F)"
                             Accessible.checkable: true
                             Accessible.checked: chosen
                             // Picked without a mouse too: a screen reader toggles or presses the tile.
                             Accessible.onToggleAction: tileMouse.pick()
                             Accessible.onPressAction: tileMouse.pick()
                             onActiveFocusChanged: if (activeFocus) list.revealFocus(tile)
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_F && event.modifiers === Qt.NoModifier && favoriteAction.enabled) {
+                                    event.accepted = true
+                                    if (!event.isAutoRepeat)
+                                        review.library.toggleFavorite(tile.modelData.key)
+                                }
+                            }
                             Keys.onSpacePressed: event => {
                                 tileMouse.pick()
                                 event.accepted = true
@@ -298,8 +309,10 @@ Item {
                                 id: roleBadge
                                 objectName: "duplicateRole"
                                 // Only a photo that is neither kept nor a copy says more: why it is not offered.
-                                readonly property string tip: tile.modelData.keeper || tile.modelData.copy ? ""
-                                    : "크기·화질만 다른 같은 사진입니다. ‘비교’에서 한 장씩 정리하세요."
+                                readonly property string tip: tile.modelData.copy && tile.modelData.favorite
+                                    ? "즐겨찾기에 있는 사본입니다. 일괄 선택에서 제외합니다."
+                                    : tile.modelData.keeper || tile.modelData.copy ? ""
+                                    : "작은 글씨나 무늬가 다를 수 있습니다. ‘비교’에서 확인하세요."
                                 anchors.left: parent.left
                                 anchors.top: parent.top
                                 anchors.margins: 12
@@ -307,7 +320,7 @@ Item {
                                 height: 22
                                 radius: height / 2
                                 color: tile.modelData.keeper ? Theme.keepFill
-                                    : tile.modelData.copy ? Theme.accentLine : Theme.lineStrong
+                                    : tile.modelData.copy ? (tile.modelData.favorite ? Theme.keepFill : Theme.accent) : Theme.alikeFill
                                 ToolTip.visible: roleHover.hovered && tip.length > 0
                                 ToolTip.delay: 500
                                 ToolTip.text: tip
@@ -315,20 +328,12 @@ Item {
                                     id: roleLabel
                                     objectName: "duplicateRoleLabel"
                                     anchors.centerIn: parent
-                                    text: tile.modelData.keeper ? "남김" : tile.modelData.copy ? "사본" : "비슷함"
+                                    text: tile.modelData.keeper ? "남김" : tile.modelData.copy
+                                        ? (tile.modelData.favorite ? "즐겨찾기" : "사본") : "비슷함"
                                     font.pixelSize: Theme.fontTiny
                                     font.bold: true
                                     color: "white"
                                 }
-                            }
-                            Label {
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.margins: 12
-                                visible: tile.modelData.favorite
-                                text: "★"
-                                color: Theme.notice
-                                font.pixelSize: Theme.fontSection
                             }
                             Rectangle {
                                 anchors.right: parent.right
@@ -399,6 +404,32 @@ Item {
                                         review.previewRequested(key)
                                 }
                             }
+                            AbstractButton {
+                                id: favoriteAction
+                                objectName: "duplicateFavorite"
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 10
+                                width: 28
+                                height: width
+                                focusPolicy: Qt.NoFocus
+                                visible: tile.modelData.favorite || tile.activeFocus || tileMouse.containsMouse || hovered
+                                enabled: !!review.library && !review.settling && !review.library.filesLocked
+                                hoverEnabled: true
+                                Accessible.name: tile.modelData.favorite ? "즐겨찾기 해제" : "즐겨찾기 추가"
+                                ToolTip.visible: hovered && !pressed
+                                ToolTip.delay: 450
+                                ToolTip.text: Accessible.name + " (F)"
+                                background: Rectangle { color: Theme.scrim; radius: width / 2 }
+                                contentItem: Label {
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: "★"
+                                    color: tile.modelData.favorite ? Theme.star : "white"
+                                    font.pixelSize: Theme.fontBody
+                                }
+                                onClicked: review.library.toggleFavorite(tile.modelData.key)
+                            }
                             // The pointer on the badge of a similar photo. The tile's mouse area takes the hover
                             // from what lies under it, so this sits above it. It takes no clicks: they still pick
                             // the tile.
@@ -425,7 +456,7 @@ Item {
                                 height: 22
                                 radius: height / 2
                                 activeFocusOnTab: compare.visible
-                                color: compareMouse.containsMouse && available ? Theme.accent : Theme.scrim
+                                color: compareMouse.containsMouse && available ? Theme.accentPressed : Theme.accent
                                 border.width: compare.activeFocus ? 2 : 1
                                 border.color: compare.activeFocus ? Theme.focus : Theme.accentLine
                                 opacity: available ? 1 : 0.5
@@ -452,7 +483,7 @@ Item {
                                     text: "비교"
                                     font.pixelSize: Theme.fontTiny
                                     font.bold: true
-                                    color: compareMouse.containsMouse && compare.available ? "white" : Theme.accentText
+                                    color: "white"
                                 }
                                 MouseArea {
                                     id: compareMouse

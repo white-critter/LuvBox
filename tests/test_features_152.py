@@ -33,59 +33,6 @@ class Features152Tests(unittest.TestCase):
         self.assertEqual(_format_size(1024 * 1024), "1.0 MB")
         self.assertEqual(_format_size(1024 * 1024 * 1024 * 2), "2.00 GB")
 
-    def test_custom_user_tags_and_filtering(self):
-        with closing(HistoryStore.for_storage(self.paths)) as store:
-            p1 = self.paths.output_dir / "art_101_1.jpg"
-            p2 = self.paths.output_dir / "art_102_1.jpg"
-            Image.new("RGB", (40, 40), color="red").save(p1)
-            Image.new("RGB", (40, 40), color="green").save(p2)
-            store.record_media("flat", {"tweet_id": "101", "num": 1, "type": "photo", "author": "artist"}, p1)
-            store.record_media("flat", {"tweet_id": "102", "num": 1, "type": "photo", "author": "artist"}, p2)
-
-        repo = LibraryRepository()
-        self.addCleanup(repo.configure, None)
-        repo.provider = self
-        req = _Request(generation=1, account="offline", output_dir=str(self.paths.output_dir), separate_accounts=False)
-        repo.configure(req)
-
-        self.assertEqual(repo.user_tags(1), [])
-        key1 = "g1_flat_101_1_photo"
-        key2 = "g1_flat_102_1_photo"
-
-        # Add tag to 101
-        self.assertTrue(repo.add_tag(key1, 1, "wallpaper"))
-        self.assertTrue(repo.add_tag(key1, 1, "favorite_set"))
-        # Add tag to 102
-        self.assertTrue(repo.add_tag(key2, 1, "wallpaper"))
-
-        self.assertEqual([t["tag"] for t in repo.user_tags(1)], ["wallpaper", "favorite_set"])
-
-        # Filter by user_tag "favorite_set" -> only 101
-        req_fav = _Request(generation=2, account="offline", output_dir=str(self.paths.output_dir),
-                           separate_accounts=False, user_tag="favorite_set")
-        repo.configure(req_fav)
-        total, rows = repo.read("2", 0, 100)
-        self.assertEqual(total, 1)
-        self.assertEqual(rows[0]["key"], "g2_flat_101_1_photo")
-
-        # Filter by user_tag "wallpaper" -> both 101 and 102
-        req_wall = _Request(generation=3, account="offline", output_dir=str(self.paths.output_dir),
-                            separate_accounts=False, user_tag="wallpaper")
-        repo.configure(req_wall)
-        total, rows = repo.read("3", 0, 100)
-        self.assertEqual(total, 2)
-
-        # Remove tag
-        self.assertTrue(repo.remove_tag("g3_flat_101_1_photo", 3, "wallpaper"))
-        total, rows = repo.read("3", 0, 100)
-        self.assertEqual(total, 1)
-        self.assertEqual(rows[0]["key"], "g3_flat_102_1_photo")
-
-        # Batch tag addition
-        batch_added = repo.add_tag_batch(["g3_flat_101_1_photo", "g3_flat_102_1_photo"], 3, "batch_collection")
-        self.assertEqual(batch_added, 2)
-        self.assertIn("batch_collection", [t["tag"] for t in repo.user_tags(3)])
-
     def test_library_overview_statistics(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             p1 = self.paths.output_dir / "user1_101_1.jpg"
@@ -121,7 +68,7 @@ class Features152Tests(unittest.TestCase):
             Image.new("RGB", (128, 64), color="orange").save(p)
             store.record_media("flat", {"tweet_id": "501", "num": 1, "type": "photo", "author": {"name": "art_creator"},
                                         "date": datetime(2026, 10, 5, 12, 0, tzinfo=timezone.utc)}, p)
-            store.record_tweets([("501", "Great artwork! #art #digital", ["#art", "#digital"])])
+            store.record_tweets([("501", "Great artwork! #art #digital")])
 
         repo = LibraryRepository()
         self.addCleanup(repo.configure, None)
@@ -134,7 +81,8 @@ class Features152Tests(unittest.TestCase):
         self.assertEqual(selected["author"], "art_creator")
         self.assertIn("128×64", selected["public_info"])
         self.assertIn("artist_501_1.jpg", selected["public_info"])
-        self.assertEqual(selected["hashtags"], ["#art", "#digital"])
+        self.assertEqual(selected["body"], "Great artwork! #art #digital")
+        self.assertNotIn("hashtags", selected)
 
     def test_similar_image_detection_and_progress(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
@@ -195,39 +143,7 @@ class Features152Tests(unittest.TestCase):
             ranks = {row["tweet_id"]: row["cluster_rank"] for row in store.duplicate_page(0, 10)["rows"]}
         self.assertEqual(ranks, {"601": 1, "602": 2})
 
-    def test_cached_user_tag_decrement_and_removal(self):
-        from luvbox.qt_library import LibraryController
-
-        class _DummyController:
-            _user_tags = []
-            _user_tag = ""
-            class _Sig:
-                def __init__(self):
-                    self.count = 0
-                def emit(self):
-                    self.count += 1
-            userTagsChanged = _Sig()
-            userTagFilterChanged = _Sig()
-
-        dummy = _DummyController()
-        LibraryController._upsert_cached_user_tag(dummy, "풍경", delta=2)
-        LibraryController._upsert_cached_user_tag(dummy, "인물", delta=1)
-        self.assertEqual(dummy._user_tags, [{"tag": "풍경", "count": 2}, {"tag": "인물", "count": 1}])
-
-        # Decrement 풍경 from 2 -> 1
-        LibraryController._upsert_cached_user_tag(dummy, "풍경", delta=-1)
-        self.assertEqual(dummy._user_tags, [{"tag": "인물", "count": 1}, {"tag": "풍경", "count": 1}])
-
-        # The active filter is 인물 and its last photo loses the tag: the tag leaves the list,
-        # but the filter stays, because the list on screen is still that filter's list
-        # (the filter chip names a tag that is no longer in the list on its own).
-        dummy._user_tag = "인물"
-        LibraryController._upsert_cached_user_tag(dummy, "인물", delta=-1)
-        self.assertEqual(dummy._user_tags, [{"tag": "풍경", "count": 1}])
-        self.assertEqual(dummy._user_tag, "인물")
-        self.assertEqual(dummy.userTagFilterChanged.count, 0)
-
-    def test_overview_includes_ai_categories_and_user_tags_and_repo_duplicate_counts(self):
+    def test_overview_and_repository_duplicate_counts_match(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             p1 = self.paths.output_dir / "u1_701_1.jpg"
             p2 = self.paths.output_dir / "u1_702_1.jpg"
@@ -236,9 +152,6 @@ class Features152Tests(unittest.TestCase):
             im.save(p2)
             store.record_media("flat", {"tweet_id": "701", "num": 1, "type": "photo", "author": "u1"}, p1)
             store.record_media("flat", {"tweet_id": "702", "num": 1, "type": "photo", "author": "u1"}, p2)
-            store.add_tag("flat", "701", 1, "photo", "배경화면", source="user")
-            store.save_ai_tags([("flat", "701", 1, "photo", "일러스트")])
-            store.set_taught_categories([("flat", "702", 1, "photo")], "인물")
 
         repo = LibraryRepository()
         self.addCleanup(repo.configure, None)
@@ -250,8 +163,9 @@ class Features152Tests(unittest.TestCase):
         self.assertEqual(repo.duplicate_counts(1), 2)
 
         stats = repo.overview(1)
-        self.assertEqual({c["category"]: c["count"] for c in stats["ai_categories"]}, {"일러스트": 1, "인물": 1})
-        self.assertEqual(stats["user_tags"], [{"tag": "배경화면", "count": 1}])
+        self.assertEqual(stats["duplicates"], 2)
+        self.assertNotIn("ai_categories", stats)
+        self.assertNotIn("user_tags", stats)
 
 
 if __name__ == "__main__":

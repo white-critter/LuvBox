@@ -16,8 +16,8 @@ with the same checks and nothing else:
    fallback that erases.
 
 The two keep checks are the gallery's own functions, so both tabs hold the
-same rule. A moved file stays in the folder's list as gone, with its star,
-tags and taught answers: restored from the Recycle Bin, it comes back with them.
+same rule. A moved file stays in the folder's list as gone. Its star
+comes back with the file when it is restored from the Recycle Bin.
 """
 
 from __future__ import annotations
@@ -105,7 +105,9 @@ def run_local_deletion(root, rows, stop, emit) -> dict:
                         protected_reasons.append(reason)
                         emit(dict(result, type="progress", processed=processed, message=reason))
                         continue
-                elif "_copy_keepers" in row and not kept_copy(store, path, signature, row.get("_copy_keepers")):
+                elif "_copy_keepers" in row and not kept_copy(store, path, signature, row.get("_copy_keepers"), stop=stop):
+                    if stop.is_set():
+                        break
                     reason = f"{name}: 같은 파일이 남지 않아 그대로 두었습니다."
                     result["protected"] += 1
                     near_kept = near_kept or row.get("_copy_rule") == "near"

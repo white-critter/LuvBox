@@ -149,36 +149,20 @@ class GalleryTests(TwoLayoutCatalog):
             self.assertEqual(sum(item["count"] for item in store.authors()), self.present)
             self.assertEqual(store.summary()["files"], self.present)
             self.assertEqual(len(store.photo_records_for_scan()), self.present)
-            self.assertEqual(len(store.unclassified_photo_records()), self.present)
-            self.assertEqual(len(store.photos_without_embeddings()), self.present)
 
-    def test_a_favorite_or_tag_set_on_either_record_belongs_to_the_file(self):
+    def test_a_favorite_set_on_either_record_belongs_to_the_file(self):
         with self.store() as store:
             # Set through the record an earlier version listed.
             store.toggle_favorite("flat", "1001", 1, "photo")
-            store.add_tag("flat", "1002", 1, "photo", "바다")
             page = store.record_page(0, 1000, include_deleted=False, favorite_only=True)
             self.assertEqual([row["tweet_id"] for row in page["rows"]], ["1001"])
             shown = page["rows"][0]
             self.assertTrue(store.is_favorite(shown["folder_mode"], "1001", 1, "photo"))
             self.assertEqual(store.favorite_identities_among([(shown["folder_mode"], "1001", 1, "photo")]),
                              {(shown["folder_mode"], "1001", 1, "photo")})
-            tagged = store.record_page(0, 1000, include_deleted=False, user_tag="바다")
-            self.assertEqual([row["tweet_id"] for row in tagged["rows"]], ["1002"])
-            self.assertEqual(store.item_tags(tagged["rows"][0]["folder_mode"], "1002", 1, "photo"),
-                             [{"tag": "바다", "source": "user"}])
-            self.assertEqual(store.user_tags(), [{"tag": "바다", "count": 1}])
             # Taking them away through the shown record leaves nothing behind on the other one.
             self.assertFalse(store.toggle_favorite(shown["folder_mode"], "1001", 1, "photo"))
             self.assertEqual(store.record_page(0, 10, include_deleted=False, favorite_only=True)["total"], 0)
-            self.assertTrue(store.remove_tag(tagged["rows"][0]["folder_mode"], "1002", 1, "photo", "바다"))
-            self.assertEqual(store.record_page(0, 10, include_deleted=False, user_tag="바다")["total"], 0)
-
-    def test_ai_counts_are_per_file(self):
-        with self.store() as store:
-            store.save_ai_tags([(mode, "1003", 1, "photo", "인물") for mode in ("author", "flat")])
-            self.assertEqual(store.ai_tag_stats(), {"인물": 1})
-            self.assertEqual(store.record_page(0, 10, include_deleted=False, ai_category="인물")["total"], 1)
 
 
 class DuplicateTests(TwoLayoutCatalog):

@@ -44,8 +44,7 @@ class Undo:
 _LIMIT = 20
 _UNSAFE = "이 사진을 연결할 수 없습니다. 현재 저장 폴더 안에서 다른 기록이 쓰지 않는 사진을 골라 주세요."
 _IDENTITY = " WHERE tweet_id=? AND num=? AND media_type=?"
-_RELATED = ("favorites", "media_tags", "ai_embeddings", "ai_feedback", "ai_tag_feedback",
-            "ai_unreadable", "image_hashes")
+_RELATED = ("favorites", "image_hashes")
 _MEDIA_FIELDS = "path,filename,filesize,last_path,missing_since,updated_at"
 
 
@@ -220,8 +219,7 @@ def connect(store, item):
         store._leave_moved_records(dict(folder_mode=record[0], tweet_id=identity[0], num=identity[1],
                                         media_type=identity[2], path=str(path)))
         for mode, *_ in item.original:
-            for table in ("image_hashes", "ai_unreadable"):
-                store._db.execute("DELETE FROM " + table + where, (mode, *identity))
+            store._db.execute("DELETE FROM image_hashes" + where, (mode, *identity))
         after = _state(store, identity)
         if file_signature(path) != item.signature:
             raise HistoryError(_CHANGED)

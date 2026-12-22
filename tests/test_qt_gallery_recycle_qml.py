@@ -306,15 +306,21 @@ def scene(shots=None):
         QTest.keyClick(window, Qt.Key.Key_B)
         wait(lambda: not library.filterFavoriteOnly and not model.busy and model.count == 55, "B toggles back")
         # While a gallery menu is open a letter is not a gallery shortcut either.
-        ai_menu = find("galleryAiMenu")
-        click("galleryAiMenuButton")
-        wait(lambda: ai_menu.property("visible"), "AI menu open")
+        photo_menu = find("galleryPhotoMenu")
+        # Reading a page is asynchronous. The delegates become clickable after the next layout.
+        wait(lambda: grid.property("contentHeight") > grid.height() and any(
+            tile.property("index") == 0 and tile.isVisible()
+            for tile in grid.property("contentItem").childItems() if tile.objectName() == "galleryTile"
+        ), "first tile on the restored page")
+        location = grid.mapToScene(QPointF(70, 40)).toPoint()
+        QTest.mouseClick(window, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, location)
+        wait(lambda: photo_menu.property("visible"), "photo menu open")
         assert window.property("menuOpen") and not window.property("letterKeysFree")
         QTest.keyClick(window, Qt.Key.Key_B)
         settle()
         assert not library.filterFavoriteOnly, "B typed over an open menu must not toggle the favorites filter"
         QTest.keyClick(window, Qt.Key.Key_Escape)
-        wait(lambda: not ai_menu.property("visible") and window.property("letterKeysFree"), "AI menu closed")
+        wait(lambda: not photo_menu.property("visible") and window.property("letterKeysFree"), "photo menu closed")
         # The list is one click away in the title bar, next to the statistics.
         assert find("galleryStatisticsButton").property("visible")
         click("shortcutHelpButton")

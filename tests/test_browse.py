@@ -34,17 +34,20 @@ class BrowseCatalogTests(unittest.TestCase):
     def ids(self, **filters):
         return sorted({row["tweet_id"] for row in self.store.record_page(**filters)["rows"]})
 
-    def test_text_and_hashtags_are_searchable_and_shown(self):
+    def test_original_post_preserves_newlines_and_is_searchable_with_a_hash(self):
         self.media("100", "alice")
         self.media("200", "bob")
-        self.store.record_tweets([("100", "오늘의\n고양이 사진 \x07", ["cat", "고양이"]), ("200", "", []),
-                                  ("bad", "ignored", [])])
+        self.store.record_tweets([("100", "오늘의\n고양이 사진 \x07 #cat #고양이"), ("200", ""),
+                                   ("bad", "ignored")])
         self.assertEqual(self.ids(query="고양이 사진"), ["100"])
+        self.assertEqual(self.ids(query="오늘의 고양이"), ["100"])
         self.assertEqual(self.ids(query="#cat"), ["100"])
         row = next(row for row in self.store.records() if row["tweet_id"] == "100")
-        self.assertEqual((row["content"], row["hashtags"]), ("오늘의 고양이 사진", "#cat #고양이"))
+        self.assertEqual(row["content"], "오늘의\n고양이 사진  #cat #고양이")
+        self.assertNotIn("hashtags", row)
         # Later runs replace the text with the latest one.
-        self.store.record_tweets([("100", "수정된 글", [])])
+        self.store.record_tweets([("100", "수정된 글")])
+        self.assertEqual(self.ids(query="#cat"), [])
         self.assertEqual(self.ids(query="고양이 사진"), [])
         self.assertEqual(self.ids(query="수정된"), ["100"])
 
@@ -84,15 +87,13 @@ class BrowseCatalogTests(unittest.TestCase):
         self.assertEqual(sum(count for _, count in liked), 0)   # no earlier tracked run yet
 
     def test_relocation_carries_tweet_text(self):
-        self.store.record_tweets([("100", "글", ["tag"])])
+        self.store.record_tweets([("100", "글 #tag")])
         target = HistoryStore(Path(self.temp.name) / "moved")
         self.addCleanup(target.close)
         with closing(sqlite3.connect(self.store.path)) as source, closing(sqlite3.connect(target.path)) as moved:
             storage._merge_history(moved, source)
             moved.commit()
-        self.assertEqual(tuple(target._db.execute("SELECT content,hashtags FROM tweets").fetchone()), ("글", "#tag"))
-
-
+        self.assertEqual(tuple(target._db.execute("SELECT content FROM tweets").fetchone()), ("글 #tag",))
 
 
 class TweetTextWorkerTests(unittest.TestCase):
@@ -118,8 +119,9 @@ class TweetTextWorkerTests(unittest.TestCase):
         self.assertNotIn(test_core.SECRET, json.dumps(events))
         with closing(sqlite3.connect(self.record_dir / ".luvbox-history.sqlite3")) as db:
             texts = dict(db.execute("SELECT tweet_id,content FROM tweets"))
+            self.assertNotIn("hashtags", {r[1] for r in db.execute("PRAGMA table_info(tweets)")})
         # The video is not saved (videos are off), but its text is kept.
-        self.assertEqual(texts, {"100": "글 100 두 줄", "200": "글 200 두 줄"})
+        self.assertEqual(texts, {"100": "글 100\n두 줄", "200": "글 200\n두 줄"})
 
 
 if __name__ == "__main__":

@@ -197,6 +197,32 @@ class LocalRecordTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM media").fetchone()[0], 2)
         self.assertFalse(list(self.paths.snapshot_dir.glob(".snapshot-*")))
 
+    def test_old_annotations_stay_local_even_when_the_snapshot_is_published_before_opening(self):
+        self.earlier_version_records(["100"])
+        prepare_storage(self.paths, protected=True)
+        database = self.paths.record_dir / HISTORY
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("ALTER TABLE tweets ADD COLUMN hashtags TEXT NOT NULL DEFAULT ''")
+            db.execute("INSERT OR REPLACE INTO tweets(tweet_id,content,updated_at,hashtags) "
+                       "VALUES ('100','원문 #겨울','2026','#secret-annotation')")
+            db.execute("CREATE TABLE media_tags(tag TEXT)")
+            db.execute("INSERT INTO media_tags VALUES ('private-label')")
+            db.execute("CREATE TABLE ai_embeddings(feature BLOB)")
+            db.execute("INSERT INTO ai_embeddings VALUES (zeroblob(262144))")
+        self.assertEqual(publish_snapshot(self.paths), 2)
+        shared = self.paths.snapshot_dir / HISTORY
+        with closing(sqlite3.connect(shared)) as db:
+            self.assertEqual(db.execute("SELECT content FROM tweets WHERE tweet_id='100'").fetchone()[0], "원문 #겨울")
+            self.assertNotIn("hashtags", [row[1] for row in db.execute("PRAGMA table_info(tweets)")])
+            self.assertFalse({"media_tags", "ai_embeddings"} & {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table'")})
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assertNotIn(b"private-label", shared.read_bytes())
+        self.assertNotIn(b"secret-annotation", shared.read_bytes())
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("SELECT tag FROM media_tags").fetchone()[0], "private-label")
+            self.assertEqual(db.execute("SELECT length(feature) FROM ai_embeddings").fetchone()[0], 262144)
+
     def test_changes_from_another_pc_are_merged_and_bad_copies_ignored(self):
         self.earlier_version_records(["100"])
         prepare_storage(self.paths, protected=True)

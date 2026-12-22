@@ -731,7 +731,8 @@ class GalleryModel(QAbstractListModel):
                     group = row.get("group", 0)
                     if type(group) is int and group > 0:
                         size = row.get("group_size", 0)
-                        entry.update(group=group, keeper=bool(row.get("keeper", False)),
+                        length = row.get("byte_count", 0)
+                        entry.update(group=group, byte_count=length if type(length) is int and length > 0 else 0, keeper=bool(row.get("keeper", False)),
                                      copy=bool(row.get("copy", False)),
                                      group_size=size if type(size) is int and size > 0 else 0)
                     detail = row.get("detail", "")

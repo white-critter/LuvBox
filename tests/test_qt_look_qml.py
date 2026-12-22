@@ -161,7 +161,7 @@ def scene(shots=None):
 
         # --- Save screen: one emphasised button, and it is the one that starts the save.
         assert emphasised() == ["saveStartButton"], emphasised()
-        assert not find("galleryStatisticsButton").property("visible")
+        assert find("galleryStatisticsButton").property("visible")
         shot("1-save")
 
         # --- Gallery: nothing is emphasised; statistics and the key list are in the title bar.
@@ -284,7 +284,7 @@ def scene(shots=None):
         for name in ("runHistoryDialog", "shortcutHelp", "statisticsDialog"):
             dialog, showing = opened(name, 0)
             closed(dialog, name)
-        for name in ("aiClearConfirm", "repairDialog", "storageDialog", "aiTagManagerDialog"):
+        for name in ("repairDialog", "storageDialog"):
             dialog, showing = opened(name, 1)
             assert len(showing) == 1, (name, showing)
             closed(dialog, name)
@@ -293,7 +293,7 @@ def scene(shots=None):
             closed(dialog, name)
         window.resize(680, 480)
         settle(120)
-        for name in ("connectionDialog", "scheduleDialog", "aiTagManagerDialog"):
+        for name in ("connectionDialog", "scheduleDialog"):
             dialog, showing = opened(name, 1)
             assert dialog.property("width") <= window.width(), name
             assert dialog.property("height") <= window.height(), name
@@ -328,10 +328,10 @@ def scene(shots=None):
         # Three tabs, one chosen at a time; the 폴더 정리 tab without a folder has one main button.
         tabs = [find(name) for name in ("navSave", "navGallery", "navLocalFolder")]
         assert [tab.property("text") for tab in tabs] == ["저장", "갤러리", "폴더 정리"]
-        for screen, chosen in ((0, "navSave"), (1, "navGallery"), (2, "navGallery"), (3, "navLocalFolder")):
+        for screen, chosen in ((0, "navSave"), (1, "navGallery"), (2, "galleryUnsavedButton"), (3, "navLocalFolder")):
             window.setProperty("currentScreen", screen)
             settle(40)
-            assert [tab.objectName() for tab in tabs if tab.property("checked")] == [chosen], (screen, chosen)
+            assert [tab.objectName() for tab in [*tabs, find("galleryUnsavedButton")] if tab.property("checked")] == [chosen], (screen, chosen)
         wait(lambda: find("localFolderView").property("visible"), "folder tab shown")
         settle(80)
         assert emphasised() == ["localFolderChoose"], emphasised()

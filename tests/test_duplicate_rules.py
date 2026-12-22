@@ -1,6 +1,5 @@
 """Duplicates are identical files; "nearly identical" needs the pixels to agree as well."""
 from contextlib import closing
-import io
 from itertools import combinations
 from pathlib import Path
 import tempfile
@@ -90,6 +89,25 @@ class NearIdenticalTests(unittest.TestCase):
         self.assertFalse(nearly_identical(first, None))
         self.assertIsNone(pixel_vector(self.root / "missing.jpg"))
 
+    def test_a_pixel_doubled_picture_is_only_a_comparison_candidate(self):
+        import random
+
+        # Fine, high-contrast pixels expose rounding from the intermediate reduction.
+        data = random.Random(20261222).randbytes(32 * 24 * 3)
+        with Image.frombytes("RGB", (32, 24), data) as pattern:
+            with pattern.resize((128, 96), Image.Resampling.NEAREST) as small:
+                first = self.save("small.png", small)
+                with small.resize((256, 192), Image.Resampling.NEAREST) as large:
+                    second = self.save("large.png", large)
+                    ImageDraw.Draw(large).rectangle((24, 18, 55, 47), fill="white")
+                    edited = self.save("edited.png", large)
+        items = [self.item(first, favorite=True), self.item(second), self.item(edited)]
+        self.assertEqual(cluster_images(items), [])
+        self.assertTrue(nearly_identical(pixel_vector(first), pixel_vector(second)))
+        self.assertFalse(nearly_identical(pixel_vector(first), pixel_vector(edited)))
+        groups = cluster_images(items, near=True)
+        self.assertEqual([[row["key"] for row in group] for group in groups], [["small", "large"]])
+
     def test_groups_are_identical_files_unless_near_is_asked_for(self):
         original = _photo(3)
         first = self.save("first.jpg", original, quality=95)
@@ -111,6 +129,61 @@ class NearIdenticalTests(unittest.TestCase):
         # A favorite is kept first, then the larger file.
         items[2]["favorite"] = True
         self.assertEqual(cluster_images(items, near=True)[0][0]["key"], "smaller")
+
+    def test_black_silhouettes_use_the_alpha_channel_and_still_find_real_resizes(self):
+        square = Image.new("RGBA", (256, 256))
+        circle = square.copy()
+        ImageDraw.Draw(square).rectangle((16, 16, 239, 239), fill="black")
+        ImageDraw.Draw(circle).ellipse((16, 16, 239, 239), fill="black")
+        a = self.save("square.png", square)
+        b = self.save("circle.png", circle)
+        c = self.save("half.png", square.resize((128, 128)))
+        self.assertEqual(compute_dhash(a), compute_dhash(b))
+        self.assertFalse(nearly_identical(pixel_vector(a), pixel_vector(b)))
+        cache = duplicates._GreyCache()
+        self.assertFalse(duplicates.same_in_detail(a, b, greys=cache))
+        self.assertTrue(duplicates.same_in_detail(a, c, greys=cache))
+        groups = cluster_images([self.item(path) for path in (b, c, a)], near=True)
+        self.assertEqual([sorted(entry["key"] for entry in group) for group in groups], [["half", "square"]])
+
+    def test_small_changes_to_a_transparent_mask_are_checked_at_full_size(self):
+        image = Image.new("LA", (640, 640), (0, 0))
+        ImageDraw.Draw(image).rectangle((32, 32, 605, 605), fill=(0, 255))
+        a = self.save("mask.png", image)
+        ImageDraw.Draw(image).rectangle((300, 300, 305, 305), fill=(0, 0))
+        b = self.save("cutout.png", image)
+        self.assertTrue(nearly_identical(pixel_vector(a), pixel_vector(b)))
+        self.assertFalse(duplicates.same_in_detail(a, b))
+        self.assertEqual(cluster_images([self.item(a), self.item(b)], near=True), [])
+
+    def test_palette_and_transparency_keys_are_preserved_in_detail(self):
+        mono = Image.new("P", (128, 128))
+        mono.putpalette([0, 0, 0, 0, 0, 0])
+        ImageDraw.Draw(mono).rectangle((32, 32, 95, 95), fill=1)
+        palette = self.save("palette.png", mono, transparency=0)
+        rgb = Image.new("RGB", mono.size, "white")
+        ImageDraw.Draw(rgb).rectangle((32, 32, 95, 95), fill="black")
+        keyed = self.save("keyed.png", rgb, transparency=(255, 255, 255))
+        opaque = self.save("opaque.png", rgb)
+        self.assertTrue(duplicates.same_in_detail(palette, keyed))
+        self.assertFalse(duplicates.same_in_detail(keyed, opaque))
+
+    def test_an_animation_needs_matching_file_bytes_even_with_an_old_first_frame_hash(self):
+        cover = Image.new("RGB", (100, 100), "white")
+        for suffix in ("png", "gif", "webp"):
+            with self.subTest(suffix=suffix):
+                a, b = [self.save(colour + "." + suffix, cover, save_all=True, duration=100,
+                                  append_images=[Image.new("RGB", cover.size, colour)])
+                        for colour in ("red", "blue")]
+                self.assertIsNone(pixel_vector(a))
+                self.assertFalse(duplicates.same_in_detail(a, b))
+                self.assertEqual(compute_dhash(a), "")
+                twin = self.root / ("twin." + suffix)
+                twin.write_bytes(a.read_bytes())
+                items = [dict(self.item(path), dhash="0" * 16) for path in (a, twin, b)]
+                groups = cluster_images(items, near=True)
+                self.assertEqual([sorted(entry["key"] for entry in group) for group in groups],
+                                 [["red", "twin"]])
 
     def test_a_close_hash_without_matching_pixels_never_groups(self):
         first = self.save("one.png", _caption("hello world 12345"))

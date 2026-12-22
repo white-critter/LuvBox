@@ -28,15 +28,15 @@ class DocumentationWordingRegressionTests(unittest.TestCase):
         self.assertNotIn("릴리스의 서명", changelog)
 
         guide = (ROOT / "docs" / "사용안내.txt").read_text(encoding="utf-8")
-        for forbidden in ("auth_token", "분류 고치기", "AppData\\Local\\LuvBox\\app", "%LOCALAPPDATA%", "매니페스트 오류"):
+        for forbidden in ("auth_token", "분류 고치기", "AI 태그 관리", "내 태그", "AppData\\Local\\LuvBox\\app", "%LOCALAPPDATA%", "매니페스트 오류"):
             self.assertNotIn(forbidden, guide)
-        for required in ("폴더 정리", "AI 태그 관리"):
+        for required in ("폴더 정리", "원문 검색", "중복 사진"):
             self.assertIn(required, guide)
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         for forbidden in ("AppData\\Local\\LuvBox\\app", "%LOCALAPPDATA%"):
             self.assertNotIn(forbidden, readme)
-        for required in ("폴더 정리", "AI 태그 관리"):
+        for required in ("폴더 정리", "원문 검색", "중복 사진"):
             self.assertIn(required, readme)
 
         ext_readme = (ROOT / "assets" / "browser-extension" / "README.md").read_text(encoding="utf-8")
@@ -161,15 +161,14 @@ def qml_scene():
                 "source": "https://x.com/alice/status/1", "path": str(photo1), "missing": False,
                 "missing_note": "", "preview": QUrl.fromLocalFile(str(photo1)).toString(),
                 "media_type": "photo", "public_info": long_info,
-                "hashtags": [f"#태그{i:02}" for i in range(25)],
             }
             item_k2 = {
                 "key": "k2", "author": "bob", "body": "두 번째 본문 " * 40,
                 "source": "https://x.com/bob/status/2", "path": str(photo2), "missing": False,
                 "missing_note": "", "preview": QUrl.fromLocalFile(str(photo2)).toString(),
                 "media_type": "photo", "public_info": long_info,
-                "hashtags": [f"#다른태그{i:02}" for i in range(25)],
             }
+            controller.library._status = "미리보기 상태를 확인하고 있습니다. " * 150
             controller.library._selected = dict(item_k1)
             controller.library.changed.emit()
             window.resize(680, 480)
@@ -205,6 +204,8 @@ def qml_scene():
             assert abs(meta_flick.property("contentY")) < 0.5
             invoke(preview, "close")
 
+            controller.library._status = ""
+            controller.library.changed.emit()
             # 2) preferencesScroll clamps contentWidth.
             prefs = find("preferencesDialog")
             invoke(prefs, "open")

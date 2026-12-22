@@ -180,27 +180,22 @@ def check_scene(*, baseline=False, screenshots=None, features=False):
                 "source": "https://x.com/example/status/100", "path": str(photo_path), "missing": False,
                 "missing_note": "", "preview": QUrl.fromLocalFile(str(photo_path)).toString(),
                 "media_type": "photo", "public_info": "landscape.png · 2026-10-25 14:00",
-                # Enough chips that the tag row wraps in a narrow window, as a real photo's often do.
-                "hashtags": ["#여행사진", "#풍경사진", "#제주도", "#일출", "#바다", "#노을", "#하늘",
-                             "#구름", "#산책", "#주말"]}
+            }
             controller.library.changed.emit()
             dialog, media = find("previewDialog"), find("selectedMedia")
 
-            def tag_row_clear():
-                # 1.11.7: in a window 480 high the tag row lay half under the action buttons.
-                tools = find("previewTagTools")
+            def details_row_clear():
+                tools = find("previewMetaScroll")
                 actions = [item for item in dialog.findChildren(QQuickItem)
                            if item.property("text") == "파일 열기" and item.property("visible")]
                 if not tools.property("visible") or not actions:
-                    raise AssertionError("The preview's tag row or actions are missing")
+                    raise AssertionError("The preview's details row or actions are missing")
                 bottom = tools.mapToScene(QPointF(0, tools.height())).y()
                 top = actions[0].mapToScene(QPointF(0, 0)).y()
-                report.setdefault("tag_row", {})[f"{window.width()}x{window.height()}"] = [
+                report.setdefault("details_row", {})[f"{window.width()}x{window.height()}"] = [
                     round(tools.mapToScene(QPointF(0, 0)).y()), round(bottom), round(top)]
-                # The column keeps its spacing between them; with none left the layout was already
-                # overflowing, and one more row of chips put the tag field under the buttons.
                 if bottom > top - 4:
-                    raise AssertionError("The tag row lies under the preview's action buttons")
+                    raise AssertionError("The details row lies under the preview's action buttons")
             for width, height in ((680, 480), (1080, 760), (1600, 1000)):
                 window.showNormal()
                 window.resize(width, height)
@@ -216,7 +211,7 @@ def check_scene(*, baseline=False, screenshots=None, features=False):
                     raise AssertionError("Gallery dialog escaped its overlay")
                 action_buttons(dialog, ("닫기", "파일 열기", "폴더", "원문 보기"))
                 if not baseline:
-                    tag_row_clear()
+                    details_row_clear()
                     action_buttons(dialog, ("이전", "다음", "−", "+", "화면 맞춤", "원본 100%", "창 최대화"))
                     if data["dialog"][0] < parent.width() - 26 or data["dialog"][1] < parent.height() - 26:
                         raise AssertionError("The preview retained its old fixed size cap")
@@ -347,7 +342,7 @@ def check_scene(*, baseline=False, screenshots=None, features=False):
                 for width, height in ((680, 480), (1080, 760), (1600, 1000)):
                     window.resize(width, height)
                     settle(.1)
-                    density = find("thumbSizeChoice")
+                    heading = find("gallerySearchRow")
                     # With a picture current, the preview button joins the second row. That
                     # row ends exactly where the search row ends, whatever it holds.
                     preview_button = find("galleryOpenPreview")
@@ -358,7 +353,7 @@ def check_scene(*, baseline=False, screenshots=None, features=False):
                         library.model._busy = busy
                         library.model.changed.emit()
                         settle()
-                        right_edge = density.mapToScene(QPointF(density.width(), 0)).x()
+                        right_edge = heading.mapToScene(QPointF(heading.width(), 0)).x()
                         preview_right = preview_button.mapToScene(QPointF(preview_button.width(), 0)).x()
                         last_right = last_button.mapToScene(QPointF(last_button.width(), 0)).x()
                         if preview_right > right_edge + 1 or abs(last_right - right_edge) > 1:

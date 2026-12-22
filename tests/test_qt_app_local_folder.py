@@ -1,4 +1,4 @@
-"""The "폴더 정리" tab inside the application: its settings, the shared AI tags and the X save folder."""
+"""The "폴더 정리" tab inside the application: its settings and the X save folder."""
 
 import json
 import os
@@ -76,14 +76,14 @@ class SettingsTests(AppCase):
     def test_the_folder_tab_settings_have_defaults(self):
         defaults = default_settings()
         self.assertEqual((defaults["local_folder_last"], defaults["local_folder_recent"],
-                          defaults["local_folder_subfolders"], defaults["local_folder_share_learning"]),
-                         ("", [], True, True))
+                          defaults["local_folder_subfolders"]),
+                         ("", [], True))
 
     def test_damaged_values_are_replaced_by_the_defaults(self):
         self.write_settings({"local_folder_last": 5, "local_folder_recent": "C:/not/a/list",
                              "local_folder_subfolders": "yes", "local_folder_share_learning": 1})
         local = self.start().localFolder
-        self.assertEqual((local.recentFolders, local.includeSubfolders, local.shareLearning), ([], True, True))
+        self.assertEqual((local.recentFolders, local.includeSubfolders), ([], True))
         self.assertFalse(local.hasFolder)
 
     def test_the_folder_and_its_switches_are_remembered_but_not_opened_at_start(self):
@@ -94,16 +94,15 @@ class SettingsTests(AppCase):
         self.opened(local)
         local.setIncludeSubfolders(False)
         self.opened(local)
-        local.setShareLearning(False)
-        self.wait(lambda: self.stored().get("local_folder_share_learning") is False, "saved")
+        self.wait(lambda: self.stored().get("local_folder_subfolders") is False, "saved")
         stored = self.stored()
         self.assertEqual((stored["local_folder_last"], stored["local_folder_recent"], stored["local_folder_subfolders"]),
                          (str(self.folder), [str(self.folder)], False))
         controller.requestClose()
         self.wait(lambda: controller.shutdownReady, "shutdown")
         again = self.start().localFolder
-        self.assertEqual((again.recentFolders, again.includeSubfolders, again.shareLearning),
-                         ([str(self.folder)], False, False))
+        self.assertEqual((again.recentFolders, again.includeSubfolders),
+                         ([str(self.folder)], False))
         self.assertFalse(again.hasFolder)
         self.assertTrue(again.openLastFolder())
         self.opened(again)
@@ -125,14 +124,6 @@ class ForgetTests(AppCase):
 
 
 class SharedTests(AppCase):
-    def test_an_ai_tag_changed_in_one_tab_shows_in_the_other(self):
-        self.write_settings({})
-        controller = self.start()
-        self.assertTrue(controller.library.addAiTag("고양이"))
-        self.wait(lambda: "고양이" in controller.localFolder.aiCategories, "folder tab sees the new tag")
-        self.assertTrue(controller.localFolder.setAiTagEnabled("고양이", False))
-        self.wait(lambda: "고양이" not in controller.library.aiCategories, "gallery sees it switched off")
-
     def test_the_folder_tab_knows_when_it_overlaps_the_x_save_folder(self):
         self.write_settings({"output_dir": str(self.base)})
         controller = self.start()

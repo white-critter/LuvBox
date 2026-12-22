@@ -1,11 +1,4 @@
-"""Starting the app does not load the AI classifier.
-
-The names of the five categories are constants. Until 1.9.7 the window read them from the
-classifier module while it was being built, and the library's worker did the same at that
-moment. Loading that module loads numpy and onnxruntime (several hundred milliseconds), and
-onnxruntime asks Windows (WMI) what machine this is: whenever that answer was slow, the
-window waited for it. The names now live in ``clip_model``, which loads nothing.
-"""
+"""The application, gallery filters and local folder keep their lightweight startup."""
 
 from importlib.util import find_spec
 import json
@@ -23,7 +16,6 @@ except ModuleNotFoundError:      # run as a script: the tests folder is the path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ["일러스트", "인물", "동물", "짤·텍스트", "풍경·배경"]
 # What the classifier brings with it. None of these may be loaded by a start.
 HEAVY = ("luvbox.clip_classifier", "onnxruntime", "numpy")
 
@@ -89,8 +81,7 @@ def scene():
                 Image.new("RGB", (48, 36), (int(tweet) % 200, 90, 120)).save(path)
                 store.record_media("flat", {"tweet_id": tweet, "num": 1, "type": "photo", "author": {"name": "writer"},
                                             "date": "2026-11-01T12:00:00+09:00"}, path)
-                if category:
-                    store.save_ai_tags([("flat", tweet, 1, "photo", category)])
+                store.record_tweets([(tweet, "사진 #" + category)])
         (base / "LuvBox").mkdir(exist_ok=True)
         (base / "LuvBox/settings.json").write_text(
             json.dumps({"account": "offline", "output_dir": str(paths.output_dir)}), encoding="utf-8")
@@ -109,27 +100,19 @@ def scene():
         window = engine.rootObjects()[0]
         window.setProperty("currentScreen", 1)
         library = controller.library
-        # The window has its category names, and the worker has counted the photos in each.
-        assert list(library.aiCategories) == NAMES, library.aiCategories
-        wait(lambda: not controller.busy and len(library.aiCategoryCounts) == len(NAMES), "category counts read")
-        counts = {row["category"]: row["count"] for row in library.aiCategoryCounts}
-        assert counts == {"일러스트": 0, "인물": 2, "동물": 0, "짤·텍스트": 0, "풍경·배경": 1}, counts
+        wait(lambda: not controller.busy and library.model.rowCount() == 4, "gallery opened")
         after_start = loaded()
-        # Looking at one category is a filter, not a classification.
-        library.setAiFilter("인물", "")
-        wait(lambda: not controller.busy and library.filterAiCategory == "인물", "filter applied")
-        wait(lambda: library.model.rowCount() == 2, "two photos in the category")
-        library.setAiFilter("없는 분류", "")
-        wait(lambda: not controller.busy and library.filterAiCategory == "", "an unknown category clears the filter")
+        library.search("#인물")
+        wait(lambda: library.model.rowCount() == 2 and not library.model.busy, "two original posts")
+        library.search("")
+        wait(lambda: library.model.rowCount() == 4 and not library.model.busy, "search cleared")
         settle(200)
         after_use = loaded()
-        # The 폴더 정리 tab shown, a folder listed and its AI tag list read: no classifier either.
         window.setProperty("currentScreen", 3)
         local = controller.localFolder
         wait(lambda: window.findChild(QObject, "localFolderView") is not None, "folder tab made")
         assert local.openFolder(str(paths.media_dir))
         wait(lambda: local.hasFolder and not local.filesLocked and local.model.rowCount() >= 1, "folder listed")
-        assert list(local.aiCategories) == NAMES, local.aiCategories
         settle(200)
         after_folder = loaded()
 
@@ -163,37 +146,7 @@ def scene():
         resources.close()
 
 
-class CategoryNameTests(unittest.TestCase):
-    def test_one_list_of_names_for_the_classifier_the_catalog_and_the_screen(self):
-        from luvbox import clip_model, history
-
-        self.assertEqual(clip_model.CATEGORY_NAMES, NAMES)
-        self.assertEqual([item["name"] for item in clip_model.CATEGORIES], NAMES)
-        self.assertEqual(len(clip_model.CATEGORY_IDS), len(set(clip_model.CATEGORY_IDS)))
-        # The catalog checks a category against its own copy; the two must not drift apart.
-        self.assertEqual(history._AI_CATEGORIES, frozenset(NAMES))
-
-    def test_the_names_are_read_without_loading_the_classifier(self):
-        code = (
-            "import json, sys\n"
-            "import luvbox.clip_model as model\n"
-            f"early = [name for name in {HEAVY!r} if name in sys.modules]\n"
-            "import luvbox.clip_classifier as classifier\n"
-            "print(json.dumps({'early': early, 'names': model.CATEGORY_NAMES,\n"
-            "                  'same': classifier.CATEGORY_NAMES is model.CATEGORY_NAMES\n"
-            "                          and classifier.CATEGORIES is model.CATEGORIES\n"
-            "                          and classifier.CATEGORY_IDS is model.CATEGORY_IDS,\n"
-            "                  'classifier': 'luvbox.clip_classifier' in sys.modules}))\n")
-        result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
-                                encoding="utf-8", timeout=120)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        report = json.loads(result.stdout.splitlines()[-1])
-        self.assertEqual(report["early"], [])
-        self.assertEqual(report["names"], NAMES)
-        # The classifier still offers the same lists to whoever asks it.
-        self.assertTrue(report["same"] and report["classifier"])
-
-    @unittest.skipUnless(find_spec("PySide6") is not None, "Qt dependencies are not installed")
+class StartupImportTests(unittest.TestCase):
     def test_the_gallery_code_is_imported_without_the_classifier(self):
         code = ("import json, sys\n"
                 "import luvbox.qt_app\n"
@@ -206,7 +159,7 @@ class CategoryNameTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("PySide6") is not None, "Qt dependencies are not installed")
 class StartSceneTests(unittest.TestCase):
-    def test_the_main_window_opens_and_filters_by_category_without_the_classifier(self):
+    def test_the_main_window_opens_and_filters_originals_without_heavy_imports(self):
         try:
             result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scene"],
                                     cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60,

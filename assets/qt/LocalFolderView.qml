@@ -6,10 +6,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 
-// "폴더 정리": a folder on this PC looked at like the gallery. Its duplicates are
-// cleared with the gallery's duplicate view and the same Recycle Bin checks, and
-// its photos get AI tags from the AI tags every library shares. Nothing is
-// written into the folder itself.
+// A folder on this PC with the same duplicate and recycling safeguards as the gallery.
 Item {
     id: view
     objectName: "localFolderView"
@@ -30,12 +27,11 @@ Item {
     readonly property bool checkingFolder: !!folder && folder.openingFolder
     readonly property bool opened: !!folder && folder.hasFolder
     readonly property bool duplicateMode: !!folder && folder.filterDuplicateOnly
-    readonly property bool modalOpen: folderPicker.visible || previewPopup.visible || tagPopup.visible
-        || teachPopup.visible || aiManager.visible || deleteConfirmation.visible || alikeConfirmation.visible
-        || clearConfirm.visible || forgetDialog.visible
-    readonly property bool listEngaged: [orderCombo, mediaTypeCombo, densityCombo, userTagCombo].some(
+    readonly property bool modalOpen: folderPicker.visible || previewPopup.visible ||
+        deleteConfirmation.visible || alikeConfirmation.visible || forgetDialog.visible
+    readonly property bool listEngaged: [orderCombo, mediaTypeCombo, densityCombo].some(
         function(combo) { return combo.activeFocus || combo.popup.visible })
-    readonly property bool menuOpen: aiMenu.visible || teachMenu.visible || recentMenu.visible
+    readonly property bool menuOpen: photoMenu.visible || recentMenu.visible
     readonly property bool screenActive: view.currentScreen === 3 && view.opened && !view.modalOpen && !view.windowModalOpen
     readonly property bool letterKeysFree: view.screenActive && !searchField.activeFocus && !view.listEngaged && !view.menuOpen
     readonly property real thumbPixelRatio: Math.max(1, Screen.devicePixelRatio)
@@ -201,8 +197,7 @@ Item {
     }
 
     function closeMenus() {
-        aiMenu.close()
-        teachMenu.close()
+        photoMenu.close()
         recentMenu.close()
         localDuplicateHelp.close()
     }
@@ -216,10 +211,6 @@ Item {
         forgetDialog.close()
         folderPicker.close()
         previewPopup.close()
-        tagPopup.close()
-        teachPopup.close()
-        aiManager.close()
-        clearConfirm.close()
         deleteConfirmation.close()
         alikeConfirmation.close()
     }
@@ -246,14 +237,6 @@ Item {
     function requestMore() {
         if (folder && grid.contentY - grid.originY + grid.height + grid.cellHeight * 2 >= grid.contentHeight)
             folder.folderModel.loadMore()
-    }
-
-    function teachCategory(category, selection) {
-        if (!folder || folder.tagsLocked)
-            return
-        const started = selection ? folder.teachSelection(category) : folder.teachSelected(category)
-        if (started)
-            flashNotice(category.length ? "#" + category + " 분류 저장 중…" : "AI 태그 제외 내용을 저장하는 중…")
     }
 
     // Keys handled on the grid itself (Space/Enter/Esc); screen-wide shortcuts sit in Shortcut items below.
@@ -406,7 +389,7 @@ Item {
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: "중복 사진 찾기와 AI 자동분류를 바로 쓸 수 있어요. 원본 폴더 안에는 별도 파일을 만들지 않아요."
+                text: "사진과 GIF를 한눈에 보고 중복을 정리하세요. 폴더 안에 별도 파일을 만들지 않아요."
                     color: Theme.textMuted
                     wrapMode: Text.Wrap
                 }
@@ -525,21 +508,6 @@ Item {
                         view.folder.setIncludeSubfolders(checked)
                     checked = Qt.binding(function() { return !!view.folder && view.folder.includeSubfolders })
                 }
-            }
-            FlatSwitch {
-                objectName: "localFolderShareLearning"
-                text: "AI 학습 공유"
-                focusPolicy: Qt.TabFocus
-                checked: !!view.folder && view.folder.shareLearning
-                enabled: !!view.folder && !view.folder.filesLocked && !view.folder.busy
-                onToggled: {
-                    if (view.folder)
-                        view.folder.setShareLearning(checked)
-                    checked = Qt.binding(function() { return !!view.folder && view.folder.shareLearning })
-                }
-                ToolTip.visible: hovered
-                ToolTip.delay: 500
-                ToolTip.text: "이 폴더에서 가르친 AI 태그를 갤러리와 함께 쓰는 AI 학습에 반영합니다"
             }
             FlatButton {
                 id: recentButton
@@ -747,53 +715,6 @@ Item {
                     }
                 }
                 FlatButton {
-                    id: aiButton
-                    objectName: "localFolderAiMenuButton"
-                    focusPolicy: Qt.TabFocus
-                    tone: "chip"
-                    width: implicitWidth
-                    readonly property string applied: view.folder ? view.folder.filterAiCategory : ""
-                    chosen: applied.length > 0
-                    dropdown: true
-                    dropdownOpen: aiMenu.visible
-                    text: view.folder && view.folder.aiScanning ? "AI 분류 중…"
-                        : (applied.length ? "AI 분류: " + applied : "AI 분류")
-                    Accessible.name: applied.length ? "AI 분류 " + applied + " 보는 중" : "AI 분류"
-                    tip: !aiMenu.visible ? "AI 분류 보기 · 실행" : ""
-                    onClicked: aiMenu.popup(aiButton, 0, aiButton.height + 4)
-                }
-                FilterChipCombo {
-                    id: userTagCombo
-                    objectName: "localFolderUserTag"
-                    chosen: !!view.folder && view.folder.filterUserTag.length > 0
-                    maxChipWidth: 200
-                    minimumPopupWidth: 260
-                    escapeFocus: view.duplicateMode ? duplicateReview : grid
-                    Accessible.name: "내 태그 선택"
-                    readonly property var rawTags: view.folder ? view.folder.userTags : []
-                    readonly property string activeTag: view.folder ? view.folder.filterUserTag : ""
-                    readonly property var tags: activeTag.length > 0 && rawTags.findIndex(item => item.tag === activeTag) < 0
-                        ? rawTags.concat([{ tag: activeTag, count: 0 }]) : rawTags
-                    model: ["내 태그 전체"].concat(tags.map(item => "#" + item.tag + " · " + Number(item.count || 0).toLocaleString(Qt.locale(), "f", 0) + "개"))
-                    displayText: currentIndex > 0 && tags[currentIndex - 1] ? "#" + tags[currentIndex - 1].tag : "내 태그"
-                    currentIndex: {
-                        if (!view.folder || !view.folder.filterUserTag)
-                            return 0
-                        const found = tags.findIndex(item => item.tag === view.folder.filterUserTag)
-                        return found >= 0 ? found + 1 : 0
-                    }
-                    onActivated: index => {
-                        if (view.folder)
-                            view.folder.setUserTag(index > 0 && tags[index - 1] ? tags[index - 1].tag : "")
-                        currentIndex = Qt.binding(function() {
-                            if (!view.folder || !view.folder.filterUserTag)
-                                return 0
-                            const found = tags.findIndex(item => item.tag === view.folder.filterUserTag)
-                            return found >= 0 ? found + 1 : 0
-                        })
-                    }
-                }
-                FlatButton {
                     objectName: "localFolderFilterReset"
                     text: "× 필터 지우기"
                     tone: "ghost"
@@ -968,16 +889,14 @@ Item {
                 objectName: "localFolderProgress"
                 Layout.preferredWidth: 140
                 Layout.preferredHeight: 4
-                readonly property bool aiWork: !!view.folder && view.folder.aiProgressTotal > 0
                 readonly property bool duplicateWork: !!view.folder && view.folder.duplicateProgressTotal > 0
-                readonly property bool preparingAi: !!view.folder && view.folder.aiScanning && !aiWork && !duplicateWork
                 readonly property bool preparingDup: !!view.folder && view.folder.copiesLocked
                     && (!duplicateWork || view.folder.duplicateProgressCurrent >= view.folder.duplicateProgressTotal)
-                visible: !!view.folder && view.folder.busy && (aiWork || duplicateWork || preparingAi || preparingDup)
-                indeterminate: view.windowShown && (preparingAi || preparingDup)
-                from: 0
-                to: aiWork ? view.folder.aiProgressTotal : (duplicateWork ? view.folder.duplicateProgressTotal : 1)
-                value: aiWork ? view.folder.aiProgressCurrent : (duplicateWork ? view.folder.duplicateProgressCurrent : 0)
+                        visible: !!view.folder && view.folder.busy && (duplicateWork || preparingDup)
+                        indeterminate: view.windowShown && preparingDup
+                        from: 0
+                        to: duplicateWork ? view.folder.duplicateProgressTotal : 1
+                        value: duplicateWork ? view.folder.duplicateProgressCurrent : 0
                 Accessible.name: "작업 진행"
             }
             FlatButton {
@@ -989,15 +908,6 @@ Item {
                 Accessible.name: "중복 검사 중단"
                 onClicked: if (view.folder) view.folder.cancelDuplicateScan()
             }
-            FlatButton {
-                objectName: "localFolderCancel"
-                text: view.folder && view.folder.aiScanning ? "분류 중단" : "중단"
-                compact: true
-                focusPolicy: Qt.TabFocus
-                visible: !!view.folder && view.folder.aiCancellable
-                Accessible.name: "AI 분류 중단"
-                onClicked: if (view.folder) view.folder.cancelAiScan()
-            }
         }
 
         // Duplicate tools: same layout and regular controls as Gallery's duplicateStrip.
@@ -1005,7 +915,7 @@ Item {
             objectName: "localFolderDuplicateTools"
             Layout.fillWidth: true
             visible: view.duplicateMode
-            implicitHeight: dupToolsLayout.implicitHeight + 2 * Theme.gap
+            implicitHeight: dupToolsLayout.implicitHeight + 2 * (view.height < 580 ? Theme.gapSmall : Theme.gap)
             GridLayout {
                 id: dupToolsLayout
                 anchors.left: parent.left
@@ -1023,7 +933,12 @@ Item {
                     Label {
                         Layout.fillWidth: true
                         Layout.maximumWidth: implicitWidth
-                        text: "‘남김’은 보관, ‘사본’은 휴지통으로"
+                        text: view.folder && view.folder.duplicateSummary
+                            ? view.folder.duplicateSummary : "같은 사진을 묶어 한 장씩 남깁니다"
+                        ToolTip.visible: guideHover.hovered
+                        ToolTip.delay: 450
+                        ToolTip.text: text + "\n즐겨찾기를 뺀 사본의 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
+                        HoverHandler { id: guideHover }
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         font.pixelSize: Theme.fontSmall
@@ -1040,12 +955,12 @@ Item {
                                 text: "묶음에서 보관할 사진입니다."
                             },
                             DuplicateHelpRow {
-                                badge: "사본"; badgeColor: Theme.accentLine
-                                text: "같은 파일입니다. ‘사본 일괄 선택’으로 고를 수 있습니다."
+                                badge: "사본"; badgeColor: Theme.accent
+                                text: "완전히 같은 파일입니다. 즐겨찾기는 일괄 선택에서 제외합니다."
                             },
                             DuplicateHelpRow {
-                                badge: "비슷함"; badgeColor: Theme.lineStrong
-                                text: "크기·화질만 다릅니다. ‘비슷함 차례로 비교’로 정리하세요."
+                                badge: "비슷함"; badgeColor: Theme.alikeFill
+                                text: "작은 글씨나 무늬가 다를 수 있습니다. ‘비슷한 사진 비교’로 확인하세요."
                             },
                             DuplicateHelpRow {
                                 badge: "중복 아님"; badgeColor: Theme.raised
@@ -1066,11 +981,14 @@ Item {
                 }
                 GridLayout {
                     id: dupButtonsRow
-                    columns: dupToolsLayout.width < 920 ? 3 : 6
+                    readonly property bool compactBar: view.height < 580 || dupToolsLayout.width < 720
+                    columns: dupToolsLayout.width >= 920 ? 6
+                        : dupToolsLayout.width >= 538 && !!view.folder && view.folder.distinctDuplicateCount === 0 ? 4 : 3
                     columnSpacing: Theme.gapSmall
-                    rowSpacing: Theme.gapSmall
+                    rowSpacing: compactBar ? Theme.gapTiny : Theme.gapSmall
                     Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                     FlatButton {
+                        compact: dupButtonsRow.compactBar
                         id: nearChip
                         objectName: "localFolderNear"
                         tone: "chip"
@@ -1079,7 +997,7 @@ Item {
                         checkable: true
                         checked: view.duplicateNear
                         text: "비슷한 사진도 검사"
-                        Accessible.name: "크기나 화질만 다른 비슷한 사진도 찾기"
+                        Accessible.name: "크기나 화질이 다른 비슷한 사진도 찾기"
                         tip: "크기·화질이 다른 같은 사진도 찾기"
                         onClicked: {
                             view.duplicateNear = !view.duplicateNear
@@ -1087,6 +1005,7 @@ Item {
                         }
                     }
                     FlatButton {
+                        compact: dupButtonsRow.compactBar
                         objectName: "localFolderScanDuplicates"
                         focusPolicy: Qt.TabFocus
                         enabled: !!view.folder && !view.folder.busy
@@ -1098,11 +1017,12 @@ Item {
                         }
                     }
                     FlatButton {
+                        compact: dupButtonsRow.compactBar
                         objectName: "localFolderSelectDuplicates"
                         text: "사본 일괄 선택"
                         focusPolicy: Qt.TabFocus
                         enabled: !!view.folder && !view.folder.copiesLocked && view.folder.folderModel.count > 0
-                        tip: view.folder && view.folder.copiesLocked ? view.folder.holdReason : "불러온 사본 선택"
+                        tip: view.folder && view.folder.copiesLocked ? view.folder.holdReason : "불러온 사본 중 즐겨찾기를 빼고 선택"
                         onClicked: {
                             if (!view.folder)
                                 return
@@ -1111,10 +1031,11 @@ Item {
                         }
                     }
                     FlatButton {
+                        compact: dupButtonsRow.compactBar
                         // Only with '비슷함' photos on the cards: each is shown beside the photo
                         // its group keeps, one after another, and sent or kept there.
                         objectName: "localFolderCompareAlike"
-                        text: "비슷함 차례로 비교"
+                        text: "비슷한 사진 비교"
                         focusPolicy: Qt.TabFocus
                         visible: !!view.folder && view.folder.alikeCount > 0
                         enabled: !!view.folder && !!view.manager && !view.manager.locked && !view.manager.mutating
@@ -1125,6 +1046,7 @@ Item {
                         onClicked: if (view.manager) view.manager.compareAlike()
                     }
                     FlatButton {
+                        compact: dupButtonsRow.compactBar
                         objectName: "localFolderUndoDistinct"
                         text: "중복 아님 되돌리기"
                         focusPolicy: Qt.TabFocus
@@ -1135,6 +1057,7 @@ Item {
                         onClicked: if (view.folder) view.folder.undoDistinct()
                     }
                     FlatButton {
+                        compact: dupButtonsRow.compactBar
                         objectName: "localFolderClearDistinct"
                         text: "중복 아님 " + (view.folder ? view.folder.distinctDuplicateCount.toLocaleString() : "0") + "개 초기화"
                         focusPolicy: Qt.TabFocus
@@ -1364,10 +1287,7 @@ Item {
                                     return
                                 if (mouse.button === Qt.RightButton) {
                                     grid.currentIndex = cell.index
-                                    teachMenu.singleOnly = false
-                                    teachMenu.targetKey = cell.key
-                                    const pt = tileMouse.mapToItem(grid, mouse.x, mouse.y)
-                                    teachMenu.popup(grid, pt.x, pt.y)
+                                    photoMenu.showFor(cell.key, grid, tileMouse.mapToItem(grid, mouse.x, mouse.y))
                                     return
                                 }
                                 if (mouse.modifiers & Qt.ShiftModifier) {
@@ -1393,13 +1313,13 @@ Item {
                             width: 28
                             height: 28
                             radius: height / 2
-                            color: cell.favorite ? Theme.accent : (favMouse.containsMouse ? Theme.lineStrong : Theme.scrim)
+                            color: Theme.scrim
                             visible: cell.favorite || tileMouse.containsMouse || favMouse.containsMouse
                             Text {
                                 anchors.centerIn: parent
                                 text: "★"
                                 font.pixelSize: Theme.fontBody
-                                color: cell.favorite || favMouse.containsMouse ? "white" : Theme.textMuted
+                                color: cell.favorite ? Theme.star : "white"
                             }
                             MouseArea {
                                 id: favMouse
@@ -1450,8 +1370,7 @@ Item {
                     if (view.folder && view.folder.scanningFolder)
                         return "폴더를 읽는 중…"
                     if (view.folder && view.folder.filterFavoriteOnly && !searchField.displayText.length
-                            && mediaTypeCombo.currentIndex === 0 && !view.folder.filterUserTag
-                            && !view.folder.filterAiCategory)
+                                    && mediaTypeCombo.currentIndex === 0)
                         return "아직 즐겨찾기가 없어요 · 사진의 ★이나 F 키로 담아 보세요"
                     if (view.folder && (view.folder.filterSummary.length > 0 || searchField.displayText.length > 0
                             || mediaTypeCombo.currentIndex > 0))
@@ -1497,7 +1416,8 @@ Item {
                         text: "불러온 항목 선택"
                         tone: "ghost"
                         focusPolicy: Qt.TabFocus
-                        tip: "지금 불러온 사진을 모두 선택 (Ctrl+A)"
+                        tip: view.duplicateMode ? "즐겨찾기를 뺀 항목 선택 (Ctrl+A)"
+                             : "지금 불러온 사진을 모두 선택 (Ctrl+A)"
                         onClicked: if (view.folder) view.folder.selectLoaded()
                     }
                     FlatButton {
@@ -1506,7 +1426,8 @@ Item {
                         text: "선택 반전"
                         tone: "ghost"
                         focusPolicy: Qt.TabFocus
-                        tip: "불러온 사진 중 고르지 않은 것만 선택 (Ctrl+I)"
+                        tip: view.duplicateMode ? "즐겨찾기를 뺀 항목의 선택 반전 (Ctrl+I)"
+                             : "불러온 사진 중 고르지 않은 것만 선택 (Ctrl+I)"
                         onClicked: if (view.folder) view.folder.invertSelection()
                     }
                     FlatButton {
@@ -1522,24 +1443,6 @@ Item {
                     id: localSelectionActions
                     Layout.alignment: Qt.AlignRight
                     spacing: Theme.gapSmall
-                    FlatButton {
-                        objectName: "localFolderTeachSelected"
-                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                        text: "분류 가르치기"
-                        focusPolicy: Qt.TabFocus
-                        enabled: !!view.folder && view.folder.selectedCount > 0 && !view.folder.tagsLocked && !view.folder.filesLocked
-                        tip: view.folder && view.folder.holdReason ? view.folder.holdReason : "AI 분류 지정 · 닮은 사진에도 적용"
-                        onClicked: teachPopup.open()
-                    }
-                    FlatButton {
-                        objectName: "localFolderTagSelected"
-                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                        text: "태그 추가"
-                        focusPolicy: Qt.TabFocus
-                        enabled: !!view.folder && view.folder.selectedCount > 0 && !view.folder.tagsLocked && !view.folder.busy
-                        tip: view.folder && view.folder.tagsLocked ? view.folder.holdReason : ""
-                        onClicked: tagPopup.open()
-                    }
                     FlatButton {
                         objectName: "localFolderRecycleSelected"
                         leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
@@ -1598,152 +1501,14 @@ Item {
         }
     }
 
-    FlatMenu {
-        id: aiMenu
-        objectName: "localFolderAiMenu"
-        readonly property var counts: view.folder ? view.folder.aiCategoryCounts : []
-        readonly property string applied: view.folder ? view.folder.filterAiCategory : ""
-        function amount(value) { return Number(value || 0).toLocaleString(Qt.locale(), "f", 0) }
-        FlatMenuItem {
-            text: "모든 사진"
-            checkable: true
-            checked: aiMenu.applied.length === 0
-            onTriggered: {
-                if (view.folder)
-                    view.folder.setAiFilter("", "")
-                checked = Qt.binding(function() { return aiMenu.applied.length === 0 })
-            }
-        }
-        Instantiator {
-            model: aiMenu.counts
-            FlatMenuItem {
-                id: localAiItem
-                required property var modelData
-                objectName: "localFolderAiCategory_" + (modelData.category || "")
-                text: (modelData.category || "") + "  ·  " + aiMenu.amount(modelData.count) + "장"
-                checkable: true
-                checked: aiMenu.applied === modelData.category
-                onTriggered: {
-                    if (view.folder)
-                        view.folder.setAiFilter(localAiItem.modelData.category, "")
-                    checked = Qt.binding(function() { return aiMenu.applied === localAiItem.modelData.category })
-                }
-            }
-            onObjectAdded: (index, object) => aiMenu.insertItem(index + 1, object)
-            onObjectRemoved: (index, object) => aiMenu.removeItem(object)
-        }
-        FlatMenuSeparator {}
-        FlatMenuItem {
-            objectName: "localFolderAiManage"
-            text: "AI 태그 관리…"
-            onTriggered: aiManager.open()
-        }
-        FlatMenuItem {
-            objectName: "localFolderAiClassify"
-            text: view.folder && view.folder.aiScanning ? "분류 중단" : "AI 자동분류 실행"
-            enabled: !!view.folder && (view.folder.aiScanning || !view.folder.busy)
-            onTriggered: {
-                if (!view.folder)
-                    return
-                if (view.folder.aiScanning)
-                    view.folder.cancelAiScan()
-                else if (view.folder.scanAiTags())
-                    view.flashNotice("AI 자동분류 중…")
-            }
-        }
-        FlatMenuItem {
-            objectName: "localFolderAiClear"
-            text: "AI 태그 초기화…"
-            enabled: !!view.folder && !view.folder.busy
-            onTriggered: clearConfirm.open()
-        }
-    }
-
-    FlatMenu {
-        id: teachMenu
-        property string targetKey: ""
-        property bool singleOnly: false
-        readonly property bool batchTarget: !singleOnly && !!view.folder && view.folder.selectionMode
-            && view.folder.selectedCount > 1 && view.folder.isSelected(targetKey)
-        FlatMenuItem {
-            visible: !view.folder || view.folder.aiCategories.length === 0
-            enabled: false
-            text: "켜져 있는 AI 태그가 없습니다"
-        }
-        Instantiator {
-            model: view.folder ? view.folder.aiCategories : []
-            FlatMenuItem {
-                required property string modelData
-                text: "#" + modelData
-                enabled: !!view.folder && !view.folder.tagsLocked
-                onTriggered: {
-                    if (!view.folder || view.folder.tagsLocked)
-                        return
-                    if (teachMenu.batchTarget)
-                        view.teachCategory(modelData, true)
-                    else
-                        view.folder.teachOne(teachMenu.targetKey, modelData)
-                }
-            }
-            onObjectAdded: (index, object) => teachMenu.insertItem(index + 1, object)
-            onObjectRemoved: (index, object) => teachMenu.removeItem(object)
-        }
-        FlatMenuSeparator {}
-        FlatMenuItem {
-            text: "AI 태그 모두 아님"
-            enabled: !!view.folder && !view.folder.tagsLocked
-            onTriggered: {
-                if (!view.folder || view.folder.tagsLocked)
-                    return
-                if (teachMenu.batchTarget)
-                    view.teachCategory("", true)
-                else
-                    view.folder.teachOne(teachMenu.targetKey, "")
-            }
-        }
-        FlatMenuItem {
-            text: "AI 태그 관리…"
-            onTriggered: aiManager.open()
-        }
-    }
-
-    AiTagManagerDialog {
-        id: aiManager
-        objectName: "localFolderAiManager"
-        parent: view.popupParent || Overlay.overlay
-        app: view.app
+    PhotoMenu {
+        id: photoMenu
+        objectName: "localPhotoMenu"
         library: view.folder
-        shareLearning: view.folder ? view.folder.shareLearning : true
+        local: true
+        onPreviewRequested: previewPopup.open()
+        onNotice: message => view.flashNotice(message)
     }
-
-    FlatDialog {
-        id: clearConfirm
-        objectName: "localFolderAiClearConfirm"
-        parent: view.popupParent || Overlay.overlay
-        title: "이 폴더의 AI 태그를 초기화할까요?"
-        preferredWidth: 460
-        onOpened: localClearCancel.forceActiveFocus()
-        contentItem: Label {
-            text: "자동분류로 붙은 AI 태그만 지웁니다. 직접 추가한 태그와 사진 파일은 그대로 둡니다."
-            wrapMode: Text.Wrap
-            color: Theme.textMuted
-        }
-        footer: DialogButtons {
-            FlatButton {
-                text: "AI 태그 초기화"
-                tone: "primary"
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            }
-            FlatButton {
-                id: localClearCancel
-                text: "취소"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-            onAccepted: if (view.folder) view.folder.clearAiTags()
-            onRejected: clearConfirm.close()
-        }
-    }
-
     // A recent folder off the list. Its record (what LuvBox keeps about it in the app data folder)
     // goes only with the switch on; the folder and its photos are never touched.
     FlatDialog {
@@ -1792,7 +1557,7 @@ Item {
                     Layout.fillWidth: true
                     trailing: true
                     wrap: true
-                    text: "이 폴더의 정리 기록도 지우기 (태그·즐겨찾기·중복 아님·AI 분류 정보)"
+                    text: "이 폴더의 정리 기록도 지우기 (즐겨찾기·중복 아님)"
                     Accessible.name: text
                 }
             }
@@ -1808,169 +1573,6 @@ Item {
                 id: forgetCancel
                 text: "취소"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
-    }
-
-    BatchTagDialog {
-        id: tagPopup
-        objectName: "localFolderTagPopup"
-        inputObjectName: "localFolderBatchTag"
-        parent: view.popupParent || Overlay.overlay
-        title: "선택한 사진에 태그 추가"
-        locked: !view.folder || view.folder.tagsLocked
-        lockTip: view.folder && view.folder.tagsLocked ? view.folder.holdReason : ""
-        onSubmitRequested: tag => tagPopup.submitTo(view.folder, tag)
-    }
-
-    Popup {
-        id: teachPopup
-        objectName: "localFolderTeachPopup"
-        parent: view.popupParent || Overlay.overlay
-        modal: true
-        focus: true
-        anchors.centerIn: parent
-        width: 340
-        height: Math.min(420, parent ? Math.max(220, parent.height - 48) : 420)
-        padding: 16
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        property string notice: ""
-        onOpened: {
-            localTeachNewTagField.clearText()
-            teachPopup.notice = ""
-            if (localTeachNewTagField.enabled) {
-                localTeachNewTagField.forceActiveFocus()
-                return
-            }
-            for (let i = 0; i < localTeachCategories.count; i++) {
-                const btn = localTeachCategories.itemAt(i)
-                if (btn && btn.enabled) {
-                    btn.forceActiveFocus()
-                    return
-                }
-            }
-            if (localTeachRefuse.enabled)
-                localTeachRefuse.forceActiveFocus()
-        }
-        background: Card {
-            topColor: Theme.dialogTop
-            bottomColor: Theme.dialog
-            border.color: Theme.lineStrong
-            glow: 0.12
-        }
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-            Label {
-                text: "선택한 사진에 이 AI 태그가 맞다고 알려 줍니다. 닮은 사진에도 적용됩니다."
-                color: Theme.text
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.gapSmall
-                FlatField {
-                    id: localTeachNewTagField
-                    objectName: "localFolderTeachNewField"
-                    readonly property string cleanTag: displayText.trim().replace(/^#+/, "").trim()
-                    Layout.fillWidth: true
-                    implicitHeight: Theme.compactHeight
-                    leftPadding: Theme.gap
-                    rightPadding: Theme.gap
-                    maximumLength: 50
-                    placeholderText: "새 AI 태그 만들어 바로 지정"
-                    font.pixelSize: Theme.fontSmall
-                    enabled: !!view.folder && !view.folder.tagsLocked && view.folder.shareLearning
-                    onTextChanged: teachPopup.notice = ""
-                    onAccepted: if (localTeachNewTagAdd.enabled) localTeachNewTagAdd.clicked()
-                }
-                FlatButton {
-                    id: localTeachNewTagAdd
-                    objectName: "localFolderTeachNewAdd"
-                    text: "추가·지정"
-                    compact: true
-                    enabled: !!view.folder && !view.folder.tagsLocked && view.folder.shareLearning
-                        && localTeachNewTagField.cleanTag.length > 0
-                    tip: view.folder && !view.folder.shareLearning
-                        ? "AI 학습 공유가 꺼져 있어 새 AI 태그를 만들 수 없습니다"
-                        : (view.folder && view.folder.tagsLocked ? view.folder.holdReason : "")
-                    onClicked: {
-                        const clean = localTeachNewTagField.cleanTag
-                        if (!clean || !view.folder || !view.folder.shareLearning)
-                            return
-                        if (view.folder.addAiTag(clean)) {
-                            view.teachCategory(clean, true)
-                            localTeachNewTagField.clearText()
-                            teachPopup.close()
-                        } else {
-                            teachPopup.notice = view.folder.status || "AI 태그를 추가하지 못했습니다."
-                        }
-                    }
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: !!view.folder && !view.folder.shareLearning
-                text: "‘AI 학습 공유’가 꺼져 있어 새 AI 태그를 만들 수 없습니다. 기존 AI 태그만 적용할 수 있습니다."
-                color: Theme.textMuted
-                font.pixelSize: Theme.fontCaption
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: teachPopup.notice.length > 0
-                text: teachPopup.notice
-                color: Theme.error
-                font.pixelSize: Theme.fontSmall
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-            }
-            FocusScrollView {
-                id: teachScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
-                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                ColumnLayout {
-                    width: teachScroll.availableWidth
-                    spacing: Theme.gapSmall
-                    Label {
-                        Layout.fillWidth: true
-                        visible: !view.folder || view.folder.aiCategories.length === 0
-                        text: "켜져 있는 AI 태그가 없습니다. AI 태그 관리에서 추가해 주세요."
-                        color: Theme.textMuted
-                        font.pixelSize: Theme.fontSmall
-                        wrapMode: Text.Wrap
-                    }
-                    Repeater {
-                        id: localTeachCategories
-                        model: view.folder ? view.folder.aiCategories : []
-                        delegate: FlatButton {
-                            required property string modelData
-                            Layout.fillWidth: true
-                            text: "#" + modelData
-                            enabled: !!view.folder && !view.folder.tagsLocked
-                            onClicked: {
-                                view.teachCategory(modelData, true)
-                                teachPopup.close()
-                            }
-                        }
-                    }
-                }
-            }
-            FlatButton {
-                id: localTeachRefuse
-                Layout.fillWidth: true
-                text: "AI 태그 모두 아님"
-                tip: "보이는 AI 태그를 모두 빼고 AI 학습에 반영합니다"
-                enabled: !!view.folder && !view.folder.tagsLocked
-                onClicked: {
-                    view.teachCategory("", true)
-                    teachPopup.close()
-                }
             }
         }
     }
@@ -1996,9 +1598,8 @@ Item {
         property string noticeKey: ""
         property string _openedStatus: ""
         readonly property string openedKey: view.folder ? view.folder.selectedKey : ""
-        readonly property bool shortcutActive: previewPopup.visible && !previewTagField.activeFocus
-            && !deleteConfirmation.visible && !alikeConfirmation.visible && !teachMenu.visible
-            && !aiManager.visible && !view.saveReviewOpen
+        readonly property bool shortcutActive: previewPopup.visible && !deleteConfirmation.visible
+            && !alikeConfirmation.visible && !view.saveReviewOpen
         function toggleFavorite() {
             if (!view.folder || !view.folder.selectedKey)
                 return
@@ -2020,21 +1621,18 @@ Item {
             notice = ""
             noticeKey = ""
             _openedStatus = view.folder ? (view.folder.status || "") : ""
-            previewTagField.clearText()
             resetScroll()
         }
         onAboutToShow: {
             notice = ""
             noticeKey = ""
             _openedStatus = view.folder ? (view.folder.status || "") : ""
-            previewTagField.clearText()
             resetScroll()
             if (localWheel)
                 localWheel.reset()
         }
         onOpened: localPreviewCloseButton.forceActiveFocus()
         onClosed: {
-            previewTagField.clearText()
             localPreviewMedia.release()
         }
         Shortcut {
@@ -2156,7 +1754,7 @@ Item {
                     enabled: !!view.folder && !!view.manager && !view.folder.selectedMissing
                         && view.lockReason.length === 0 && !view.manager.mutating
                     tip: view.lockReason.length > 0 ? view.lockReason
-                        : (alike ? "크기·화질만 다른 ‘비슷함’ 사진입니다. 묶음에 남길 사진과 나란히 비교한 뒤 이 사진만 휴지통으로 보냅니다 (Delete)" : "")
+                        : (alike ? "‘비슷함’으로 표시된 사진입니다. 묶음에 남길 사진과 나란히 비교한 뒤 이 사진만 휴지통으로 보냅니다 (Delete)" : "")
                     onClicked: {
                         previewPopup.noticeKey = previewPopup.openedKey
                         if (view.folder.selectedAlike)
@@ -2204,7 +1802,6 @@ Item {
                     enabled: !!view.folder && view.folder.canPrevious
                     tip: "이전 사진 (←)"
                     onClicked: {
-                        previewTagField.clearText()
                         view.folder.previousItem()
                     }
                 }
@@ -2215,7 +1812,6 @@ Item {
                     enabled: !!view.folder && view.folder.canNext
                     tip: "다음 사진 (→)"
                     onClicked: {
-                        previewTagField.clearText()
                         view.folder.nextItem()
                     }
                 }
@@ -2260,120 +1856,6 @@ Item {
                         font.pixelSize: Theme.fontSmall
                         elide: Text.ElideMiddle
                         textFormat: Text.PlainText
-                    }
-                    Flow {
-                        id: localPreviewTags
-                        Layout.fillWidth: true
-                        spacing: 6
-                        visible: !!view.folder && (view.folder.selectedTags.length > 0 || !!view.folder.selectedKey)
-                        Repeater {
-                            model: view.folder ? view.folder.selectedTags : []
-                            delegate: PreviewTagChip {
-                                objectName: "localFolderTagChip"
-                                maxWidth: localPreviewTags.width
-                                tagsLocked: !view.folder || view.folder.tagsLocked
-                                teaches: !isAi && !!view.folder && view.folder.aiCategories.indexOf(tagName) >= 0
-                                nameObjectName: "localFolderTagName"
-                                confirmObjectName: "localFolderTagConfirm"
-                                removeObjectName: "localFolderTagRemove"
-                                confirmTip: view.folder && !view.folder.shareLearning
-                                    ? qsTr("맞아요 · 학습 공유가 꺼져 있어 이 폴더에만 저장됩니다")
-                                    : qsTr("맞아요 · AI 학습에 반영")
-                                removeAiTip: view.folder && !view.folder.shareLearning
-                                    ? qsTr("이 태그 아님 · 학습 공유가 꺼져 있어 이 폴더에만 저장됩니다")
-                                    : qsTr("이 태그 아님 · AI 학습에 반영")
-                                onTagActivated: (tagName, isAi) => {
-                                    if (!view.folder)
-                                        return
-                                    if (isAi)
-                                        view.folder.setAiFilter(tagName, "")
-                                    else
-                                        view.folder.setUserTag(tagName)
-                                    previewPopup.close()
-                                }
-                                onConfirmRequested: tagName => {
-                                    if (view.folder && view.folder.teachTag(view.folder.selectedKey, tagName, true)) {
-                                        previewPopup.notice = ""
-                                        previewPopup.noticeKey = previewPopup.openedKey
-                                        view.flashNotice(qsTr("#%1 분류를 배우는 중…").arg(tagName))
-                                    }
-                                }
-                                onRemoveRequested: tagName => {
-                                    if (!view.folder)
-                                        return
-                                    previewPopup.notice = ""
-                                    previewPopup.noticeKey = previewPopup.openedKey
-                                    view.folder.removeSelectedTag(tagName)
-                                }
-                            }
-                        }
-                        RowLayout {
-                            spacing: Theme.gapSmall
-                            visible: !!view.folder && !!view.folder.selectedKey
-                            FlatField {
-                                id: previewTagField
-                                objectName: "localFolderPreviewTagField"
-                                readonly property string cleanTag: displayText.trim().replace(/^#+/, "").trim()
-                                implicitHeight: Theme.compactHeight
-                                Layout.preferredWidth: 132
-                                leftPadding: Theme.gap
-                                rightPadding: Theme.gap
-                                maximumLength: 50
-                                placeholderText: "새 태그"
-                                font.pixelSize: Theme.fontSmall
-                                enabled: !!view.folder && !view.folder.tagsLocked
-                                Keys.onEscapePressed: event => {
-                                    clearText()
-                                    focus = false
-                                    event.accepted = true
-                                }
-                                onAccepted: {
-                                    if (cleanTag.length > 0 && view.folder && !view.folder.tagsLocked) {
-                                        previewPopup.notice = ""
-                                        previewPopup.noticeKey = previewPopup.openedKey
-                                        if (view.folder.addSelectedTag(cleanTag))
-                                            clearText()
-                                    }
-                                }
-                            }
-                            FlatButton {
-                                objectName: "localFolderPreviewTagAdd"
-                                text: "+ 태그"
-                                compact: true
-                                focusPolicy: Qt.TabFocus
-                                enabled: previewTagField.cleanTag.length > 0 && !!view.folder && !view.folder.tagsLocked
-                                tip: view.folder && view.folder.tagsLocked ? view.folder.holdReason : ""
-                                onClicked: {
-                                    if (view.folder && !view.folder.tagsLocked) {
-                                        previewPopup.notice = ""
-                                        previewPopup.noticeKey = previewPopup.openedKey
-                                        if (view.folder.addSelectedTag(previewTagField.cleanTag))
-                                            previewTagField.clearText()
-                                    }
-                                }
-                            }
-                            FlatButton {
-                                id: previewAiButton
-                                objectName: "localFolderPreviewAi"
-                                text: "+ AI 태그"
-                                compact: true
-                                focusPolicy: Qt.TabFocus
-                                visible: !!view.folder && view.folder.selectedMediaType === "photo"
-                                enabled: !!view.folder && !view.folder.tagsLocked
-                                tip: view.folder && !view.folder.shareLearning
-                                    ? "AI 태그 지정 · 학습 공유가 꺼져 있어 이 폴더에만 저장됩니다"
-                                    : "AI 태그 지정 · 닮은 사진에도 적용"
-                                onClicked: {
-                                    if (!view.folder)
-                                        return
-                                    previewPopup.notice = ""
-                                    previewPopup.noticeKey = previewPopup.openedKey
-                                    teachMenu.singleOnly = true
-                                    teachMenu.targetKey = view.folder.selectedKey
-                                    teachMenu.popup(previewAiButton, 0, previewAiButton.height + 4)
-                                }
-                            }
-                        }
                     }
                     Label {
                         objectName: "localFolderPreviewStatus"

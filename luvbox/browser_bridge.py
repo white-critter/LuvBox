@@ -40,26 +40,26 @@ _USER_ID = re.compile(r"[1-9][0-9]{0,31}\Z")
 _EXTENSION_HOST = re.compile(r"[a-zA-Z0-9-]{1,128}\Z")
 _BASE64URL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 # The extension replaces this page at once. It stays only when the extension is
-# missing or off, so it says what to do then. Dark like the consent page, so the
-# hand-over does not flash white; inline style only (the policy allows nothing else).
+# missing or off, so it says what to do then. Use the same browser colour scheme
+# as the consent page. Only inline CSS is allowed here.
 _PAGE = """<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:,">
 <title>LuvBox · 브라우저 연결</title>
 <style>
-*{box-sizing:border-box}html{background:#0e0e0e}
-body{margin:0;min-height:100vh;padding:56px 20px 40px;color:#f4f1f1;font:15px/1.6 "Pretendard Variable",Pretendard,"Malgun Gothic",system-ui,sans-serif;
-background:radial-gradient(620px 340px at 50% -40px,rgba(226,58,76,.17),transparent 72%),linear-gradient(#151414,#0e0e0e 360px) #0e0e0e}
-main{max-width:560px;margin:0 auto;padding:28px 28px 22px;border-radius:16px;border:1px solid #2a2a2a;
-background:linear-gradient(#1f1e1e,#171717 200px);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 24px 64px rgba(0,0,0,.5)}
+:root{color-scheme:light dark;--bg:#f0f3f9;--card:#fff;--well:#f4f6fb;--line:#dce4f2;--ink:#18263e;--muted:#475774;--shade:rgba(24,38,62,.08)}
+@media (prefers-color-scheme:dark){:root{--bg:#131923;--card:#1c2738;--well:#141e2d;--line:#374760;--ink:#f1f5ff;--muted:#c6d2e7;--shade:rgba(0,0,0,.22)}}
+*{box-sizing:border-box}html{background:var(--bg)}
+body{margin:0;min-height:100vh;padding:clamp(24px,5vh,56px) 20px 40px;color:var(--ink);word-break:keep-all;overflow-wrap:anywhere;
+font:15px/1.6 "Pretendard Variable",Pretendard,"Malgun Gothic",system-ui,sans-serif}
+main{max-width:560px;margin:0 auto;padding:28px 28px 22px;border-radius:16px;border:1px solid var(--line);background:var(--card);box-shadow:0 12px 36px var(--shade)}
 header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
-svg{flex:none;width:44px;height:44px;padding:10px;border-radius:12px;background:#111;fill:none;stroke:#ff5a62;stroke-width:2.1;
-stroke-linejoin:round;box-shadow:0 0 0 1px #2a2a2a,0 0 26px rgba(226,58,76,.32)}
-.eyebrow{margin:0;font-size:12px;font-weight:600;letter-spacing:.08em;color:#8a8284}
+svg{flex:none;width:44px;height:44px;padding:7px;border-radius:12px;background:#2757c2;fill:#fff}
+.eyebrow{margin:0;font-size:12px;font-weight:600;letter-spacing:.08em;color:var(--muted)}
 h1{margin:0;font-size:22px;font-weight:700;line-height:1.3}
-.status{margin:0 0 18px;padding:10px 14px;border-radius:10px;border:1px solid #2a2a2a;background:#131313;color:#b9afb1;font-size:14px}
-p{overflow-wrap:anywhere}.guide{margin:0 0 12px;color:#f4f1f1}.guide b{font-weight:650}
-.help{margin:20px 0 0;padding-top:14px;border-top:1px solid #2a2a2a;color:#8a8284;font-size:12.5px;line-height:1.65}
+.status{margin:0 0 18px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--well);color:var(--muted);font-size:14px}
+.guide{margin:0 0 12px}.guide b{font-weight:650}
+.help{margin:20px 0 0;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;line-height:1.65}
 @media (max-width:480px){body{padding:20px 12px}main{padding:22px 18px 18px}}
 </style></head><body>
 <main><header><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20 4.6 12.7a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9a4.6 4.6 0 0 1 6.5 6.5z"/></svg>

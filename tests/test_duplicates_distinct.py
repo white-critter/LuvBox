@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from tests import app_data_isolation  # noqa: F401  Never open the user's app data.
-from luvbox.duplicates import split_distinct
+from luvbox.duplicates import ScanCancelled, compute_image_hashes, split_distinct
 from luvbox.history import HistoryStore
 from luvbox.qt_library import LibraryRepository, _Request
 from luvbox.storage import resolve_storage
@@ -210,7 +210,8 @@ class StoreTests(DistinctCatalog):
             self.assertLess(numbers[self.PAIR[0]], 0)
             self.assertEqual(numbers[self.PAIR[0]], numbers[self.PAIR[1]])
             self.assertTrue(all(numbers[tweet] > 0 for tweet in self.TRIO))
-            self.assertEqual(numbers["301"], 0)
+            # The single file of this size was never opened for a content hash.
+            self.assertNotIn("301", numbers)
 
     def test_a_damaged_entry_reads_as_no_mark(self):
         with self.store() as store:
@@ -228,6 +229,48 @@ class StoreTests(DistinctCatalog):
 
 
 class RepositoryTests(DistinctCatalog):
+    def test_exact_scan_opens_a_unique_size_only_after_a_copy_appears(self):
+        with self.store() as store:
+            self.assertNotIn(("flat", "301", 1, "photo"), store.get_image_hashes())
+        with patch("luvbox.duplicates.compute_image_hashes", wraps=compute_image_hashes) as digest:
+            self.assertEqual(self.scan(), 5)
+            self.assertEqual(digest.call_count, 0)
+            with self.store() as store:
+                self.add(store, "302", b"alone")
+            self.assertEqual(self.scan(), 7)
+            self.assertEqual({call.args[0].name for call in digest.call_args_list},
+                             {"writer_301_1.jpg", "writer_302_1.jpg"})
+            self.assertEqual(digest.call_count, 2)
+            self.assertEqual(self.scan(), 7)
+            self.assertEqual(digest.call_count, 2)
+
+    def test_a_late_cancellation_rolls_back_both_the_rule_and_groups(self):
+        with self.store() as store:
+            before = self.groups(store)
+            self.assertEqual(store.duplicate_rule(), "exact")
+
+            def cancel_before_commit():
+                if store.duplicate_rule() == "near":
+                    raise ScanCancelled("중복 검사를 중단했습니다.")
+
+            with self.assertRaises(ScanCancelled):
+                store.save_clusters([], rule="near", check_cancel=cancel_before_commit)
+            self.assertEqual(store.duplicate_rule(), "exact")
+            self.assertEqual(self.groups(store), before)
+
+    def test_all_starred_copies_are_excluded_even_if_a_filter_hides_the_first_photo(self):
+        with self.store() as store:
+            for tweet in (*self.PAIR, *self.TRIO[:2]):
+                self.assertTrue(store.toggle_favorite("flat", tweet, 1, "photo"))
+            self.assertEqual([ident[1] for ident in store.duplicate_copy_identities()], [self.TRIO[-1]])
+            self.assertEqual(store.duplicate_copy_identities(favorite_only=True), [])
+            self.assertEqual(store.duplicate_copy_identities(query=self.PAIR[0]), [])
+        self.configure(duplicate_only=True)
+        keys = self.repository.duplicate_copy_keys(1)
+        self.assertEqual([key.split("_")[2] for key in keys], [self.TRIO[-1]])
+        self.configure(duplicate_only=True, favorite_only=True)
+        self.assertEqual(self.repository.duplicate_copy_keys(1), [])
+
     def test_the_duplicate_view_drops_the_group_and_gets_it_back(self):
         self.assertEqual(self.shown(), (5, sorted(self.PAIR + self.TRIO)))
         members = self.repository.mark_group_distinct(self.key(self.PAIR[0]), 1)

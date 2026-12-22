@@ -128,8 +128,11 @@ def _backend_checks():
             store.finish_run(run, "finished")
             liked = store.record_page(order="liked", period=("posted", "", ""))["rows"][0]
             assert liked["liked_before"] and liked["like_key"] is not None
-            store.record_tweets([("100", "자체 점검 글", ["점검"])])
-            assert store.record_page(query="#점검")["total"] == 1
+            post = "자체 점검 글\n#점검"
+            store.record_tweets([("100", post)])
+            matched = store.record_page(query="#점검")
+            assert matched["total"] == 1 and matched["rows"][0]["content"] == post
+            assert "hashtags" not in matched["rows"][0]
             assert store.record_page(author="Example_Author")["total"] == 1
             assert store.statistics()["authors"][0]["files"] == 1
             store.record_media("author", {"tweet_id": "100", "num": 1, "type": "photo",

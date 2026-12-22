@@ -108,7 +108,7 @@ class ManagementController(QObject):
             # usually stay. Said before the move, not only in the result.
             similar = sum(1 for row in self._delete["rows"] if row.get("_copy_near"))
             if similar:
-                summary += f"‘비슷함’ {similar:,}장은 그대로 둡니다. ‘비슷함 차례로 비교’로 한 장씩 보낼 수 있습니다.\n"
+                summary += f"‘비슷함’ {similar:,}장은 그대로 둡니다. ‘비슷한 사진 비교’로 한 장씩 보낼 수 있습니다.\n"
         kept = self._delete.get("kept") or 0
         if kept:
             # A whole group was chosen in the duplicate view: its first photo stays.

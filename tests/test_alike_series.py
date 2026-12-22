@@ -316,7 +316,7 @@ class SeriesTests(SeriesCase):
         self.library.deletionManifest = as_the_duplicate_view_marks_them
         self.pick("a", "b", "copy")
         self.wait(lambda: self.management.deleteConfirmationPending)
-        self.assertIn("‘비슷함’ 2장은 그대로 둡니다. ‘비슷함 차례로 비교’로 한 장씩 보낼 수 있습니다.",
+        self.assertIn("‘비슷함’ 2장은 그대로 둡니다. ‘비슷한 사진 비교’로 한 장씩 보낼 수 있습니다.",
                       self.management.deleteSummary)
 
 

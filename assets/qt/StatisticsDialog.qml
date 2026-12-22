@@ -10,15 +10,11 @@ FlatDialog {
     property var stats: ({})
     property bool awaitingStats: false
     signal authorSelected(string author)
-    signal aiCategorySelected(string category)
-    signal userTagSelected(string tag)
     signal duplicateSelected()
     title: "통계 요약"
 
     readonly property bool loaded: stats.files !== undefined
     readonly property string problem: stats.error ? String(stats.error) : ""
-    readonly property bool hasAi: !!(stats.ai_categories && stats.ai_categories.length > 0)
-    readonly property bool hasTags: !!(stats.user_tags && stats.user_tags.length > 0)
 
     readonly property int frameMargin: 24
     preferredWidth: 860
@@ -228,7 +224,7 @@ FlatDialog {
                     caption: "미디어 구성"
                     valueSize: Theme.fontCaption
                     maxLines: 2
-                    valueColor: Theme.aiTagText
+                    valueColor: Theme.accentText
                     value: dialog.loaded
                         ? "사진 " + dialog.amount(dialog.stats.photo) + " · 영상 " + dialog.amount(dialog.stats.video)
                           + " · GIF " + dialog.amount(dialog.stats.animated_gif)
@@ -445,13 +441,12 @@ FlatDialog {
                 }
             }
 
-            // AI categories and personal tags share one card; each row appears only when it has entries.
             Card {
                 id: extras
                 objectName: "statsExtrasCard"
                 Layout.fillWidth: true
                 clip: true
-                visible: dialog.hasAi || dialog.hasTags || dialog.problem.length > 0
+                visible: dialog.problem.length > 0
                 implicitHeight: extrasColumn.implicitHeight + 20
                 border.color: dialog.problem.length ? Theme.accentLine : Theme.line
 
@@ -482,77 +477,6 @@ FlatDialog {
                         }
                     }
 
-                    RowLayout {
-                        objectName: "statsAiCategoriesCard"
-                        Layout.fillWidth: true
-                        visible: dialog.hasAi
-                        spacing: 8
-                        Label {
-                            text: "AI 분류"
-                            font.pixelSize: Theme.fontSmall
-                            font.bold: true
-                            color: Theme.text
-                            Layout.preferredWidth: 64
-                            Layout.alignment: Qt.AlignTop
-                            topPadding: 6
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Repeater {
-                                model: dialog.stats.ai_categories ? dialog.stats.ai_categories : []
-                                delegate: FlatButton {
-                                    required property var modelData
-                                    compact: true
-                                    width: Math.min(implicitWidth, parent.width)
-                                    text: (modelData.category || "") + " " + dialog.amount(modelData.count)
-                                    onActiveFocusChanged: if (activeFocus) statsFlick.revealItem(this)
-                                    onClicked: {
-                                        if (modelData && modelData.category) {
-                                            dialog.aiCategorySelected(modelData.category)
-                                            dialog.close()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    RowLayout {
-                        objectName: "statsUserTagsCard"
-                        Layout.fillWidth: true
-                        visible: dialog.hasTags
-                        spacing: 8
-                        Label {
-                            text: "내 태그"
-                            font.pixelSize: Theme.fontSmall
-                            font.bold: true
-                            color: Theme.text
-                            Layout.preferredWidth: 64
-                            Layout.alignment: Qt.AlignTop
-                            topPadding: 6
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Repeater {
-                                model: dialog.stats.user_tags ? dialog.stats.user_tags : []
-                                delegate: FlatButton {
-                                    required property var modelData
-                                    compact: true
-                                    width: Math.min(implicitWidth, parent.width)
-                                    text: "#" + (modelData.tag || "") + " " + dialog.amount(modelData.count)
-                                    onActiveFocusChanged: if (activeFocus) statsFlick.revealItem(this)
-                                    onClicked: {
-                                        if (modelData && modelData.tag) {
-                                            dialog.userTagSelected(modelData.tag)
-                                            dialog.close()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

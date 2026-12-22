@@ -1,4 +1,4 @@
-"""Draw the LuvBox app icon: a heart outline on a dark rounded square.
+"""Draw the LuvBox app icon: a white heart on a cobalt rounded square.
 
 Run once after changing the design, then tools/build_icon.py makes the ICO.
 Drawn at 1024 px and reduced, so edges stay smooth at every Windows size.
@@ -11,8 +11,8 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "assets" / "icons" / "luvbox.png"
-BACKGROUND = (18, 18, 18, 255)
-HEART = (255, 77, 79, 255)
+BACKGROUND = (39, 87, 194, 255)
+HEART = (255, 255, 255, 255)
 SIZE = 1024
 
 
@@ -41,11 +41,7 @@ def draw() -> Image.Image:
     image = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     canvas = ImageDraw.Draw(image)
     canvas.rounded_rectangle((0, 0, SIZE - 1, SIZE - 1), radius=SIZE * 0.28, fill=BACKGROUND)
-    radius = SIZE * 0.0125
-    points = heart(SIZE / 2, SIZE / 2, SIZE * 0.0175)
-    canvas.line(points, fill=HEART, width=round(radius * 2), joint="curve")
-    for x, y in points:
-        canvas.ellipse((x - radius, y - radius, x + radius, y + radius), fill=HEART)
+    canvas.polygon(heart(SIZE / 2, SIZE / 2, SIZE * 0.0295), fill=HEART)
     return image.resize((256, 256), Image.Resampling.LANCZOS)
 
 

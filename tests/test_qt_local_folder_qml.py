@@ -6,7 +6,7 @@ its photos with their own thumbnails, previews one, finds duplicate copies and
 moves one to the Recycle Bin (a stand-in folder here) with the gallery's
 confirmation, without the X "다시 받지 않기" switch. The empty tab has one main
 button and the opened tab none, the gallery tab is not shown as chosen while
-this one is, and none of it loads the AI libraries.
+this one is, and none of it loads optional processing modules.
 """
 
 from importlib.util import find_spec
@@ -388,10 +388,10 @@ def scene():
         assert not controller.localManagement.locked
         local.clearSelection()
         local.setSelectionMode(False)
-        # A focused tag list keeps letters for itself: D does not open the duplicate view behind it.
+        # A focused order list keeps letters for itself: D does not open the duplicate view behind it.
         local.selectLoaded()
         wait(lambda: local.selectedCount > 0, "photos picked again")
-        combo = find("localFolderUserTag")
+        combo = find("localFolderOrder")
         combo.forceActiveFocus()
         settle(40)
         QTest.keyClick(window, Qt.Key.Key_D)
@@ -405,18 +405,9 @@ def scene():
         local.setDuplicateOnly(True)
         wait(lambda: local.filterDuplicateOnly, "duplicate view for the next step")
 
-        # --- The AI tag manager of this tab is the shared one.
         click("localFolderDuplicates")
         wait(lambda: not local.filterDuplicateOnly, "list again")
-        click("localFolderAiMenuButton")
-        wait(lambda: find("localFolderAiMenu").property("visible"), "AI menu")
-        click("localFolderAiManage")
-        manager = find("localFolderAiManager")
-        wait(lambda: manager.property("visible"), "AI tag manager")
-        assert window.property("modalOpen")
-        manager.close()
-        wait(lambda: not manager.property("visible"), "manager closed")
-        assert loaded() == [], ("the folder tab loaded the AI libraries", loaded())
+        assert loaded() == [], ("the folder tab loaded optional processing modules", loaded())
 
         # --- A recent folder taken off the list from the empty tab (reached via the recent-folder menu's close action).
         from luvbox import local_store

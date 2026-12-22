@@ -50,7 +50,6 @@ class ScheduledRunNoticeTests(unittest.TestCase):
         self.controller = ApplicationController()
         self.addCleanup(self.close_controller)
         self.controller._library.refresh = Mock()
-        self.controller._library.classifyNewPhotos = Mock()
         self.controller._records.refresh = Mock()
 
     def close_controller(self):
@@ -88,7 +87,6 @@ class ScheduledRunNoticeTests(unittest.TestCase):
         self.write(3)
         self.controller.checkScheduledRun()
         self.controller._library.refresh.assert_called_once_with()
-        self.controller._library.classifyNewPhotos.assert_called_once_with()
         self.assertFalse(self.controller.galleryChanged)
         self.controller.checkScheduledRun()          # the same run is not taken twice
         self.controller._library.refresh.assert_called_once_with()
@@ -107,7 +105,6 @@ class ScheduledRunNoticeTests(unittest.TestCase):
         self.controller.checkScheduledRun()
         self.controller._records.refresh.assert_called_once_with()
         self.controller._library.refresh.assert_not_called()
-        self.controller._library.classifyNewPhotos.assert_not_called()
         self.assertFalse(self.controller.galleryChanged)
 
     def test_a_closing_program_does_not_look(self):
@@ -124,7 +121,6 @@ class ScheduledRunNoticeTests(unittest.TestCase):
             self.controller._library.refresh.assert_not_called()
             self.controller.checkScheduledRun()
         self.controller._library.refresh.assert_called_once_with()
-        self.controller._library.classifyNewPhotos.assert_called_once_with()
 
     def test_opening_the_window_from_the_tray_looks_at_once(self):
         from luvbox.qt_tray import TrayController

@@ -2,7 +2,7 @@
 
 A list or a chip used with the mouse must not keep the keyboard: the arrows, Space and
 Esc that follow belong to the grid. A list the mouse opened still takes the keys while it
-is open, and Tab still reaches every control. In the author, hashtag and my-tag lists,
+is open, and Tab still reaches every control. In the author list,
 letters typed quickly find a row by its name without the "@" or "#" in front, and a
 letter typed on a closed list opens it on the row it found instead of applying it.
 """
@@ -194,14 +194,9 @@ def scene(part, shots=None):
                                                 "author": {"name": author},
                                                 "date": datetime(2026, 10, 1, 12, number,
                                                                  tzinfo=timezone(timedelta(hours=9)))}, path)
-                    # Hashtags: #travel on alice's six, #food on bob_b's five. My tags: trip x3, work x2.
                     if author in ("alice", "bob_b"):
                         tag = "travel" if author == "alice" else "food"
-                        store.record_tweets([(tweet, "사진 #" + tag, [tag])])
-                    if number <= 3:
-                        store.add_tag("flat", tweet, 1, "photo", "trip")
-                    elif number <= 5:
-                        store.add_tag("flat", tweet, 1, "photo", "work")
+                        store.record_tweets([(tweet, "사진 #" + tag)])
             store.toggle_favorite("flat", "1001", 1, "photo")
         (base / "LuvBox").mkdir(exist_ok=True)
         (base / "LuvBox/settings.json").write_text(
@@ -221,7 +216,7 @@ def scene(part, shots=None):
         window.setProperty("currentScreen", 1)
         library, model = controller.library, controller.library.model
         wait(lambda: not controller.busy and not model.busy and model.count == number
-             and len(library.authors) == len(AUTHORS) and len(library.hashtags) == 2 and len(library.userTags) == 2,
+             and len(library.authors) == len(AUTHORS),
              "gallery loaded")
         grid = find("galleryGrid")
         wait(lambda: grid.property("activeFocus"), "the grid has the keys")
@@ -267,10 +262,15 @@ def scene(part, shots=None):
 
             # The type: Down after "사진" stays on photos.
             kind = find("galleryMediaFilter")
-            click(kind)
-            wait(lambda: opened(kind), "type list open")
             generation = library._generation
-            click(rows(kind)[1])
+            if kind.isVisible():
+                click(kind)
+                wait(lambda: opened(kind), "type list open")
+                click(rows(kind)[1])
+            else:
+                tabs = next(item for item in find("galleryFilterBar").childItems()
+                            if any(c.objectName() == "galleryType1" for c in item.childItems()))
+                click(next(c for c in tabs.childItems() if c.objectName() == "galleryType1"))
             wait(lambda: not opened(kind) and library._media_type == "photo", "photos chosen")
             reloaded(generation)
             assert grid.property("activeFocus"), ("the type list kept the keys", focused())
@@ -314,14 +314,15 @@ def scene(part, shots=None):
             click(choose)
             wait(lambda: not library.selectionMode, "choosing ended")
 
-            # The AI menu gives the keys back to the grid when it closes.
-            ai_menu = find("galleryAiMenu")
-            click(find("galleryAiMenuButton"))
-            wait(lambda: ai_menu.property("visible"), "AI menu open")
+            # The photo menu gives the keys back to the grid when it closes.
+            photo_menu = find("galleryPhotoMenu")
+            location = grid.mapToScene(QPointF(70, 40)).toPoint()
+            QTest.mouseClick(window, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, location)
+            wait(lambda: photo_menu.property("visible"), "photo menu open")
             QTest.keyClick(window, Qt.Key.Key_Escape)
-            wait(lambda: not ai_menu.property("visible"), "AI menu closed")
+            wait(lambda: not photo_menu.property("visible"), "photo menu closed")
             settle(50)
-            assert grid.property("activeFocus"), ("the AI chip kept the keys", focused())
+            assert grid.property("activeFocus"), ("the photo menu kept the keys", focused())
 
             # A date picked with the mouse: Space then does not open the calendar again.
             click(find("galleryFilterToggle"))
@@ -348,23 +349,24 @@ def scene(part, shots=None):
             search = find("searchBox")
             QMetaObject.invokeMethod(search, "forceActiveFocus")
             settle()
-            key(Qt.Key.Key_Tab)
-            wait(lambda: find("gallerySavedSearches").property("activeFocus"), "Tab reaches saved searches")
-            key(Qt.Key.Key_Tab)
-            wait(lambda: order.property("activeFocus"), "Tab reaches the sort list")
+            def tab_to(item):
+                for _ in range(40):
+                    key(Qt.Key.Key_Tab)
+                    settle(20)
+                    if item.property("activeFocus"):
+                        return
+                raise AssertionError(("Tab did not reach", item.objectName(), focused()))
+            tab_to(find("gallerySavedSearches"))
+            tab_to(order)
             assert order.property("visualFocus"), "the sort list shows that it has the keys"
             shot("3-tab-to-sort")
-            key(Qt.Key.Key_Tab)
-            wait(lambda: kind.property("activeFocus"), "Tab reaches the type list")
+            tab_to(find("thumbSizeChoice"))
             key(Qt.Key.Key_Escape)
-            wait(lambda: grid.property("activeFocus"), "Esc on the closed type list returns to the grid")
+            wait(lambda: grid.property("activeFocus"), "Esc on the closed size list returns to the grid")
             # A list the keyboard reached keeps the keys after its own arrows change it.
             QMetaObject.invokeMethod(search, "forceActiveFocus")
             settle()
-            key(Qt.Key.Key_Tab)
-            wait(lambda: find("gallerySavedSearches").property("activeFocus"), "Tab reaches saved searches")
-            key(Qt.Key.Key_Tab)
-            wait(lambda: order.property("activeFocus"), "Tab reaches the sort list again")
+            tab_to(order)
             generation = library._generation
             key(Qt.Key.Key_Up)
             wait(lambda: library._order == "posted", "Up on the focused sort list")
@@ -379,7 +381,7 @@ def scene(part, shots=None):
             key(Qt.Key.Key_Escape)
             wait(lambda: grid.property("activeFocus"), "second Esc returns to the grid")
             find("gallerySelectionToggle").forceActiveFocus(Qt.FocusReason.TabFocusReason)
-            key(Qt.Key.Key_Tab)
+            tab_to(grid)
             assert grid.property("activeFocus"), ("Tab skipped the gallery grid", focused())
 
         elif part == "typing":
@@ -431,27 +433,6 @@ def scene(part, shots=None):
             wait(lambda: not opened(author) and grid.property("activeFocus"), "closed a third time")
             assert library.filterAuthor == "carol_photo_acc", library.filterAuthor
 
-            # Hashtags ("#food") and my tags ("#work") are found by the word after the "#".
-            hashtag = find("galleryHashtagFilter")
-            click(hashtag)
-            wait(lambda: opened(hashtag), "hashtag list open")
-            type_text("f")
-            assert hashtag.property("highlightedIndex") == row_of(hashtag, "#food"), (
-                hashtag.property("highlightedIndex"), [row["label"] for row in hashtag.property("model")])
-            generation = library._generation
-            key(Qt.Key.Key_Return)
-            wait(lambda: library.filterHashtag == "#food" and not opened(hashtag), "#food chosen")
-            reloaded(generation)
-            mine = find("galleryUserTagFilter")
-            click(mine)
-            wait(lambda: opened(mine), "my-tag list open")
-            type_text("w")
-            assert mine.property("highlightedIndex") == row_of(mine, "#work"), (
-                mine.property("highlightedIndex"), [row["label"] for row in mine.property("model")])
-            key(Qt.Key.Key_Escape)
-            wait(lambda: not opened(mine) and library.filterUserTag == "", "my-tag list closed")
-            assert grid.property("activeFocus"), focused()
-
         elif part == "closed":
             # A closed list with the keys (reached with Tab): "@" alone changes nothing, and a
             # name opens the list on its row instead of applying it. Only Enter applies it.
@@ -480,21 +461,15 @@ def scene(part, shots=None):
             key(Qt.Key.Key_Escape)
             wait(lambda: grid.property("activeFocus"), "Esc on the closed list returns to the grid")
 
-            # The same with "#" on the hashtag list; Enter then applies the row the letters found.
-            hashtag = find("galleryHashtagFilter")
-            QMetaObject.invokeMethod(hashtag, "forceActiveFocus")
-            wait(lambda: hashtag.property("activeFocus"), "the hashtag list has the keys")
-            type_text("#")
-            settle(100)
-            assert not opened(hashtag) and library.filterHashtag == "", ("# applied a hashtag", library.filterHashtag)
-            type_text("t")
-            wait(lambda: opened(hashtag), "a letter opens the closed hashtag list")
-            assert hashtag.property("highlightedIndex") == row_of(hashtag, "#travel"), hashtag.property("highlightedIndex")
-            assert library.filterHashtag == "" and library._generation == generation, library.filterHashtag
+            # The number sign is part of the post search, including when entered with a keyboard.
+            field = find("searchBox")
+            QMetaObject.invokeMethod(field, "forceActiveFocus")
+            type_text("#travel")
             key(Qt.Key.Key_Return)
-            wait(lambda: library.filterHashtag == "#travel" and not opened(hashtag), "#travel chosen by Enter")
-            reloaded(generation)
-            assert hashtag.property("activeFocus"), ("a list the keyboard reached lost the keys", focused())
+            wait(lambda: not model.busy and model.count == 6, "matching posts")
+            assert field.property("activeFocus")
+            key(Qt.Key.Key_Escape)
+            wait(lambda: not model.busy and model.count == number, "search cleared")
         else:
             raise AssertionError("unknown part " + part)
 
@@ -546,7 +521,7 @@ class GalleryFocusSceneTests(unittest.TestCase):
     def test_toolbar_lists_and_chips_used_with_the_mouse_leave_the_keys_with_the_grid(self):
         self.run_scene("mouse")
 
-    def test_typing_finds_a_name_in_the_author_hashtag_and_tag_lists_past_the_at_or_hash(self):
+    def test_typing_finds_a_name_in_the_author_list_past_the_at_sign(self):
         self.run_scene("typing")
 
     def test_a_key_on_a_closed_list_opens_it_on_the_row_and_applies_nothing(self):

@@ -190,15 +190,41 @@ class LibraryControlsTests(unittest.TestCase):
             calls.append(generation)
             if len(calls) == 1:
                 held.wait(5)                  # the first answer is still on its way when the filter changes
-            return [{"category": "인물", "name": "인물", "count": 3}]
+            return 3
 
-        self.repository.ai_counts = counts
+        self.repository.duplicate_counts = counts
         self.library.setLibrary("offline", str(Path(tempfile.gettempdir()) / "synthetic-controls-2"), False)
         self.wait(lambda: len(calls) == 1)
         self.library.search("x")              # a new listing: the answer above belongs to the old one
         held.set()
         self.wait(lambda: len(calls) >= 2 and self.library._counts_loaded)
-        self.assertEqual([item["count"] for item in self.library.aiCategoryCounts], [3])
+        self.assertEqual(self.library.duplicateCount, 3)
+
+    def test_a_late_favorite_count_cannot_replace_a_newer_total_in_the_same_gallery(self):
+        from threading import Event
+
+        held, calls, seen = Event(), [], []
+        self.wait(lambda: self.library._favorite_count_loaded)
+        self.library.changed.connect(lambda: seen.append(self.library.favoriteCount))
+
+        def counts(generation):
+            calls.append(generation)
+            if len(calls) == 1:
+                held.wait(5)
+                return 999
+            return 2
+
+        self.repository.favorite_count = counts
+        self.library._request_favorite_count()
+        try:
+            self.wait(lambda: len(calls) == 1)
+            self.library._request_favorite_count()
+        finally:
+            held.set()
+        self.wait(lambda: len(calls) == 2 and self.library._favorite_count_loaded)
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(self.library.favoriteCount, 2)
+        self.assertNotIn(999, seen)
 
     def test_a_drag_adds_to_the_selection_only_while_selecting_was_switched_on(self):
         """With "여러 개 선택" on, a click that moved a little must not throw away what was picked."""
@@ -298,40 +324,19 @@ class LibraryControlsTests(unittest.TestCase):
         self.assertFalse(self.library.model._rows[0]["favorite"])
         self.assertEqual(self.library.favoriteNotice(""), "")
 
-    def test_teaching_from_the_preview_keeps_the_opened_photo(self):
-        key = self.library.model._rows[0]["key"]
-        self.library.selectItem(key)
-        self.wait(lambda: not self.library.busy and self.library.selectedKey == key)
-        generation = self.library._generation
-        seen = []
-        original = self.repository.selected
-
-        def reread(key, generation):
-            seen.append(key)
-            return dict(original(key, generation), ai_category="인물", ai_confirmed=True)
-
-        self.repository.selected = reread
-        self.repository.teach_labels = lambda generation, idents, category, epoch=None, progress_callback=None: (1, 0)
-        self.assertTrue(self.library.teachSelected("인물"))
-        self.wait(lambda: not self.library.busy and self.library.selectedAiConfirmed)
-        self.assertEqual((self.library._generation, self.library.selectedKey), (generation, key))
-        self.assertEqual(seen, [key])
-        self.assertIn("분류를 저장했습니다", self.library.status)
-        self.assertEqual(self.library.model.count, 2)
-
     def test_clear_selection_resets_selected_keys_and_status(self):
         keys = [row["key"] for row in self.library.model._rows]
         self.library.selectLoaded()
+        self.assertEqual(self.library.selectedKeys, keys)
         self.assertGreater(self.library.selectedCount, 0)
         self.library.clearSelection()
         self.assertEqual(self.library.selectedCount, 0)
         self.assertEqual(self.library.selectedKeys, [])
 
-    def test_cancel_ai_scan_sets_cancel_event_and_updates_status(self):
-        self.library._exclusive = "ai"
-        self.library._ai_scanning = True
-        self.library.cancelAiScan()
-        self.assertTrue(self.repository._ai_cancel.is_set())
+    def test_cancel_duplicate_scan_sets_cancel_event_and_updates_status(self):
+        self.library._exclusive = "duplicates"
+        self.library.cancelDuplicateScan()
+        self.assertTrue(self.repository._duplicate_cancel.is_set())
         self.assertIn("중단", self.library.status)
 
     def test_toggle_favorite_filter(self):

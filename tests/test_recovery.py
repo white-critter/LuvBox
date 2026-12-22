@@ -92,7 +92,7 @@ class RecoveryTests(unittest.TestCase):
                                             "_luvbox_metadata_status": "embedded"}, path)
             run = store.start_run("flat")
             store.finish_run(run, "finished", saved=600)
-            store.record_tweets([("1000", "본문", ["tag"])])
+            store.record_tweets([("1000", "본문")])
             self.saved = {row["tweet_id"]: row["saved_at"] for row in store.records(limit=1000)}
         self.live = self.account / recovery.HISTORY_NAME
 

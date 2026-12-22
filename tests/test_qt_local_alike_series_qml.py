@@ -2,7 +2,7 @@
 
 The gallery's round is in test_qt_duplicate_alike_series_qml. This tab has its
 own duplicate tools, its own Recycle Bin controller and its own comparison
-window (without the switch about later saves): '비슷함 차례로 비교' shows each
+window (without the switch about later saves): '비슷한 사진 비교' shows each
 similar photo beside the photo its group keeps, sends or keeps it as answered,
 and stays open until the last one.
 """
@@ -36,7 +36,7 @@ def scene(shots=None):
     from unittest.mock import patch
 
     from PIL import Image, ImageDraw, ImageFilter
-    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, QPoint, QPointF, Qt, qInstallMessageHandler
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, Qt, qInstallMessageHandler
     from PySide6.QtGui import QFont, QFontDatabase
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
@@ -205,7 +205,7 @@ def scene(shots=None):
         wait(lambda: not local.filesLocked and local.duplicateCount == 6 and not local.model.busy
              and local.alikeCount == 3, "similar photos found")
         wait(lambda: compare_all.property("visible") and compare_all.property("enabled"), "the button offered")
-        assert compare_all.property("text") == "비슷함 차례로 비교"
+        assert compare_all.property("text") == "비슷한 사진 비교"
         order = [local.model._rows[local.model._positions[key]]["caption"] for key in local.loadedAlikeKeys()]
         assert sorted(order) == ["가 작게.jpg", "나 작게.jpg", "다 작게.jpg"], order
         shot("1-folder-cards")

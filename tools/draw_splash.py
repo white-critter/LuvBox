@@ -1,4 +1,4 @@
-"""Draw the startup splash layers: a dark card, a red glow and the LuvBox mark.
+"""Draw the startup splash layers: a dark card, a blue glow and the LuvBox mark.
 
 The launcher (tools/launcher/Launcher.cs) stacks the three PNGs as they are,
 draws one fixed line and the version once, and only fades the whole card in
@@ -17,7 +17,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.draw_icon import HEART, heart  # noqa: E402
+from tools.draw_icon import heart  # noqa: E402
 from luvbox import __version__  # noqa: E402
 
 TARGET = ROOT / "assets" / "splash"
@@ -25,13 +25,14 @@ SETTINGS = ROOT / "tools" / "launcher" / "splash.ini"
 FONTS = ROOT / "assets" / "fonts" / "Pretendard"
 SCALE = 2          # the saved layers, for sharp text up to 200% display scaling
 OVERSAMPLE = 2     # shapes are drawn larger again and reduced, like the icon
-TEXT = (244, 241, 241, 255)
-STATUS = (214, 206, 208, 255)   # the launcher's run-time line, Launcher.cs Render
-VERSION = (104, 96, 98, 255)    # the launcher's version in the corner, Launcher.cs Render
-MUTED = (185, 175, 177, 255)
-LINE = (44, 44, 44, 255)
-ACCENT = (217, 54, 69, 255)
-GLOW_PEAK = 120    # alpha of the red light at its brightest; the launcher draws it as is
+TEXT = (241, 245, 255, 255)
+STATUS = (181, 195, 219, 255)   # the launcher's run-time line, Launcher.cs Render
+VERSION = (157, 173, 197, 255)  # the launcher's version in the corner, Launcher.cs Render
+MUTED = (185, 198, 219, 255)
+LINE = (46, 60, 82, 255)
+ACCENT = (80, 132, 244, 255)
+MARK = (171, 200, 255, 255)
+GLOW_PEAK = 48
 
 
 def read_settings(path=SETTINGS):
@@ -67,13 +68,12 @@ def card_layer(settings):
     shadow = _rounded_mask(size, (box[0], box[1] + 8 * factor, box[2], box[3] + 8 * factor), radius * factor)
     shadow = shadow.filter(ImageFilter.GaussianBlur(11 * factor)).point(lambda value: int(value * 0.62))
     image.putalpha(shadow)
-    # The body: nearly black, a touch lighter at the top.
+    # The body: navy, a touch lighter at the top.
     body = Image.new("RGBA", size, (0, 0, 0, 0))
     gradient = Image.new("RGBA", (1, size[1]), (0, 0, 0, 0))
     for y in range(size[1]):
         t = min(1.0, max(0.0, (y - box[1]) / max(1, box[3] - box[1])))
-        shade = round(26 - 12 * t)
-        gradient.putpixel((0, y), (shade, shade, shade, 255))
+        gradient.putpixel((0, y), (round(25 - 6 * t), round(34 - 9 * t), round(49 - 14 * t), 255))
     body.paste(gradient.resize(size), (0, 0))
     mask = _rounded_mask(size, box, radius * factor)
     image = Image.composite(body, image, mask)
@@ -94,7 +94,7 @@ def card_layer(settings):
 
 
 def glow_layer(settings):
-    """Red light behind the heart, at the strength the launcher shows it."""
+    """Blue light behind the heart, at the strength the launcher shows it."""
     width, height = numbers(settings, "width")[0], numbers(settings, "height")[0]
     left, top, card_width, card_height, radius = numbers(settings, "card")
     center_x, center_y = numbers(settings, "heart_center")
@@ -130,13 +130,7 @@ def mark_layer(settings):
     size = (width * factor, height * factor)
     image = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    # The icon's heart outline: the same curve, a slightly finer line.
-    unit = heart_width * factor / 21.0
-    stroke = unit * 1.22
-    points = heart(center_x * factor, center_y * factor, unit)
-    draw.line(points, fill=HEART, width=round(stroke), joint="curve")
-    for x, y in points:
-        draw.ellipse((x - stroke / 2, y - stroke / 2, x + stroke / 2, y + stroke / 2), fill=HEART)
+    draw.polygon(heart(center_x * factor, center_y * factor, heart_width * factor / 19.5), fill=MARK)
     image = image.resize((width * SCALE, height * SCALE), Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(image)
     wordmark = ImageFont.truetype(str(FONTS / "Pretendard-Bold.ttf"), numbers(settings, "wordmark_size")[0] * SCALE)

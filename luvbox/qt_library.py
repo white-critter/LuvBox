@@ -7,20 +7,14 @@ from datetime import date, timedelta
 import os
 from pathlib import Path
 import re
-import sqlite3
 import subprocess
 from threading import Condition, Event, Thread
-import inspect
-import time
 import webbrowser
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 
-# Names and the shared tag list only: the classifier itself (numpy, onnxruntime) and the
-# learning (tag_learner) are loaded by the work that classifies.
-from .ai_profile import AiProfileError, AiProfileStore, example_id_for_x, output_key, valid_tag
-from .clip_model import ACTIVE_MODEL_ID, CATEGORY_NAMES
-from .history import HistoryStore, ReadOnlyHistory, _normalize_tag, page_cursor
+from .app_settings import current_search
+from .history import HistoryStore, ReadOnlyHistory, page_cursor
 from .preview import Thumbnail, thumbnail
 from .qt_gallery import GalleryModel, SafeThumbnailProvider
 from .recycling import file_signature
@@ -42,32 +36,19 @@ _FILE_MISSING = "파일이 없습니다. 저장 위치를 확인해 주세요."
 _CLOUD_ONLY = "이 파일은 클라우드에만 있습니다. 탐색기에서 받은 뒤 다시 열 수 있습니다."
 _POSTED = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d)")
 MAX_SELECTION = 2000
-_EXCLUSIVE_ACTIONS = {"scan_duplicates", "scan_ai_tags", "auto_ai_tags", "clear_ai_tags", "teach", "reclassify",
-                      "sync_folder"}
-_EXCLUSIVE_KIND = {
-    "scan_duplicates": "duplicates", "scan_ai_tags": "ai", "auto_ai_tags": "ai", "clear_ai_tags": "clear",
-    "teach": "teach", "reclassify": "ai", "sync_folder": "folder",
-}
+_EXCLUSIVE_KIND = {"scan_duplicates": "duplicates", "sync_folder": "folder"}
+_EXCLUSIVE_ACTIONS = frozenset(_EXCLUSIVE_KIND)
 _EXCLUSIVE_BUSY = {
-    "ai": "AI 자동분류가 끝난 뒤 다시 실행할 수 있습니다.",
     "duplicates": "중복 검사가 끝난 뒤 다시 실행할 수 있습니다.",
-    "clear": "AI 태그 초기화가 끝난 뒤 다시 실행할 수 있습니다.",
-    "teach": "분류를 반영한 뒤 다시 실행할 수 있습니다.",
     "folder": "폴더를 다 읽은 뒤 다시 실행할 수 있습니다.",
 }
 _HOLD_REASON = {
-    "ai": "AI 자동분류가 끝난 뒤 태그 수정과 휴지통 이동을 할 수 있습니다.",
-    "clear": "AI 태그 초기화가 끝난 뒤 태그 수정과 휴지통 이동을 할 수 있습니다.",
     "duplicates": "중복 검사가 끝난 뒤 사본 선택과 휴지통 이동을 할 수 있습니다.",
-    "teach": "분류가 반영된 뒤 태그 수정과 휴지통 이동을 할 수 있습니다.",
     "folder": "폴더를 다 읽은 뒤 휴지통 이동을 할 수 있습니다.",
 }
 _CATALOG_MOVED = "저장 폴더가 바뀌어 작업을 멈췄습니다. 이미 처리한 내용은 유지됩니다."
-_TAG_LOCKED = "AI 작업이 끝난 뒤 태그를 바꿀 수 있습니다."
 _FAVORITE_ERROR = "즐겨찾기를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
 _DISTINCT_ERROR = "중복 아님 표시를 저장하지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요."
-# How the status lines of a running classification begin (see _perform).
-_AI_PROGRESS = ("AI 자동분류 중", "분류할 사진을 확인하는 중", "비슷한 사진에 분류를 맞추는 중")
 _STATISTICS_ERROR = "통계를 불러오지 못했습니다. 저장 폴더를 확인해 주세요."
 
 
@@ -93,54 +74,6 @@ def _posted(value, *, time=False):
     return f"{match[1]} {match[2]}" if time else match[1]
 
 
-def _open_profile():
-    """The shared AI profile, or None when the app data folder cannot hold it."""
-    try:
-        return AiProfileStore()
-    except (AiProfileError, OSError):
-        return None
-
-
-def _active_ai_names():
-    """The switched-on AI tags, or None when the shared profile cannot be read (then nothing is hidden)."""
-    profile = _open_profile()
-    if profile is None:
-        return None
-    try:
-        with closing(profile):
-            return set(profile.active_tag_names())
-    except AiProfileError:
-        return None
-
-
-def _shown_tags(rows, active):
-    """A photo's tags as shown: the AI's guesses of a tag switched off or deleted (here or in the other
-    tab) are left out until the next classification takes them away; the person's own tags and
-    answers stay."""
-    if active is None:
-        return list(rows)
-    return [row for row in rows if row.get("source") != "ai" or row.get("tag") in active]
-
-
-def _profile_scope(request) -> tuple[str, str]:
-    """``(output key, account)`` naming this library in the shared AI profile."""
-    return output_key(request.output_dir), str(request.account or "").strip().lstrip("@").lower()
-
-
-def _x_scope(request):
-    """``(kind, scope, example id of a record)``: this library in the shared AI profile."""
-    key, account = _profile_scope(request)
-    return "x", f"{key}/{account}", (lambda ident: example_id_for_x(key, account, *ident))
-
-
-def _sync_examples(store, profile, request, tags=None) -> bool:
-    """Make this library's examples in the shared profile match what its photos say now (ai_pipeline)."""
-    from . import ai_pipeline
-
-    kind, scope, example_id = _x_scope(request)
-    return ai_pipeline.sync_examples(store, profile, kind, scope, example_id, tags)
-
-
 def _format_size(size_bytes: int | None) -> str:
     if size_bytes is None or size_bytes <= 0:
         return ""
@@ -152,6 +85,46 @@ def _format_size(size_bytes: int | None) -> str:
         return f"{size_bytes / (1024 * 1024):.1f} MB"
     else:
         return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _mark_copies(rows, identity_of, groups, copies, path_of, rule):
+    """Share the two possible keeper lists within a group, never a file check.
+
+    For a whole group the first member always stays. Other chosen originals
+    can back an exact copy too: the worker checks which files actually remain
+    and re-reads the bytes just before each individual move.
+    """
+    chosen = {identity_of(row) for row in rows}
+    plan = {}
+    spared = set()
+    for members in groups.values():
+        if not members:
+            continue
+        first = members[0]
+        if all(member in chosen for member in members):
+            spared.add(first)
+        staying, for_copies = [], []
+        for member in members:
+            stays = member not in chosen or member in spared
+            if stays or member not in copies:
+                path = path_of(member)
+                if path:
+                    for_copies.append(str(path))
+                    if stays:
+                        staying.append(str(path))
+        for member in members:
+            if member in chosen and member not in spared:
+                is_copy = member in copies
+                plan[member] = (for_copies if is_copy else staying, member != first and not is_copy)
+
+    marked = []
+    for row in rows:
+        member = identity_of(row)
+        if member in spared:
+            continue
+        keepers, near = plan.get(member, ([], False))
+        marked.append(dict(row, _copy_keepers=keepers, _copy_rule=rule or "exact", _copy_near=near))
+    return marked, len(spared)
 
 
 class _ReadOnlyHistory(ReadOnlyHistory):
@@ -189,12 +162,8 @@ class _Request:
     date_field: str = "posted"
     date_from: str = ""
     date_to: str = ""
-    hashtag: str = ""
     favorite_only: bool = False
-    user_tag: str = ""
     duplicate_only: bool = False
-    ai_category: str = ""
-    ai_origin: str = ""
     receipt: int = 0
 
     def location(self):
@@ -211,12 +180,8 @@ class LibraryRepository:
         self._cursor_offset = 0
         self._known_total = 0
         self._scan_note = ""
-        self._ai_wrote = False
-        self._ai_changed = 0
-        self._ai_had_embeddings = False
         self._dup_synced_changes = False
         self._duplicate_cancel = Event()
-        self._ai_cancel = Event()
         self.provider = None
 
     def configure(self, request):
@@ -256,9 +221,6 @@ class LibraryRepository:
         with self._condition:
             return self._request if self._epoch == epoch else None
 
-    def cancel_ai_scan(self):
-        self._ai_cancel.set()
-
     def cancel_duplicate_scan(self):
         self._duplicate_cancel.set()
 
@@ -289,21 +251,17 @@ class LibraryRepository:
                                   else {})
                     page = store.duplicate_page(0 if after is not None else offset // limit, limit,
                                                 media_type, request.query,
-                                                period=period, author=request.author, hashtag=request.hashtag,
-                                                favorite_only=request.favorite_only, user_tag=request.user_tag,
-                                                ai_category=getattr(request, "ai_category", ""),
-                                                ai_origin=getattr(request, "ai_origin", ""), after=after,
+                                                period=period, author=request.author, after=after,
+                                                favorite_only=request.favorite_only,
                                                 **dup_kwargs)
                 else:
                     page_kwargs = {"count_total": False} if (after is not None and type(store).record_page is HistoryStore.record_page) else {}
                     page = store.record_page(0 if after is not None else offset // limit, limit,
                                              media_type, request.query,
                                              order=request.order, author=request.author, include_deleted=False,
-                                             period=period, after=after, hashtag=request.hashtag,
-                                             favorite_only=request.favorite_only, user_tag=request.user_tag,
+                                             period=period, after=after,
+                                             favorite_only=request.favorite_only,
                                              duplicate_only=request.duplicate_only,
-                                             ai_category=getattr(request, "ai_category", ""),
-                                             ai_origin=getattr(request, "ai_origin", ""),
                                              **page_kwargs)
                 idents = [
                     (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
@@ -348,7 +306,7 @@ class LibraryRepository:
                         # kept are only alike (another size or quality) and are not offered as copies.
                         entry.update(group=int(row.get("cluster_id") or 0), keeper=row.get("cluster_rank") == 1,
                                      copy=bool(row.get("cluster_copy")),
-                                     group_size=int(row.get("cluster_size") or 0), detail=_format_size(size))
+                                     group_size=int(row.get("cluster_size") or 0), byte_count=size or 0, detail=_format_size(size))
                     rows.append(entry)
                     last = row
                 if after is None and page["page"] * limit != offset:
@@ -389,25 +347,12 @@ class LibraryRepository:
         except Exception:
             return []
 
-    def hashtags(self, generation=None):
+    def favorite_count(self, generation):
         request = self.current(generation)
         if request is None:
-            return []
-        try:
-            with closing(_ReadOnlyHistory(request.location())) as store:
-                return store.hashtags(include_deleted=False)
-        except Exception:
-            return []
-
-    def user_tags(self, generation=None):
-        request = self.current(generation)
-        if request is None:
-            return []
-        try:
-            with closing(_ReadOnlyHistory(request.location())) as store:
-                return store.user_tags()
-        except Exception:
-            return []
+            return 0
+        with closing(_ReadOnlyHistory(request.location())) as store:
+            return store.favorite_count()
 
     def duplicate_counts(self, generation=None):
         request = self.current(generation)
@@ -425,23 +370,6 @@ class LibraryRepository:
         except Exception:
             return 0
 
-    def ai_counts(self, generation=None):
-        """Files under each switched-on AI tag, in the profile's order, zero included."""
-        request = self.current(generation)
-        if request is None:
-            return []
-        profile = _open_profile()
-        if profile is None:
-            return []
-        with closing(profile):
-            names = profile.active_tag_names()
-        try:
-            with closing(_ReadOnlyHistory(request.location())) as store:
-                found = store.ai_tag_counts(names) if hasattr(store, "ai_tag_counts") else {}
-        except Exception:
-            found = {}
-        return [{"category": name, "count": int(found.get(name, 0))} for name in names]
-
     def overview(self, generation=None):
         """Numbers for the statistics window.
 
@@ -455,16 +383,6 @@ class LibraryRepository:
             with closing(_ReadOnlyHistory(request.location())) as store:
                 ov = store.overview(verify_files=False, top=10, include_missing=False)
                 st = ov.get("stats", {})
-                names = list(CATEGORY_NAMES)
-                profile = _open_profile()
-                if profile is not None:
-                    with closing(profile):
-                        names = profile.active_tag_names()
-                ai_counts = store.ai_tag_counts(names) if hasattr(store, "ai_tag_counts") else {}
-                ai_list = [{"category": name, "count": int(ai_counts[name])}
-                           for name in names if ai_counts.get(name, 0) > 0]
-                ai_list.sort(key=lambda item: (-item["count"], item["category"]))
-                user_tag_list = store.user_tags(limit=15) if hasattr(store, "user_tags") else []
                 dup_count = store.duplicate_counts() if hasattr(store, "duplicate_counts") else 0
                 return {
                     "files": int(ov.get("files", 0)),
@@ -479,13 +397,10 @@ class LibraryRepository:
                     "authors": [{"author": str(row.get("author") or ""), "files": int(row.get("files") or 0)}
                                 for row in st.get("authors", [])],
                     "monthly": [{"month": m[0], "count": m[1]} for m in st.get("months", {}).get("posted", [])],
-                    "ai_categories": ai_list,
-                    "user_tags": user_tag_list,
                 }
         except FileNotFoundError:
             return {"files": 0, "posts": 0, "bytes": 0, "formatted_bytes": "0 B", "photo": 0, "video": 0,
-                    "animated_gif": 0, "duplicates": 0, "authors": [], "monthly": [], "ai_categories": [],
-                    "user_tags": []}
+                    "animated_gif": 0, "duplicates": 0, "authors": [], "monthly": []}
 
     @staticmethod
     def _locate(store, row):
@@ -527,12 +442,9 @@ class LibraryRepository:
                 return None
             content_row = None
             if store._has_table("tweets"):
-                has_hashtags = store._has_column("tweets", "hashtags")
-                select_sql = "SELECT content, hashtags FROM tweets WHERE tweet_id=?" if has_hashtags else "SELECT content, '' FROM tweets WHERE tweet_id=?"
+                select_sql = "SELECT content FROM tweets WHERE tweet_id=?"
                 content_row = store._db.execute(select_sql, (row["tweet_id"],)).fetchone()
             body_text = content_row[0] if content_row and isinstance(content_row[0], str) else ""
-            raw_tags = content_row[1] if content_row and len(content_row) > 1 and isinstance(content_row[1], str) else ""
-            tweet_hashtags = [t.strip() for t in raw_tags.split() if t.strip()]
             path, kind = self._locate(store, row)
             if kind != "ready":
                 path = None
@@ -586,17 +498,6 @@ class LibraryRepository:
             else:
                 note = ""
             is_fav = store.is_favorite(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-            active = _active_ai_names()
-            tags = _shown_tags(store.item_tags(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]),
-                               active)
-            learned = (store.classification_of(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                       if hasattr(store, "classification_of") else {})
-            ai_tags = _shown_tags(store.ai_tags_of(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                                  if hasattr(store, "ai_tags_of") else [], active)
-            if learned.get("category") and not any(item["tag"] == learned["category"] for item in ai_tags):
-                learned = {**learned, "category": ai_tags[0]["tag"] if ai_tags else "",
-                           "confirmed": bool(ai_tags and ai_tags[0].get("confirmed"))}
-            confidence = learned.get("confidence")
             return {"key": key, "author": row.get("author") or "",
                     "body": body_text,
                     "source": source, "path": str(path) if path is not None else "", "missing": path is None,
@@ -605,11 +506,7 @@ class LibraryRepository:
                     "media_type": row["media_type"], "public_info": info,
                     "pixel_width": width, "pixel_height": height,
                     "source_width": raw_width, "source_height": raw_height,
-                    "favorite": is_fav, "tags": tags, "hashtags": tweet_hashtags,
-                    "ai_category": learned.get("category") or "",
-                    "ai_confirmed": bool(learned.get("confirmed")),
-                    "ai_tags": ai_tags,
-                    "ai_confidence": float(confidence) if isinstance(confidence, (int, float)) else -1.0}
+                    "favorite": is_fav}
 
     def toggle_favorite(self, key, generation):
         """Return the committed state, or None when no change could be saved."""
@@ -624,88 +521,6 @@ class LibraryRepository:
                 return store.toggle_favorite(match[2], match[3], int(match[4]), match[5])
         except Exception:
             return None
-
-    def add_tag(self, key, generation, tag):
-        request = self.current(generation)
-        if request is None:
-            return False
-        match = _KEY.fullmatch(key) if isinstance(key, str) else None
-        if match is None or int(match[1]) != request.generation:
-            return False
-        try:
-            with closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                added = store.add_tag(match[2], match[3], int(match[4]), match[5], tag)
-                if added:
-                    self._teach_profile(store, request, tag)
-                return added
-        except Exception:
-            return False
-
-    def add_tag_batch(self, keys, generation, tag):
-        request = self.current(generation)
-        if request is None or not keys:
-            return 0
-        identities = []
-        for key in keys:
-            match = _KEY.fullmatch(key) if isinstance(key, str) else None
-            if match is not None and int(match[1]) == request.generation:
-                identities.append((match[2], match[3], int(match[4]), match[5]))
-        if not identities:
-            return 0
-        try:
-            with closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                if hasattr(store, "add_tags_batch"):
-                    count = store.add_tags_batch(identities, tag)
-                else:
-                    count = sum(1 for ident in identities if store.add_tag(ident[0], ident[1], ident[2], ident[3], tag))
-                if count:
-                    self._teach_profile(store, request, tag)
-                return count
-        except Exception:
-            return 0
-
-    def remove_tag_detailed(self, key, generation, tag):
-        request = self.current(generation)
-        if request is None:
-            return False, False
-        match = _KEY.fullmatch(key) if isinstance(key, str) else None
-        if match is None or int(match[1]) != request.generation:
-            return False, False
-        try:
-            with closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                remover = getattr(store, "remove_tag_detailed", None)
-                if callable(remover):
-                    removed, confirmed_restored = remover(match[2], match[3], int(match[4]), match[5], tag)
-                else:
-                    removed = bool(store.remove_tag(match[2], match[3], int(match[4]), match[5], tag))
-                    confirmed_restored = False
-                if removed:
-                    self._teach_profile(store, request, tag)
-                return removed, confirmed_restored
-        except Exception:
-            return False, False
-
-    def remove_tag(self, key, generation, tag):
-        return self.remove_tag_detailed(key, generation, tag)[0]
-
-    @staticmethod
-    def _teach_profile(store, request, tag):
-        """A tag typed or taken away on a photo: if it is an AI tag, its examples follow at once.
-
-        A tag the person typed is a "yes"; an AI tag taken away is a "not this".
-        Learning from them and showing the result on other photos waits for the
-        next classification (or "지금 다시 분류"), so the edit itself stays quick.
-        """
-        clean = valid_tag(tag)
-        profile = _open_profile() if clean else None
-        if profile is None:
-            return
-        try:
-            with closing(profile):
-                if clean in profile.known_tag_names():
-                    _sync_examples(store, profile, request, [clean])
-        except Exception:
-            pass      # the next classification syncs every example again
 
     def decode(self, path, size):
         # Only paths that read() checked against this request's catalog are
@@ -745,6 +560,10 @@ class LibraryRepository:
                            if hasattr(store, "photo_records_for_scan")
                            else store.records(limit=10000, media_type="photo", include_deleted=False))
                 total_records = len(records)
+                # Inspect the actual files first. An exact match requires equal byte lengths,
+                # so a photo with a unique size can stay unopened until a copy appears.
+                sizes = {}
+                pending = []
                 new_hashes = []
                 stale_hashes = []
                 active_hashes = {}
@@ -759,7 +578,7 @@ class LibraryRepository:
                 for idx, rec in enumerate(records):
                     check_cancel()
                     if progress_callback and idx % 25 == 0:
-                        progress_callback(idx, total_records)
+                        progress_callback(idx // 2, total_records)
                     ident = (rec["folder_mode"], rec["tweet_id"], rec["num"], rec["media_type"])
                     path = self._path(store, rec)
                     if path is None or not path.is_file():
@@ -784,11 +603,21 @@ class LibraryRepository:
                             continue
                         seen_files.add((volume, number))
                     active_paths[ident] = path
+                    sizes[sz] = sizes.get(sz, 0) + 1
                     cache_signature = signature if near else signature + DEFERRED_DHASH_SUFFIX
                     existing = cached.get(ident)
                     if existing and existing[3] in (signature, cache_signature) and (existing[1] or existing[2]):
                         active_hashes[ident] = existing
                         continue
+                    pending.append((ident, sz, signature, cache_signature))
+
+                for idx, (ident, sz, signature, cache_signature) in enumerate(pending):
+                    check_cancel()
+                    if progress_callback and idx % 25 == 0:
+                        progress_callback(total_records - (len(pending) - idx + 1) // 2, total_records)
+                    if not near and sizes[sz] == 1 and ident not in cached:
+                        continue
+                    path = active_paths[ident]
                     fhash, dh = compute_image_hashes(path, perceptual=near)
                     check_cancel()
                     try:
@@ -821,9 +650,7 @@ class LibraryRepository:
                                           progress=compare_callback)
                 cluster_idents = [[x["ident"] for x in group] for group in clusters]
                 check_cancel()
-                store.save_clusters(cluster_idents)
-                if hasattr(store, "set_duplicate_rule"):
-                    store.set_duplicate_rule("near" if near else "exact")
+                store.save_clusters(cluster_idents, rule="near" if near else "exact", check_cancel=check_cancel)
                 return store.duplicate_counts()
         except ScanCancelled:
             raise
@@ -831,289 +658,6 @@ class LibraryRepository:
             raise UserRuntimeError(
                 "중복 검사를 끝내지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요."
             ) from exc
-
-    def auto_ai_pending(self, generation):
-        """Whether an automatic classification has anything to do right now.
-
-        Photos to encode count only when the model is on this PC: a run that
-        starts on its own never downloads it. Cloud-only and missing files do
-        not count, as the scan does not read them, and neither do photos it
-        could not decode. Stored features count when no classification has
-        looked at them yet, or when the AI tags or what they learned changed
-        since this library was last scored (in any library, as the profile is
-        shared); scoring them needs no model file.
-        """
-        request = self.current(generation)
-        if request is None:
-            return False
-        from .clip_model import model_file_present
-        try:
-            with closing(_ReadOnlyHistory(request.location())) as store:
-                store._folder_cache = {}
-                if hasattr(store, "ai_cleared") and store.ai_cleared():
-                    return False
-                has_embs = getattr(store, "has_embeddings", None)
-                if callable(has_embs):
-                    if has_embs(ACTIVE_MODEL_ID, unlabeled=True):
-                        return True
-                    has_active = has_embs(ACTIVE_MODEL_ID)
-                else:
-                    if not hasattr(store, "count_embeddings"):
-                        return False
-                    if store.count_embeddings(ACTIVE_MODEL_ID, unlabeled=True):
-                        return True
-                    has_active = bool(store.count_embeddings(ACTIVE_MODEL_ID))
-                if has_active:
-                    profile = _open_profile()
-                    if profile is not None:
-                        with closing(profile):
-                            version = profile.rules_version()
-                        if store.ai_scored_state() != (str(version), ACTIVE_MODEL_ID):
-                            return True
-                if not model_file_present():
-                    return False
-                signatures = store.unreadable_signatures() if hasattr(store, "unreadable_signatures") else {}
-                for rec in store.photos_without_embeddings(ACTIVE_MODEL_ID):
-                    if self.current(generation) is None:
-                        return False
-                    path = self._path(store, rec)
-                    if path is None:
-                        continue
-                    try:
-                        info = path.stat()
-                    except OSError:
-                        continue
-                    if cloud_only(path, status=info):
-                        continue
-                    ident = (rec["folder_mode"], rec["tweet_id"], rec["num"], rec["media_type"])
-                    if signatures.get(ident) != (int(info.st_size), int(info.st_mtime_ns)):
-                        return True
-        except Exception:
-            return False
-        return False
-
-    def scan_ai_tags(self, generation, progress_callback=None, status_callback=None, epoch=None, download=True,
-                     encode=True):
-        """Encode photos that have no SigLIP 2 feature yet, then give the library its AI tags.
-
-        ``download=False`` is the run that starts on its own after a save: it
-        uses the model only when it is already on this PC. ``encode=False``
-        only scores the stored features again (after the AI tags or what they
-        learned changed); it never loads the vision model.
-
-        The order matters for what a person taught: the photos they answered
-        about or tagged are encoded first, the shared profile learns from them,
-        and only then are the other photos scored, batch by batch, so tags
-        appear while the rest is still being encoded. Returns how many photos
-        got new AI tags.
-        """
-        self._scan_note = ""
-        self._ai_wrote = False
-        self._ai_changed = 0
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0
-        from contextlib import ExitStack
-        from . import ai_pipeline
-        from .duplicates import ScanCancelled
-
-        run = ai_pipeline.Run()
-        release_session = None
-        session_use = None
-        if encode:
-            from .clip_classifier import is_available, release_session, session_use
-
-        def check_cancel():
-            if self._ai_cancel.is_set():
-                kept = f" 이미 분류된 {run.tagged:,}장은 유지됩니다." if run.tagged else ""
-                raise ScanCancelled(f"AI 자동분류를 중단했습니다.{kept}")
-            if self._catalog_request(generation, epoch) is None:
-                raise ScanCancelled(_CATALOG_MOVED)
-
-        def remember_note(count):
-            if count:
-                self._scan_note = f" 읽을 수 없는 사진 {count:,}장은 제외했습니다."
-
-        profile = _open_profile()
-        if profile is None:
-            raise UserRuntimeError("AI 태그 설정을 열지 못했습니다. LuvBox 기록 폴더의 권한을 확인해 주세요.")
-        try:
-            with closing(profile), closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                store._folder_cache = {}
-                records = store.photos_without_embeddings(ACTIVE_MODEL_ID) if encode else []
-                signatures = store.unreadable_signatures() if records else {}
-                valid_items = []
-                skipped_unreadable = 0
-                record_count = len(records)
-                for idx, rec in enumerate(records):
-                    check_cancel()
-                    if status_callback and record_count and (idx % 200 == 0 or idx == record_count - 1):
-                        status_callback(f"분류할 사진을 확인하는 중… ({idx + 1:,} / {record_count:,})")
-                    path = self._path(store, rec)
-                    if path is None:
-                        continue
-                    ident = (rec["folder_mode"], rec["tweet_id"], rec["num"], rec["media_type"])
-                    try:
-                        info = path.stat()
-                        if cloud_only(path, status=info):
-                            continue
-                        signature = (int(info.st_size), int(info.st_mtime_ns))
-                    except OSError:
-                        continue
-                    if signatures.get(ident) == signature:
-                        skipped_unreadable += 1
-                        continue
-                    valid_items.append((ident, path))
-                if valid_items and not download and not is_available():
-                    valid_items = []          # no model here, and this run does not fetch one
-                remember_note(skipped_unreadable)
-                kind, scope, example_id = _x_scope(request)
-                try:
-                    with ExitStack() as scope_guard:
-                        if session_use is not None and valid_items:
-                            scope_guard.enter_context(session_use())
-                        ai_pipeline.classify(store, profile, kind=kind, scope=scope, example_id=example_id,
-                                             items=valid_items, skipped=skipped_unreadable, check_cancel=check_cancel,
-                                             progress=progress_callback, status=status_callback, download=download,
-                                             run=run)
-                finally:
-                    self._ai_wrote = run.wrote
-                    self._ai_changed = run.changed
-                remember_note(skipped_unreadable + run.unreadable)
-                return run.tagged if encode else run.changed
-        except (RuntimeError, ScanCancelled):
-            raise
-        except Exception as exc:
-            raise UserRuntimeError(
-                "AI 자동분류를 끝내지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요."
-            ) from exc
-        finally:
-            if release_session is not None:
-                release_session()
-
-    def reclassify(self, generation, progress_callback=None, status_callback=None, epoch=None):
-        """Score every stored feature again with the AI tags as they are now. No photo is decoded."""
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0
-        self._ai_had_embeddings = False
-        try:
-            with closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                self._ai_had_embeddings = store.count_embeddings(ACTIVE_MODEL_ID) > 0
-                store.set_ai_scored_state(-1, ACTIVE_MODEL_ID)      # everything, not only what is new
-        except Exception as exc:
-            raise UserRuntimeError("AI 태그를 다시 매기지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요.") from exc
-        return self.scan_ai_tags(generation, progress_callback=progress_callback, status_callback=status_callback,
-                                 epoch=epoch, download=False, encode=False)
-
-    def clear_ai_tags(self, generation, epoch=None):
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0
-        try:
-            with closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                return store.clear_ai_tags()
-        except Exception as exc:
-            raise UserRuntimeError(
-                "AI 태그를 초기화하지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요."
-            ) from exc
-
-    def teach_labels(self, generation, identities, category, epoch=None, progress_callback=None, status_callback=None):
-        """The single-label teaching of earlier versions: "yes" for one tag, or "" for none of the shown ones."""
-        return self.teach_tag(generation, identities, category, bool(category), epoch=epoch,
-                              progress_callback=progress_callback, status_callback=status_callback)
-
-    def teach_tag(self, generation, identities, tag, positive, epoch=None, progress_callback=None,
-                  status_callback=None):
-        """Remember "yes, this" or "not this" about one AI tag on these photos, learn from it, and spread it.
-
-        ``tag=""`` with ``positive=False`` turns down every AI tag the photos
-        show. Photos without a feature are encoded first (the model is fetched
-        if needed); a photo that cannot be encoded is not taught. Returns
-        ``(taught, propagated)``: photos taught, and other photos whose AI tags
-        changed because of it. ``progress_callback(done, total)`` counts the
-        selected photos, including ones that already have a stored feature.
-        """
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0, 0
-        from . import ai_pipeline
-        from .clip_classifier import release_session
-        from .duplicates import ScanCancelled
-        clean = valid_tag(tag)
-        if not clean and (tag or positive):
-            return 0, 0
-
-        def check_cancel():
-            if self._ai_cancel.is_set() or self._catalog_request(generation, epoch) is None:
-                raise ScanCancelled("분류 가르치기를 중단했습니다.")
-
-        profile = _open_profile()
-        if profile is None:
-            raise UserRuntimeError("AI 태그 설정을 열지 못했습니다. LuvBox 기록 폴더의 권한을 확인해 주세요.")
-        try:
-            with closing(profile), closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                store._folder_cache = {}
-                if self._catalog_request(generation, epoch) is None:
-                    return 0, 0
-                wanted = []
-                seen = set()
-                for ident in identities:
-                    key = tuple(ident)
-                    if len(key) < 4 or key in seen:
-                        continue
-                    seen.add(key)
-                    wanted.append(key)
-                by_ident = store.photo_rows_for_identities(wanted)
-                present = [ident for ident in wanted if ident in by_ident]
-                known = store.embeddings_for(present, ACTIVE_MODEL_ID) if present else {}
-                missing = []
-                for ident in present:
-                    if ident in known:
-                        continue
-                    path = self._path(store, by_ident[ident])
-                    if path is not None and path.is_file():
-                        missing.append((ident, path))
-                ai_pipeline.encode_missing_for_teach(
-                    store, missing, total=len(present), check_cancel=check_cancel,
-                    progress_callback=progress_callback, status_callback=status_callback,
-                )
-                check_cancel()
-                refreshed = store.embeddings_for(present, ACTIVE_MODEL_ID) if present else {}
-                teachable = [ident for ident in present if ident in refreshed]
-                if not teachable:
-                    return 0, 0
-                kind, scope, example_id = _x_scope(request)
-                return ai_pipeline.teach(
-                    store, profile, kind=kind, scope=scope, example_id=example_id,
-                    idents=teachable, tag=clean, positive=positive,
-                    check_stop=lambda: self._ai_cancel.is_set() or self._catalog_request(generation, epoch) is None,
-                )
-        except (RuntimeError, ScanCancelled):
-            raise
-        except Exception as exc:
-            raise UserRuntimeError(
-                "분류를 저장하지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요."
-            ) from exc
-        finally:
-            release_session()
-
-    def sync_tag_examples(self, generation, tags, epoch=None) -> bool:
-        """After a tag edit: bring this library's examples of these AI tags up to date in the profile."""
-        request = self._catalog_request(generation, epoch) if epoch is not None else self.current(generation)
-        names = [valid_tag(tag) for tag in tags if valid_tag(tag)]
-        if request is None or not names:
-            return False
-        profile = _open_profile()
-        if profile is None:
-            return False
-        try:
-            with closing(profile), closing(_ReadOnlyHistory(request.location())) as store:
-                known = set(profile.known_tag_names())
-                names = [tag for tag in names if tag in known]
-                return _sync_examples(store, profile, request, names) if names else False
-        except Exception:
-            return False
 
     def duplicate_copy_keys(self, generation):
         request = self.current(generation)
@@ -1125,9 +669,7 @@ class LibraryRepository:
         if getattr(request, "receipt", 0):
             media_type = "photo"  # avoid the unfiltered, whole-gallery fast path
         filtered = (media_type != "all" or bool(request.query) or period is not None
-                    or bool(request.author) or bool(request.hashtag) or bool(request.favorite_only)
-                    or bool(request.user_tag) or bool(getattr(request, "ai_category", ""))
-                    or bool(getattr(request, "ai_origin", "")))
+                    or bool(request.author) or request.favorite_only)
         try:
             with closing(_ReadOnlyHistory(request.location())) as store:
                 if getattr(request, "receipt", 0):
@@ -1135,15 +677,13 @@ class LibraryRepository:
                 if hasattr(store, "duplicate_copy_identities"):
                     stored = (store.duplicate_copy_identities(
                                   media_type, request.query, period=period, author=request.author,
-                                  hashtag=request.hashtag, favorite_only=request.favorite_only,
-                                  user_tag=request.user_tag, ai_category=getattr(request, "ai_category", ""),
-                                  ai_origin=getattr(request, "ai_origin", ""))
+                                  favorite_only=request.favorite_only)
                               if filtered else store.duplicate_copy_identities())
                 else:
                     stored = None
                 if stored is not None:
                     return [f"g{generation}_{item[0]}_{item[1]}_{item[2]}_{item[3]}" for item in stored]
-                from .duplicates import cluster_duplicates
+                from .duplicates import cluster_images
                 hashes = store.get_image_hashes()
                 favs = store.favorite_identities()
                 allowed = None
@@ -1153,9 +693,7 @@ class LibraryRepository:
                         for row in store.records(
                             limit=10000, media_type=media_type, query=request.query,
                             order="saved", period=period, author=request.author, include_deleted=False,
-                            hashtag=request.hashtag, favorite_only=request.favorite_only,
-                            user_tag=request.user_tag, ai_category=getattr(request, "ai_category", ""),
-                            ai_origin=getattr(request, "ai_origin", ""))
+                            favorite_only=request.favorite_only)
                     }
                 items = [
                     {"key": f"g{generation}_{k[0]}_{k[1]}_{k[2]}_{k[3]}",
@@ -1163,14 +701,15 @@ class LibraryRepository:
                      "favorite": k in favs}
                     for k, v in hashes.items()
                 ]
-                clusters = cluster_duplicates(items, max_distance=4)
+                clusters = cluster_images(items)
                 copy_keys = []
                 for group in clusters:
                     # As the stored groups offer them: only a file whose bytes a photo before it has.
                     seen = set()
                     for member in group:
                         digest = member["file_hash"]
-                        if digest and digest in seen and (allowed is None or member["ident"] in allowed):
+                        if (digest and digest in seen and not member["favorite"]
+                            and (allowed is None or member["ident"] in allowed)):
                             copy_keys.append(member["key"])
                         seen.add(digest)
                 return copy_keys
@@ -1304,31 +843,18 @@ class LibraryRepository:
         Returns the rows to move and how many chosen photos were kept back.
         """
         rule = store.duplicate_rule() if hasattr(store, "duplicate_rule") else "exact"
-        chosen = {(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]) for row in rows}
+
+        def identity_of(row):
+            return row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]
+
         if hasattr(store, "ranked_duplicate_groups"):
-            groups, copies = store.ranked_duplicate_groups(chosen)
+            groups, copies = store.ranked_duplicate_groups({identity_of(row) for row in rows})
         else:
             groups = store.duplicate_members() if hasattr(store, "duplicate_members") else {}
             copies = set(store.duplicate_copy_identities() or ()) if groups else set()
-        member_of = {member["identity"]: number for number, members in groups.items() for member in members}
-        first = {members[0]["identity"] for members in groups.values() if members}
-        spared = set()
-        for members in groups.values():
-            if members and all(member["identity"] in chosen for member in members):
-                spared.add(members[0]["identity"])      # the photo the view calls "남김"
-        marked = []
-        for row in rows:
-            identity = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-            if identity in spared:
-                continue
-            keepers = [member["path"] for member in groups.get(member_of.get(identity), ())
-                       if member["identity"] != identity and (
-                           member["identity"] not in chosen
-                           or member["identity"] in spared
-                           or (identity in copies and member["identity"] not in copies))]
-            near = identity in member_of and identity not in first and identity not in copies
-            marked.append(dict(row, _copy_keepers=keepers, _copy_rule=rule or "exact", _copy_near=near))
-        return marked, len(spared)
+        paths = {member["identity"]: member["path"] for members in groups.values() for member in members}
+        ordered = {number: [member["identity"] for member in members] for number, members in groups.items()}
+        return _mark_copies(rows, identity_of, ordered, copies, paths.get, rule)
 
     def alike_manifest(self, key):
         """One photo the duplicate view shows only as alike, beside the photo its group keeps.
@@ -1570,10 +1096,6 @@ class LibraryController(QObject):
     reset_on_switch = True
     authorsChanged = Signal()
     authorFilterChanged = Signal()
-    hashtagsChanged = Signal()
-    hashtagFilterChanged = Signal()
-    userTagsChanged = Signal()
-    userTagFilterChanged = Signal()
     favoriteFilterChanged = Signal()
     duplicateFilterChanged = Signal()
     duplicateCountChanged = Signal()
@@ -1582,19 +1104,10 @@ class LibraryController(QObject):
     # The duplicate cards are being read again after something was put away.
     duplicateSettlingChanged = Signal()
     duplicateScanProgress = Signal(int, int)
-    aiScanProgress = Signal(int, int)
-    aiScanningChanged = Signal()
-    aiCountsChanged = Signal()
-    # The AI tags themselves (added, switched, deleted) and what each has learned.
-    aiCategoriesChanged = Signal()
-    aiTagRulesChanged = Signal()
     # A map, not `object`: QML cannot read the fields of a Python object passed
     # as `object`, which left the statistics window on "…" for good.
     statisticsLoaded = Signal("QVariantMap")
     shutdownFinished = Signal()
-    # This controller changed the shared AI profile (a tag, a switch, what a tag learned): the
-    # other tab reads it again (ApplicationController connects the gallery and 폴더 정리).
-    aiProfileChanged = Signal()
     _delivered = Signal(object)
     # The QML image provider this list's thumbnails come from.
     image_provider = "thumbs"
@@ -1612,16 +1125,8 @@ class LibraryController(QObject):
             return None
         return _Request(self._generation, self._account, self._output_dir, self._separate_accounts,
                         self._query, self._media_type, self._order, self._author,
-                        self._date_field, self._date_from, self._date_to, self._hashtag,
-                        self._favorite_only, self._user_tag, self._duplicate_only,
-                        self._ai_category, self._ai_origin, self._receipt)
-
-    def _teach_identity(self, key):
-        """``(what the repository's teach_tag names this tile by, is it a photo)``; None for another list's key."""
-        match = _KEY.fullmatch(key) if isinstance(key, str) else None
-        if match is None or int(match[1]) != self._generation:
-            return None, False
-        return (match[2], match[3], int(match[4]), match[5]), match[5] == "photo"
+                        self._date_field, self._date_from, self._date_to,
+                        self._favorite_only, self._duplicate_only, self._receipt)
 
     def _job_finished(self, action, selection, message):
         """A subclass's own job ended (see _accept); True when it was handled."""
@@ -1648,37 +1153,23 @@ class LibraryController(QObject):
         self._author = ""
         self._authors = []
         self._authors_loaded = False
-        self._hashtag = ""
-        self._hashtags = []
-        self._hashtags_loaded = False
-        self._user_tag = ""
-        self._ai_category = ""
-        self._ai_origin = ""
-        self._user_tags = []
-        self._user_tags_loaded = False
         self._favorite_only = False
         self._duplicate_only = False
+        self._favorite_count = 0
         self._duplicate_count = 0
         # Raised when a duplicate scan sets the count: a count read queued before that answers
         # later with what it read then, and is dropped (see _accept).
         self._duplicate_count_stamp = 0
+        self._favorite_count_stamp = 0
+        self._favorite_count_loaded = False
         self._dup_current = 0
         self._dup_total = 0
-        self._teach_request = None
-        self._skipped_teach = 0
         self._preserve_status_serial = 0
-        self._ai_counts = []
-        self._ai_tag_names = []          # switched-on AI tags, in list order (the shared profile)
-        self._ai_known_names = set()     # every AI tag that is not deleted, on or off
-        self._ai_rules = []              # [{tag, enabled, built_in, pos_count, neg_count, regime, status_text}]
-        self._ai_deleted_builtin = 0
-        self._reload_ai_rules(emit=False)
-        # The counts beside the filters (duplicates, "not duplicates", AI categories) of this
+        # The counts beside the filters (duplicates, "not duplicates") of this
         # library have arrived. Track each separately so an interrupted reload only re-asks
         # what did not finish.
         self._duplicate_counts_loaded = False
         self._distinct_counts_loaded = False
-        self._ai_counts_loaded = False
         self._duplicate_near = False
         self._duplicate_groups = []
         self._duplicate_model = DuplicateGroupModel(self)
@@ -1686,13 +1177,7 @@ class LibraryController(QObject):
         self._duplicate_return = None    # (opened, picked) to find again once the cards are read; keys without "g<n>_"
         self._distinct_count = 0         # "not duplicates" marks: whole groups and photos taken out of one
         self._distinct_undo = None       # the last such mark as (kind, what the catalog takes back)
-        self._auto_classify = True       # classify newly saved photos without being asked
-        self._auto_ai_wanted = False     # a save ended or a library opened: look for photos to classify
-        self._auto_ai_seen = None        # the library that look was already made for at opening
         self._statistics_wanted = False
-        self._ai_scanning = False
-        self._ai_current = 0
-        self._ai_total = 0
         self._recent_days = 0
         self._date_field = "posted"
         self._date_from = self._date_to = ""
@@ -1717,12 +1202,6 @@ class LibraryController(QObject):
         self._closed = False
         self._closing = False
         self._shutdown_complete = False
-        # The look for new photos waits a moment after a save or a reload, so it does not
-        # compete with the list, and several reasons in a row make one look.
-        self._auto_ai_timer = QTimer(self)
-        self._auto_ai_timer.setSingleShot(True)
-        self._auto_ai_timer.setInterval(1500)
-        self._auto_ai_timer.timeout.connect(self._look_for_new_photos)
         self._shutdown_timer = QTimer(self)
         self._shutdown_timer.setInterval(50)
         self._shutdown_timer.timeout.connect(self._poll_shutdown)
@@ -1766,50 +1245,6 @@ class LibraryController(QObject):
     def authors(self):
         return self._authors.copy()
 
-    @Property(str, notify=hashtagFilterChanged)
-    def filterHashtag(self):
-        return self._hashtag
-
-    @Property("QVariantList", notify=hashtagsChanged)
-    def hashtags(self):
-        return self._hashtags.copy()
-
-    @Property(str, notify=userTagFilterChanged)
-    def filterUserTag(self):
-        return self._user_tag
-
-    @Property(str, notify=changed)
-    def filterAiCategory(self):
-        return self._ai_category
-
-    @Property(str, notify=changed)
-    def filterAiOrigin(self):
-        return self._ai_origin
-
-    @Property("QVariantList", notify=aiCategoriesChanged)
-    def aiCategories(self):
-        """The switched-on AI tags, in list order (the five defaults unless the person changed them)."""
-        return list(self._ai_tag_names)
-
-    @Property("QVariantList", notify=aiTagRulesChanged)
-    def aiTagRules(self):
-        """Every AI tag that is not deleted, for the AI tag manager, with how far its learning has come."""
-        return [dict(item) for item in self._ai_rules]
-
-    @Property(int, notify=aiTagRulesChanged)
-    def aiDeletedBuiltinCount(self):
-        """Default AI tags the person deleted; "기본 태그 복원" brings them back."""
-        return self._ai_deleted_builtin
-
-    @Property("QVariantList", notify=aiCountsChanged)
-    def aiCategoryCounts(self):
-        """[{category, count}] for the AI menu; empty until the first read finishes."""
-        return [dict(item) for item in self._ai_counts]
-
-    @Property("QVariantList", notify=userTagsChanged)
-    def userTags(self):
-        return self._user_tags.copy()
-
     @Property(bool, notify=favoriteFilterChanged)
     def filterFavoriteOnly(self):
         return self._favorite_only
@@ -1817,6 +1252,10 @@ class LibraryController(QObject):
     @Property(bool, notify=duplicateFilterChanged)
     def filterDuplicateOnly(self):
         return self._duplicate_only
+
+    @Property(int, notify=changed)
+    def favoriteCount(self):
+        return self._favorite_count
 
     @Property(int, notify=duplicateCountChanged)
     def duplicateCount(self):
@@ -1826,6 +1265,31 @@ class LibraryController(QObject):
     def duplicateGroups(self):
         """Loaded duplicates as groups: [{group, size, items: [{key, caption, detail, thumbUrl, keeper, copy, ...}]}]."""
         return self._duplicate_groups
+
+    @Property(str, notify=duplicateGroupsChanged)
+    def duplicateSummary(self):
+        """Report only available, loaded copies. Bytes moved to the bin are not freed yet."""
+        count = size = protected = 0
+        for group in self._duplicate_groups:
+            for item in group["items"]:
+                if item["missing"] or not item["copy"]:
+                    continue
+                if item["favorite"]:
+                    protected += 1
+                    continue
+                count += 1
+                size += item["byte_count"]
+        parts = []
+        if count:
+            parts.append(f"불러온 사본 {count:,}장")
+            if size:
+                parts.append(_format_size(size))
+        if protected:
+            parts.append(f"즐겨찾기 {protected:,}장 제외")
+        comparisons = self.alikeCount
+        if comparisons:
+            parts.append(f"비교 {comparisons:,}장")
+        return " · ".join(parts)
 
     @Property(QObject, constant=True)
     def duplicateGroupModel(self):
@@ -1877,7 +1341,7 @@ class LibraryController(QObject):
                 current["items"].append({
                     "key": row["key"], "caption": row["caption"], "detail": row.get("detail", ""),
                     "thumbUrl": self.model.thumb_url(row["key"]), "keeper": bool(row.get("keeper", False)),
-                    "copy": bool(row.get("copy", False)),
+                    "copy": bool(row.get("copy", False)), "byte_count": row.get("byte_count", 0),
                     "favorite": bool(row.get("favorite", False)), "missing": bool(row.get("missing", False))})
             for index, group in enumerate(groups):
                 group["number"] = index + 1
@@ -1931,6 +1395,12 @@ class LibraryController(QObject):
         if self._closed:
             return 0
         wanted = [key for key in keys if isinstance(key, str) and key in self.model._keys]
+        if self._duplicate_only:
+            if self.copiesLocked or self.duplicatesSettling:
+                return 0
+            eligible = {item["key"] for group in self._duplicate_groups for item in group["items"]
+                        if item["copy"] and not item["favorite"] and not item["missing"]}
+            wanted = [key for key in wanted if key in eligible]
         added, _unavailable, _overflow = self._extend_selection(wanted, self._selection_keys)
         return added
 
@@ -1951,53 +1421,9 @@ class LibraryController(QObject):
     def duplicateProgressTotal(self):
         return self._dup_total
 
-    @Property(bool, notify=aiScanningChanged)
-    def aiScanning(self):
-        return self._ai_scanning
-
-    @Property(bool, notify=changed)
-    def aiCancellable(self):
-        return self._exclusive in ("ai", "teach")
-
-    @Property(int, notify=aiScanProgress)
-    def aiProgressCurrent(self):
-        return self._ai_current
-
-    @Property(int, notify=aiScanProgress)
-    def aiProgressTotal(self):
-        return self._ai_total
-
     @Property(bool, notify=changed)
     def selectedIsFavorite(self):
         return bool(self._selected.get("favorite", False))
-
-    @Property("QVariantList", notify=changed)
-    def selectedTags(self):
-        return self._selected.get("tags", []).copy()
-
-    @Property("QVariantList", notify=changed)
-    def selectedHashtags(self):
-        return self._selected.get("hashtags", []).copy()
-
-    @Property(str, notify=changed)
-    def selectedAiCategory(self):
-        return self._selected.get("ai_category", "") or ""
-
-    @Property(bool, notify=changed)
-    def selectedAiConfirmed(self):
-        return bool(self._selected.get("ai_confirmed", False))
-
-    @Property("QVariantList", notify=changed)
-    def selectedAiTags(self):
-        """The AI tags shown on the opened photo: [{tag, source, confirmed}], confirmed ones first."""
-        return [dict(item) for item in self._selected.get("ai_tags", []) if isinstance(item, dict)]
-
-    @Property(str, notify=changed)
-    def selectedAiConfidence(self):
-        value = self._selected.get("ai_confidence", -1)
-        if not isinstance(value, (int, float)) or value < 0:
-            return ""
-        return f"{round(float(value) * 100)}%"
 
     @Property(str, notify=changed)
     def dateField(self):
@@ -2016,6 +1442,10 @@ class LibraryController(QObject):
         return bool(self._receipt)
 
     @Property(str, notify=changed)
+    def searchText(self):
+        return self._query
+
+    @Property(str, notify=changed)
     def filterSummary(self):
         parts = []
         if self._receipt:
@@ -2024,12 +1454,6 @@ class LibraryController(QObject):
             parts.append("검색: " + self._query)
         if self._author:
             parts.append("작성자 @" + self._author)
-        if self._hashtag:
-            parts.append("해시태그 " + (self._hashtag if self._hashtag.startswith("#") else "#" + self._hashtag))
-        if self._user_tag:
-            parts.append("내 태그 #" + self._user_tag)
-        if self._ai_category:
-            parts.append(f"AI 분류 {self._ai_category}")
         if self._favorite_only:
             parts.append("★ 즐겨찾기")
         if self._duplicate_only:
@@ -2112,10 +1536,6 @@ class LibraryController(QObject):
         return self._busy
 
     @Property(bool, notify=changed)
-    def tagsLocked(self):
-        return self._exclusive in {"ai", "clear", "teach"}
-
-    @Property(bool, notify=changed)
     def filesLocked(self):
         return bool(self._exclusive)
 
@@ -2158,45 +1578,45 @@ class LibraryController(QObject):
         if reset:
             self._clear_filters()
         self._counts_loaded = False
-        self._ai_counts = []
-        self.aiCountsChanged.emit()
         self._authors = []
         self._authors_loaded = False
         self.authorsChanged.emit()
-        self._hashtags = []
-        self._hashtags_loaded = False
-        self.hashtagsChanged.emit()
-        self._user_tags = []
-        self._user_tags_loaded = False
-        self.userTagsChanged.emit()
+        self._favorite_count = 0
         self._duplicate_count = 0
         self.duplicateCountChanged.emit()
         self._distinct_count = 0
         self._distinct_undo = None
         self.duplicateDistinctChanged.emit()
         self._refresh(reload_authors=True)
-        if self._account and self._output_dir and library != self._auto_ai_seen:
-            # Scheduled saves run while the app is closed; their photos are classified now.
-            self._auto_ai_seen = library
-            self.classifyNewPhotos()
 
     @property
     def _counts_loaded(self):
-        return self._duplicate_counts_loaded and self._distinct_counts_loaded and self._ai_counts_loaded
+        return self._duplicate_counts_loaded and self._distinct_counts_loaded and self._favorite_count_loaded
 
     @_counts_loaded.setter
     def _counts_loaded(self, value):
         flag = bool(value)
         self._duplicate_counts_loaded = flag
         self._distinct_counts_loaded = flag
-        self._ai_counts_loaded = flag
+        self._favorite_count_loaded = flag
+
+    def _request_favorite_count(self):
+        """Queue behind visible work. A star or a deletion invalidates an in-flight count."""
+        if not getattr(self._repository, "_has_tweet_facets", True):
+            self._favorite_count_loaded = True
+            return
+        self._favorite_count_loaded = False
+        self._favorite_count_stamp += 1
+        with self._condition:
+            self._interactive = deque(item for item in self._interactive if item[0] != "favorite_count")
+            self._interactive.append(("favorite_count", self._generation, self._selection_serial,
+                                      str(self._favorite_count_stamp)))
+            self._condition.notify_all()
 
     @Slot()
     def refresh(self):
         # The same listing read again (files were recycled, a save ended): duplicate cards keep their place.
         self._authors_loaded = False
-        self._hashtags_loaded = False
-        self._user_tags_loaded = False
         self._counts_loaded = False
         self._refresh(reload_authors=True, keep_place=True)
 
@@ -2238,22 +1658,17 @@ class LibraryController(QObject):
             self._status = status
         with self._condition:
             self._pending = deque(item for item in self._pending if item[0] in _EXCLUSIVE_ACTIONS)
-            self._interactive = deque(item for item in self._interactive if item[0] == "sync_tag_examples")
+            self._interactive.clear()
             self._condition.notify_all()
         request = self._make_request()
         if request is None:
             self._authors = []
             self._authors_loaded = False
             self.authorsChanged.emit()
-            self._hashtags = []
-            self._hashtags_loaded = False
-            self.hashtagsChanged.emit()
-            self._user_tags = []
-            self._user_tags_loaded = False
-            self.userTagsChanged.emit()
         self._repository.configure(request)
-        if request is not None and (reload_authors or not self._authors_loaded or not self._hashtags_loaded
-                                    or not self._user_tags_loaded or not self._counts_loaded):
+        if request is not None and (reload_authors or not self._favorite_count_loaded):
+            self._request_favorite_count()
+        if request is not None and (reload_authors or not self._authors_loaded or not self._counts_loaded):
             with self._condition:
                 if reload_authors or not self._authors_loaded:
                     if getattr(self._repository, "_has_tweet_facets", True):
@@ -2261,15 +1676,6 @@ class LibraryController(QObject):
                         self._interactive.append(("authors", self._generation, self._selection_serial, ""))
                     else:
                         self._authors_loaded = True
-                if reload_authors or not self._hashtags_loaded:
-                    if getattr(self._repository, "_has_tweet_facets", True):
-                        self._hashtags_loaded = False
-                        self._interactive.append(("hashtags", self._generation, self._selection_serial, ""))
-                    else:
-                        self._hashtags_loaded = True
-                if reload_authors or not self._user_tags_loaded:
-                    self._user_tags_loaded = False
-                    self._interactive.append(("user_tags", self._generation, self._selection_serial, ""))
                 if reload_authors or not self._duplicate_counts_loaded:
                     self._duplicate_counts_loaded = False
                     self._interactive.append(("duplicate_counts", self._generation, self._selection_serial,
@@ -2277,17 +1683,12 @@ class LibraryController(QObject):
                 if reload_authors or not self._distinct_counts_loaded:
                     self._distinct_counts_loaded = False
                     self._interactive.append(("distinct_counts", self._generation, self._selection_serial, ""))
-                if reload_authors or not self._ai_counts_loaded:
-                    self._ai_counts_loaded = False
-                    self._interactive.append(("ai_counts", self._generation, self._selection_serial, ""))
                 self._condition.notify_all()
         if request is not None and self._statistics_wanted:
             # The reload above emptied the queue; an open statistics window still waits.
             with self._condition:
                 self._interactive.append(("statistics", self._generation, self._selection_serial, ""))
                 self._condition.notify_all()
-        if self._auto_ai_wanted:
-            self._auto_ai_timer.start()
         self.provider.clear_registry()
         self.model.search(str(self._generation))
         self.changed.emit()
@@ -2315,17 +1716,12 @@ class LibraryController(QObject):
             self.authorFilterChanged.emit()
         self._refresh(reload_authors=False)
 
-    @Slot(str, str, str, str, str, result=bool)
     @Slot(str, str, str, str, result=bool)
-    def setAdvancedFilters(self, author, date_field, first, last, hashtag=None):
+    def setAdvancedFilters(self, author, date_field, first, last):
         if self._closed:
             return False
         author = author.strip().lstrip("@").lower()
         first, last = first.strip(), last.strip()
-        if hashtag is not None:
-            hashtag = hashtag.strip() if isinstance(hashtag, str) else ""
-            if hashtag and not hashtag.startswith("#"):
-                hashtag = "#" + hashtag
         try:
             if date_field not in {"posted", "saved"} or (author and not re.fullmatch(r"[A-Za-z0-9_]{1,15}", author)):
                 raise ValueError
@@ -2342,19 +1738,13 @@ class LibraryController(QObject):
             return False
         # The basis only matters while a date is set; picking it first must not reload the grid.
         results_change = (author != self._author or first != self._date_from or last != self._date_to
-                          or (bool(first or last) and date_field != self._date_field)
-                          or (hashtag is not None and hashtag != self._hashtag))
+                          or (bool(first or last) and date_field != self._date_field))
         if (first, last) != (self._date_from, self._date_to):
             self._recent_days = 0
         author_changed = author != self._author
-        hashtag_changed = hashtag is not None and hashtag != self._hashtag
         self._author, self._date_field, self._date_from, self._date_to = author, date_field, first, last
-        if hashtag is not None:
-            self._hashtag = hashtag
         if author_changed:
             self.authorFilterChanged.emit()
-        if hashtag_changed:
-            self.hashtagFilterChanged.emit()
         if results_change:
             self._refresh(reload_authors=False)
         else:
@@ -2367,12 +1757,12 @@ class LibraryController(QObject):
             return
         today = date.today()
         if self.setAdvancedFilters(self._author, self._date_field, (today - timedelta(days=days-1)).isoformat(),
-                                   today.isoformat(), self._hashtag):
+                                   today.isoformat()):
             self._recent_days = days
 
     def search_settings(self):
-        return dict(query=self._query, author=self._author, hashtag=self._hashtag, tag=self._user_tag,
-                    ai=self._ai_category, favorites=self._favorite_only, duplicates=self._duplicate_only,
+        return dict(query=self._query, author=self._author,
+                    favorites=self._favorite_only, duplicates=self._duplicate_only,
                     basis=self._date_field, first=self._date_from, last=self._date_to, days=self._recent_days,
                     kind=self._media_type, order=self._order)
 
@@ -2386,8 +1776,7 @@ class LibraryController(QObject):
                 return False
         first, last, days = saved["first"], saved["last"], saved["days"]
         if (saved["kind"] not in _KINDS or saved["order"] not in _ORDERS or days not in (0, 7, 30)
-                or saved["basis"] not in ("posted", "saved") or not re.fullmatch(r"[A-Za-z0-9_]{0,15}", saved["author"])
-                or (saved["ai"] and saved["ai"] not in self._ai_tag_names)):
+                or saved["basis"] not in ("posted", "saved") or not re.fullmatch(r"[A-Za-z0-9_]{0,15}", saved["author"])):
             return False
         if days:
             today = date.today()
@@ -2404,6 +1793,7 @@ class LibraryController(QObject):
 
     def can_replace_search(self, saved, current):
         """Compare the actual filters, not the day a relative search was saved."""
+        saved = current_search(saved)
         if self._receipt or not self._search_dates(current):
             return False
         if not self._search_dates(saved):
@@ -2422,13 +1812,13 @@ class LibraryController(QObject):
         return effective(saved) != effective(current)
 
     def describe_search(self, saved):
+        saved = current_search(saved)
         if not self._search_dates(saved):
             return "저장한 조건을 확인할 수 없습니다."
         kind = {"all": "전체", "photo": "사진", "video": "영상", "animated_gif": "GIF"}
         order = {"saved": "최근 저장", "posted": "최신 게시물", "posted_oldest": "오래된 게시물", "liked": "좋아요순"}
         parts = (["중복 사진"] if saved["duplicates"] else [kind[saved["kind"]], order[saved["order"]]])
-        for field, prefix in (("query", "검색어 "), ("author", "작성자 @"), ("hashtag", "해시태그 "),
-                              ("tag", "내 태그 "), ("ai", "AI 분류 ")):
+        for field, prefix in (("query", "검색어 "), ("author", "작성자 @")):
             if saved[field]:
                 parts.append(prefix + saved[field])
         if saved["favorites"]:
@@ -2441,20 +1831,18 @@ class LibraryController(QObject):
         return " · ".join(parts)
 
     def restore_search(self, saved):
+        saved = current_search(saved)
         dates = self._search_dates(saved)
         if not dates:
             return False
         first, last = dates
         days = saved["days"]
         self._receipt, self._receipt_label = 0, ""
-        self._query, self._author, self._hashtag = saved["query"], saved["author"], saved["hashtag"]
-        self._user_tag, self._ai_category, self._ai_origin = saved["tag"], saved["ai"], ""
+        self._query, self._author = saved["query"], saved["author"]
         self._favorite_only, self._duplicate_only = saved["favorites"], saved["duplicates"]
         self._date_field, self._date_from, self._date_to, self._recent_days = saved["basis"], first, last, days
         self._media_type, self._order = saved["kind"], saved["order"]
         self.authorFilterChanged.emit()
-        self.hashtagFilterChanged.emit()
-        self.userTagFilterChanged.emit()
         self.favoriteFilterChanged.emit()
         self.duplicateFilterChanged.emit()
         self.filtersRestored.emit(self._query, self._media_type, self._order)
@@ -2478,23 +1866,13 @@ class LibraryController(QObject):
         self._receipt, self._receipt_label = 0, ""
         self._recent_days = 0
         author_changed = self._author != ""
-        hashtag_changed = self._hashtag != ""
         fav_changed = self._favorite_only
         dup_changed = self._duplicate_only
-        tag_changed = self._user_tag != ""
-        ai_changed = bool(self._ai_category or self._ai_origin)
-        self._query = self._author = self._hashtag = self._date_from = self._date_to = self._user_tag = ""
-        self._ai_category = self._ai_origin = ""
+        self._query = self._author = self._date_from = self._date_to = ""
         self._favorite_only = False
         self._duplicate_only = False
         if author_changed:
             self.authorFilterChanged.emit()
-        if hashtag_changed:
-            self.hashtagFilterChanged.emit()
-        if tag_changed:
-            self.userTagFilterChanged.emit()
-        if ai_changed:
-            self.changed.emit()
         if fav_changed:
             self.favoriteFilterChanged.emit()
         if dup_changed:
@@ -2502,281 +1880,6 @@ class LibraryController(QObject):
         self._date_field = "posted"
         self._media_type, self._order = "all", "saved"
         self.filtersRestored.emit("", "all", "saved")
-
-    @Slot(str)
-    def setUserTag(self, tag):
-        tag = _normalize_tag(tag)
-        if tag == self._user_tag:
-            return
-        self._user_tag = tag
-        self.userTagFilterChanged.emit()
-        self._refresh(reload_authors=False)
-
-    @Slot(str, str)
-    def setAiFilter(self, category, origin):
-        category = valid_tag(category) if isinstance(category, str) else ""
-        # The screen shows one list per AI tag. Estimated and taught photos
-        # are no longer split; the second argument stays for older callers.
-        origin = ""
-        if category not in self._ai_tag_names:
-            category = ""
-        if category == self._ai_category and origin == self._ai_origin:
-            return
-        self._ai_category, self._ai_origin = category, origin
-        self._refresh(reload_authors=False)
-
-    # -- the AI tags --------------------------------------------------------------------------
-    @staticmethod
-    def _rule_status(rule):
-        """One line for the AI tag manager on how a tag is decided now."""
-        pos, neg = int(rule.get("pos_count") or 0), int(rule.get("neg_count") or 0)
-        regime = rule.get("regime") or ""
-        no = f" · 아님 {neg:,}장" if neg else ""
-        if pos == 0:
-            if rule.get("built_in"):
-                return "기본 분류" + no
-            return "예시 1장 이상 필요" + no
-        if regime == "linear" or pos >= 5:
-            return ("기본 + " if rule.get("built_in") else "") + f"예시 {pos:,}장 · 학습됨" + no
-        return ("기본 + " if rule.get("built_in") else "") + f"예시 {pos:,}장 · 닮은 사진 찾기 (5장부터 학습)" + no
-
-    @Slot()
-    def reloadAiProfile(self):
-        """The other tab changed the shared AI profile: show its tags and what they learned."""
-        if not self._closed:
-            self._reload_ai_rules(announce=False)
-
-    def _reload_ai_rules(self, emit=True, announce=True, rules_snapshot=None):
-        """Read the AI tags again from the shared profile (a small local database, no AI libraries).
-
-        ``announce`` tells the other tab when something changed here (aiProfileChanged).
-        """
-        if rules_snapshot is not None:
-            rules, deleted = rules_snapshot
-        else:
-            rules, deleted = [], 0
-            profile = _open_profile()
-            if profile is not None:
-                try:
-                    with closing(profile):
-                        rules = profile.active_tags(include_disabled=True)
-                        deleted = profile.deleted_builtin_count()
-                except AiProfileError:
-                    rules = []
-            else:
-                # The app data folder cannot hold the profile: offer the defaults, untaught.
-                rules = [{"tag": name, "enabled": True, "built_in": True, "pos_count": 0, "neg_count": 0,
-                          "regime": "zeroshot"} for name in CATEGORY_NAMES]
-        shown = [{"tag": rule["tag"], "enabled": bool(rule["enabled"]), "built_in": bool(rule["built_in"]),
-                  "pos_count": int(rule.get("pos_count") or 0), "neg_count": int(rule.get("neg_count") or 0),
-                  "regime": rule.get("regime") or "", "status_text": self._rule_status(rule)} for rule in rules]
-        names = [rule["tag"] for rule in shown if rule["enabled"]]
-        names_changed = names != self._ai_tag_names
-        rules_changed = shown != self._ai_rules or deleted != self._ai_deleted_builtin
-        self._ai_rules = shown
-        self._ai_tag_names = names
-        self._ai_known_names = {rule["tag"] for rule in shown}
-        self._ai_deleted_builtin = deleted
-        if not emit:
-            return
-        if names_changed:
-            self.aiCategoriesChanged.emit()
-        if rules_changed:
-            self.aiTagRulesChanged.emit()
-        if names_changed and self._ai_category and self._ai_category not in names:
-            # The tag this list was filtered on is switched off or deleted (here or in the other
-            # tab): the list shows every photo again instead of the guesses of a tag that is gone.
-            self.setAiFilter("", "")
-        if announce and (names_changed or rules_changed):
-            self.aiProfileChanged.emit()
-        if names_changed and self._selected:
-            self._reselect()
-        if not announce and (names_changed or rules_changed):
-            self.classifyNewPhotos()
-        if names_changed:
-            # The menu's counts follow the tag list.
-            self._ai_counts_loaded = False
-            with self._condition:
-                self._interactive.append(("ai_counts", self._generation, self._selection_serial, ""))
-                self._condition.notify_all()
-
-    def _profile_edit(self, edit, message):
-        """Run one change of the shared AI profile; say so when it could not be saved."""
-        if self._closed:
-            return None
-        profile = _open_profile()
-        if profile is None:
-            self._status = "AI 태그 설정을 저장하지 못했습니다. LuvBox 기록 폴더의 권한을 확인해 주세요."
-            self.changed.emit()
-            return None
-        try:
-            with closing(profile):
-                result = edit(profile)
-        except AiProfileError as exc:
-            self._status = str(exc)
-            self.changed.emit()
-            return None
-        self._reload_ai_rules()
-        if message:
-            self._status = message
-            self.changed.emit()
-        return result
-
-    @Slot(str, result=bool)
-    def addAiTag(self, tag):
-        """Make a tag an AI tag (a new one, a deleted one back, or one of the person's own tags)."""
-        clean = valid_tag(tag)
-        if not clean:
-            self._status = "AI 태그 이름은 1~50자로 적어 주세요."
-            self.changed.emit()
-            return False
-        added = self._profile_edit(lambda profile: profile.add_tag(clean),
-                                   f"AI 태그에 #{clean} 추가 완료 · ‘지금 다시 분류’로 사진에 반영합니다.")
-        if added is None:
-            return False
-        # Photos the person already tagged this way are its first examples (synced off the UI thread).
-        if self._account and self._output_dir:
-            epoch = self._repository.catalog_epoch() if hasattr(self._repository, "catalog_epoch") else None
-            with self._condition:
-                self._interactive.append(("sync_tag_examples", self._generation, self._selection_serial, clean, epoch))
-                self._condition.notify_all()
-        return True
-
-    @Slot(str, result=bool)
-    def enableUserTagAsAi(self, tag):
-        return self.addAiTag(tag)
-
-    @Slot(str, bool, result=bool)
-    def setAiTagEnabled(self, tag, enabled):
-        clean = valid_tag(tag)
-        if not clean:
-            return False
-        done = self._profile_edit(lambda profile: profile.set_tag_enabled(clean, bool(enabled)),
-                                  f"#{clean} 자동분류를 " + ("켰습니다." if enabled else "껐습니다."))
-        return bool(done)
-
-    @Slot(str, result=bool)
-    @Slot(str, bool, result=bool)
-    def deleteAiTag(self, tag, purge_examples=False):
-        """The tag stops being an AI tag. Its examples stay unless ``purge_examples``; typed tags stay."""
-        clean = valid_tag(tag)
-        if not clean:
-            return False
-        done = self._profile_edit(lambda profile: profile.delete_tag(clean, purge_examples=bool(purge_examples)),
-                                  f"AI 태그에서 #{clean} 삭제 완료 · ‘지금 다시 분류’로 사진에서도 뺍니다.")
-        return bool(done)
-
-    @Slot(result=int)
-    def restoreBuiltinAiTags(self):
-        restored = self._profile_edit(lambda profile: profile.restore_builtin_tags(), "")
-        if restored:
-            self._status = f"기본 AI 태그 {restored}개를 되살렸습니다."
-            self.changed.emit()
-        return int(restored or 0)
-
-    @Slot(result=bool)
-    def reclassifyNow(self):
-        """Give every photo its AI tags again from the stored features, without reading the photos."""
-        if not self._exclusive and hasattr(self._repository, "_ai_cancel"):
-            self._repository._ai_cancel.clear()
-        return self._begin_exclusive("ai", "reclassify", "AI 태그를 다시 매기는 중…")
-
-    def _queue_teach(self, category, keys, positive=True):
-        if self._closed:
-            return False
-        tag = valid_tag(category) if category else ""
-        if (category and not tag) or (not tag and positive):
-            self._status = "가르칠 분류를 다시 선택해 주세요."
-            self.changed.emit()
-            return False
-        if self._exclusive:
-            self._status = _EXCLUSIVE_BUSY[self._exclusive]
-            self.changed.emit()
-            return False
-        idents = []
-        taught_keys = []
-        skipped = 0
-        seen = set()
-        for key in keys:
-            ident, photo = self._teach_identity(key)
-            if ident is None:
-                continue
-            if not photo:
-                skipped += 1
-                continue
-            if ident in seen:
-                continue
-            seen.add(ident)
-            idents.append(ident)
-            taught_keys.append(key)
-        if not idents:
-            self._status = "가르칠 사진이 없습니다. 영상과 GIF는 이 분류에 넣지 않습니다." if skipped else "가르칠 사진을 선택해 주세요."
-            self.changed.emit()
-            return False
-        self._teach_request = (tag, bool(positive), idents, taught_keys)
-        self._skipped_teach = skipped
-        return self._begin_exclusive("teach", "teach", "분류를 저장하는 중…")
-
-    @Slot(str, str, result=bool)
-    def teachOne(self, key, category):
-        return self._queue_teach(category, [key], bool(category))
-
-    @Slot(str, result=bool)
-    def teachSelected(self, category):
-        if not self.selectedKey:
-            self._status = "미리보기에서 사진을 연 뒤 분류를 가르쳐 주세요."
-            self.changed.emit()
-            return False
-        return self._queue_teach(category, [self.selectedKey], bool(category))
-
-    @Slot(str, result=bool)
-    def teachSelection(self, category):
-        return self._queue_teach(category, list(self._selection_keys), bool(category))
-
-    @Slot(str, str, bool, result=bool)
-    def teachTag(self, key, tag, positive):
-        """"Yes, this" (✓) or "not this" about one AI tag on one photo; the AI learns from it."""
-        return self._queue_teach(tag, [key], bool(positive))
-
-    @Slot(str, bool, result=bool)
-    def teachSelectionTag(self, tag, positive):
-        return self._queue_teach(tag, list(self._selection_keys), bool(positive))
-
-    def _upsert_cached_user_tag(self, clean: str, delta: int = 1) -> None:
-        normalized: list[dict] = []
-        found = False
-        for item in self._user_tags:
-            if isinstance(item, dict):
-                t = str(item.get("tag", ""))
-                c = int(item.get("count", 0) or 0)
-            else:
-                t = str(item)
-                c = 1
-            if not t:
-                continue
-            if t == clean:
-                found = True
-                new_c = c + delta
-                if new_c <= 0:
-                    continue
-                c = new_c
-            normalized.append({"tag": t, "count": c})
-        if not found and delta > 0:
-            normalized.append({"tag": clean, "count": delta})
-        normalized.sort(key=lambda r: (-int(r.get("count", 0)), str(r.get("tag", ""))))
-        self._user_tags = normalized
-        # The tag being filtered on stays the filter even when its last photo
-        # loses it: the list on screen is still that filter's list, and the
-        # filter chip names a tag that is no longer in the list on its own.
-        # (Turning the filter off here left one photo listed under "no filter".)
-        self.userTagsChanged.emit()
-
-    def _refuse_tags(self):
-        if self._exclusive not in {"ai", "clear", "teach"}:
-            return False
-        self._status = _TAG_LOCKED
-        self.changed.emit()
-        return True
 
     def _begin_exclusive(self, kind, action, status):
         if self._closed:
@@ -2786,18 +1889,6 @@ class LibraryController(QObject):
             self.changed.emit()
             return False
         self._exclusive = kind
-        if kind in ("ai", "teach"):
-            # A stop asked of an earlier scan must not end this one at once. Only the button's
-            # own slot used to clear it, so after one "분류 중단" every classification that
-            # started by itself (after a save, on opening) ended as "stopped" straight away.
-            cancel = getattr(self._repository, "_ai_cancel", None)
-            if cancel is not None:
-                cancel.clear()
-        if kind == "ai":
-            self._ai_scanning = True
-            self._ai_current = 0
-            self._ai_total = 0
-            self.aiScanningChanged.emit()
         if status is not None:
             self._status = status
         epoch = self._repository.catalog_epoch() if hasattr(self._repository, "catalog_epoch") else None
@@ -2806,25 +1897,6 @@ class LibraryController(QObject):
             self._condition.notify_all()
         self.changed.emit()
         return True
-
-    @Slot(str, result=int)
-    def addTagToSelection(self, tag):
-        if self._refuse_tags() or self._closed or not tag:
-            return 0
-        clean = _normalize_tag(tag)
-        if not clean:
-            return 0
-        count = self._repository.add_tag_batch(list(self._selection_keys), self._generation, clean)
-        if count:
-            self._upsert_cached_user_tag(clean, delta=count)
-            self._user_tags_loaded = False
-            if clean in self._ai_known_names:
-                self._reload_ai_rules()
-            # A tag does not change which photos are listed, so the place, the selection and an
-            # open preview stay. A tag typed with an AI tag's name keeps the photos in that AI
-            # tag's list too: the list shows typed tags of that name as well.
-            self._settle(f"선택한 {count:,}개 사진에 #{clean} 태그를 추가했습니다.", reload=False)
-        return count
 
     @Slot()
     def requestStatistics(self):
@@ -2838,21 +1910,27 @@ class LibraryController(QObject):
             self._interactive.append(("statistics", self._generation, self._selection_serial, ""))
             self._condition.notify_all()
 
-    @Slot(bool)
-    def setFavoriteOnly(self, enabled):
-        if self._closed or self._favorite_only == bool(enabled):
+    @Slot(bool, bool)
+    def setCollections(self, favorites, duplicates):
+        favorites, duplicates = bool(favorites), bool(duplicates)
+        changed_fav = favorites != self._favorite_only
+        changed_dup = duplicates != self._duplicate_only
+        if self._closed or not (changed_fav or changed_dup):
             return
-        self._favorite_only = bool(enabled)
-        self.favoriteFilterChanged.emit()
+        self._favorite_only, self._duplicate_only = favorites, duplicates
+        if changed_fav:
+            self.favoriteFilterChanged.emit()
+        if changed_dup:
+            self.duplicateFilterChanged.emit()
         self._refresh(reload_authors=False)
 
     @Slot(bool)
+    def setFavoriteOnly(self, enabled):
+        self.setCollections(enabled, self._duplicate_only)
+
+    @Slot(bool)
     def setDuplicateOnly(self, enabled):
-        if self._closed or self._duplicate_only == bool(enabled):
-            return
-        self._duplicate_only = bool(enabled)
-        self.duplicateFilterChanged.emit()
-        self._refresh(reload_authors=False)
+        self.setCollections(self._favorite_only, enabled)
 
     @Slot(result=bool)
     @Slot(bool, result=bool)
@@ -2870,55 +1948,6 @@ class LibraryController(QObject):
             self._repository._duplicate_cancel.set()
             self._status = "중복 검사 중단 중…"
             self.changed.emit()
-
-    def setAutoClassify(self, enabled):
-        """Preference: classify newly saved photos on their own, with the model already on this PC."""
-        enabled = bool(enabled)
-        turned_on = enabled and not self._auto_classify
-        self._auto_classify = enabled
-        if not enabled:
-            self._auto_ai_wanted = False
-            self._auto_ai_timer.stop()
-        elif turned_on:
-            self.classifyNewPhotos()
-
-    @Slot()
-    def classifyNewPhotos(self):
-        """A save ended or a library opened: classify photos that have no category yet.
-
-        Quiet when there is nothing to do, and it waits for a running job.
-        """
-        if self._closed or not self._auto_classify:
-            return
-        self._auto_ai_wanted = True
-        self._auto_ai_timer.start()
-
-    def _look_for_new_photos(self):
-        if self._closed or not self._auto_classify or not self._auto_ai_wanted:
-            return
-        if self._exclusive or getattr(self, "_deletion_busy", False) or not (self._account and self._output_dir):
-            return                      # asked again when the running job ends
-        with self._condition:
-            if not any(item[0] == "auto_ai_check" for item in self._pending):
-                self._pending.append(("auto_ai_check", self._generation, self._selection_serial, "", None))
-                self._condition.notify_all()
-
-    @Slot(result=bool)
-    def scanAiTags(self):
-        if not self._exclusive and hasattr(self._repository, "_ai_cancel"):
-            self._repository._ai_cancel.clear()
-        return self._begin_exclusive("ai", "scan_ai_tags", "AI 자동분류 준비 중…")
-
-    @Slot()
-    def cancelAiScan(self):
-        if self._exclusive in ("ai", "teach") and hasattr(self._repository, "_ai_cancel"):
-            self._repository._ai_cancel.set()
-            self._status = "분류 가르치기 중단 중…" if self._exclusive == "teach" else "AI 자동분류 중단 중…"
-            self.changed.emit()
-
-    @Slot(result=bool)
-    def clearAiTags(self):
-        return self._begin_exclusive("clear", "clear_ai_tags", "AI 자동분류 태그를 초기화하는 중…")
 
     def _duplicate_marks_changed(self, status):
         """Reload the duplicate list and its counts after a "not duplicates" mark changed."""
@@ -3015,8 +2044,8 @@ class LibraryController(QObject):
         # is hidden elsewhere, but a key press could still reach it while it kept the focus.
         if self._closed or not self._duplicate_only:
             return 0
-        if self._exclusive == "duplicates":
-            self._status = _HOLD_REASON["duplicates"]
+        if self._exclusive == "duplicates" or self.duplicatesSettling:
+            self._status = (_HOLD_REASON["duplicates"] if self.copiesLocked else "중복 사진 목록을 새로 읽고 있습니다.")
             self.changed.emit()
             return 0
         copy_keys = self._repository.duplicate_copy_keys(self._generation)
@@ -3024,6 +2053,10 @@ class LibraryController(QObject):
         similar = sum(1 for row in self.model._rows
                       if row.get("group") and not row.get("keeper") and not row.get("copy"))
         left = f" ‘비슷함’ {similar:,}장은 고르지 않았습니다." if similar else ""
+        protected = {row["key"] for row in self.model._rows if row.get("favorite") and row.get("copy")}
+        if protected:
+            copy_keys = [key for key in copy_keys if key not in protected]
+            left += f" 즐겨찾기에 있는 사본 {len(protected):,}장은 제외했습니다."
         if not copy_keys:
             self._status = "선택할 중복 사본이 없습니다." + left
             self.changed.emit()
@@ -3033,7 +2066,7 @@ class LibraryController(QObject):
         if waiting:
             left += f" 아직 불러오지 않은 사본 {waiting:,}장은 아래로 내린 뒤 한 번 더 누르면 고릅니다."
         loaded_copies = [k for k in copy_keys if k in self.model._keys and k not in self._selection_keys]
-        selectable, _, _ = self._repository.selectable_keys(loaded_copies)
+        selectable, _, overflow = self._repository.selectable_keys(loaded_copies)
         capacity = max(0, MAX_SELECTION - len(self._selection_keys))
         copy_keys = selectable[:capacity]
         if not copy_keys:
@@ -3045,7 +2078,7 @@ class LibraryController(QObject):
         self._selection_keys.update(copy_keys)
         self._batch_selection_changed()
         self._status = f"중복 사본 {len(copy_keys):,}개를 선택했습니다."
-        if len(selectable) > capacity:
+        if overflow or len(selectable) > capacity:
             self._status += " 한 번에 최대 2,000개를 선택할 수 있습니다."
         self._status += left
         self.changed.emit()
@@ -3073,7 +2106,10 @@ class LibraryController(QObject):
             self._selected["favorite"] = new_state
             self.changed.emit()
         self.model.setFavorite(key, new_state)
+        self._request_favorite_count()
         if self._duplicate_only:
+            if new_state and key in self._selection_keys:
+                self.removeFromSelection([key])
             # A favorite is the photo its group keeps. The groups stay: their cards are redrawn in
             # place, and the photo opened and the photos picked are found again under the new keys.
             self._refresh(reload_authors=False, keep_place=True, keep_opened=True)
@@ -3096,88 +2132,6 @@ class LibraryController(QObject):
         if not added and self._status == _FAVORITE_ERROR:
             return _FAVORITE_ERROR
         return "즐겨찾기에 추가했습니다." if added else "즐겨찾기에서 제외했습니다."
-
-    @Slot(str, result=bool)
-    def addSelectedTag(self, tag):
-        if self._refuse_tags() or self._closed or not self.selectedKey or not tag:
-            return False
-        clean = _normalize_tag(tag)
-        if not clean:
-            return False
-        had_user_tag = any(
-            (t.get("tag") == clean and t.get("source") == "user") if isinstance(t, dict) else str(t) == clean
-            for t in self._selected.get("tags", [])
-        )
-        ok = self._repository.add_tag(self.selectedKey, self._generation, clean)
-        if ok:
-            tags = [t for t in self._selected.get("tags", []) if (t.get("tag") if isinstance(t, dict) else str(t)) != clean]
-            tags.append({"tag": clean, "source": "user"})
-            tags.sort(key=lambda t: str(t.get("tag", "")) if isinstance(t, dict) else str(t))
-            self._selected["tags"] = tags
-            # A typed tag of an AI label's name takes that label's place on the photo.
-            self._selected["ai_tags"] = [item for item in self._selected.get("ai_tags", [])
-                                         if isinstance(item, dict) and item.get("tag") != clean]
-            if not had_user_tag:
-                self._upsert_cached_user_tag(clean, delta=1)
-            self._user_tags_loaded = False
-            if clean in self._ai_known_names:
-                self._reload_ai_rules()
-            # The photo stays in every list it was in: an AI tag's list shows typed tags of its name too.
-            self._settle(self._status, reload=False)
-        return ok
-
-    @Slot(str, result=bool)
-    def removeSelectedTag(self, tag):
-        if self._refuse_tags() or self._closed or not self.selectedKey or not tag:
-            return False
-        clean = _normalize_tag(tag)
-        if not clean:
-            return False
-        had_user_tag = any(
-            (t.get("tag") == clean and t.get("source") == "user") if isinstance(t, dict) else str(t) == clean
-            for t in self._selected.get("tags", [])
-        )
-        was_ai = any(
-            isinstance(t, dict) and t.get("tag") == clean and t.get("source") in ("ai", "confirmed")
-            for t in self._selected.get("tags", [])
-        )
-        remover = getattr(self._repository, "remove_tag_detailed", None)
-        if callable(remover):
-            ok, confirmed_restored = remover(self.selectedKey, self._generation, clean)
-        else:
-            ok = bool(self._repository.remove_tag(self.selectedKey, self._generation, clean))
-            confirmed_restored = False
-        if ok:
-            tags = [t for t in self._selected.get("tags", []) if (t.get("tag") if isinstance(t, dict) else str(t)) != clean]
-            if confirmed_restored:
-                tags.append({"tag": clean, "source": "confirmed"})
-                ai_tags = [item for item in self._selected.get("ai_tags", [])
-                           if isinstance(item, dict) and item.get("tag") != clean]
-                ai_tags.append({"tag": clean, "confirmed": True, "source": "confirmed"})
-                self._selected["ai_tags"] = ai_tags
-            else:
-                self._selected["ai_tags"] = [item for item in self._selected.get("ai_tags", [])
-                                             if isinstance(item, dict) and item.get("tag") != clean]
-            self._selected["tags"] = tags
-            if had_user_tag:
-                self._upsert_cached_user_tag(clean, delta=-1)
-            self._user_tags_loaded = False
-            if clean in self._ai_known_names:
-                self._reload_ai_rules()
-            leaves = (clean == self._user_tag and had_user_tag) or (clean == self._ai_category and not confirmed_restored)
-            if not was_ai:
-                status_text = self._status
-            elif getattr(self, "_share_learning", True) is False:
-                status_text = f"#{clean} 태그를 빼고 이 폴더에만 반영했습니다."
-            else:
-                status_text = f"#{clean} 태그를 빼고 AI 학습에 반영했습니다."
-            if not (leaves and self.removeDeleted([self.selectedKey])):
-                self._settle(status_text, reload=leaves)
-            elif was_ai:
-                if self._busy:
-                    self._preserve_status_serial = self._selection_serial
-                self._settle(status_text, reload=False)
-        return ok
 
     @Slot(bool)
     def setSelectionMode(self, enabled):
@@ -3318,9 +2272,21 @@ class LibraryController(QObject):
     def _select_loaded(self, *, invert):
         if self._closed:
             return
-        candidates = (row["key"] for row in self.model._rows
-                      if not invert or row["key"] not in self._selection_keys)
-        selectable, unavailable, overflow = self._repository.selectable_keys(candidates)
+        # The duplicate review also has a direct, deliberate per-photo pick.
+        # Keep stars out of broad shortcuts just like the group copy buttons.
+        protected = 0
+
+        def candidates():
+            nonlocal protected
+            for row in self.model._rows:
+                if invert and row["key"] in self._selection_keys:
+                    continue
+                if self._duplicate_only and row.get("favorite"):
+                    protected += 1
+                    continue
+                yield row["key"]
+
+        selectable, unavailable, overflow = self._repository.selectable_keys(candidates())
         if invert and overflow:
             self._status = "선택을 반전하면 2,000개가 넘습니다. 필터로 사진을 줄여 주세요."
             self.changed.emit()
@@ -3330,8 +2296,9 @@ class LibraryController(QObject):
         self._selection_keys = set(selectable)
         self._selection_mode = True
         self._batch_selection_changed()
-        if overflow or unavailable:
+        if overflow or unavailable or protected:
             self._status = (f"확인된 파일 {len(self._selection_keys):,}개를 선택했습니다. " +
+                            (f"즐겨찾기 {protected:,}개는 제외했습니다. " if protected else "") +
                             (f"파일 없음·확인 불가 {unavailable:,}개는 제외했습니다. " if unavailable else "") +
                             ("한 번에 최대 2,000개를 선택할 수 있습니다." if overflow else "")).strip()
         else:
@@ -3461,15 +2428,11 @@ class LibraryController(QObject):
             if self.model._rows:
                 self.selectItem(self.model._rows[min(successor, len(self.model._rows) - 1)]["key"])
         # Counts beside the filters include the files that just left.
+        self._request_favorite_count()
         facets = getattr(self._repository, "_has_tweet_facets", True)
         self._authors_loaded = not facets
-        self._hashtags_loaded = not facets
-        self._user_tags_loaded = False
         self._duplicate_counts_loaded = False
-        self._ai_counts_loaded = False
-        actions = ("authors", "hashtags", "user_tags", "duplicate_counts", "ai_counts") if facets else (
-            "user_tags", "duplicate_counts", "ai_counts"
-        )
+        actions = ("authors", "duplicate_counts") if facets else ("duplicate_counts",)
         with self._condition:
             for action in actions:
                 stamp = str(self._duplicate_count_stamp) if action == "duplicate_counts" else ""
@@ -3596,34 +2559,15 @@ class LibraryController(QObject):
             if action == "authors":
                 reader = getattr(self._repository, "authors", None)
                 selection = reader(generation) if callable(reader) else []
-            elif action == "hashtags":
-                reader = getattr(self._repository, "hashtags", None)
-                selection = reader(generation) if callable(reader) else []
-            elif action == "user_tags":
-                reader = getattr(self._repository, "user_tags", None)
-                selection = reader(generation) if callable(reader) else []
-            elif action == "duplicate_counts":
-                reader = getattr(self._repository, "duplicate_counts", None)
+            elif action in ("duplicate_counts", "favorite_count"):
+                reader = getattr(self._repository, action, None)
                 selection = (key, reader(generation) if callable(reader) else 0)
-            elif action == "auto_ai_check":
-                reader = getattr(self._repository, "auto_ai_pending", None)
-                selection = bool(reader(generation)) if callable(reader) else False
             elif action == "distinct_counts":
                 reader = getattr(self._repository, "distinct_counts", None)
                 selection = reader(generation) if callable(reader) else 0
             elif action == "statistics":
                 reader = getattr(self._repository, "overview", None)
                 selection = reader(generation) if callable(reader) else None
-            elif action == "ai_counts":
-                reader = getattr(self._repository, "ai_counts", None)
-                selection = reader(generation) if callable(reader) else []
-            elif action == "sync_tag_examples":
-                reader = getattr(self._repository, "sync_tag_examples", None)
-                if callable(reader):
-                    kwargs = {"epoch": epoch} if "epoch" in inspect.signature(reader).parameters else {}
-                    selection = bool(reader(generation, [key], **kwargs))
-                else:
-                    selection = False
             elif action == "scan_duplicates":
                 def on_progress(cur, tot):
                     message = ("사진 비교·중복 묶음 정리 중…" if cur == tot else
@@ -3646,143 +2590,9 @@ class LibraryController(QObject):
                         selection, message = None, _CATALOG_MOVED
                     else:
                         selection = count
-                        kind = "같은 사진(크기·화질만 다른 것 포함)" if near else "완전히 같은 사진"
-                        message = f"{kind} {count:,}장을 찾았습니다." if count else f"{kind}이 없습니다."
-            elif action in ("scan_ai_tags", "auto_ai_tags", "reclassify"):
-                progress_state = {"cur": 0, "tot": 0}
-                def on_ai_progress(cur, tot):
-                    progress_state["cur"] = cur
-                    progress_state["tot"] = tot
-                    self._emit(generation, serial, "ai_scan_progress", (cur, tot), f"AI 자동분류 중… ({cur:,} / {tot:,})", epoch)
-                def on_ai_status(msg):
-                    # Keep the last real count. A status line used to reset it to 0/0.
-                    self._emit(
-                        generation, serial, "ai_scan_progress",
-                        (progress_state["cur"], progress_state["tot"]), msg, epoch,
-                    )
-                try:
-                    # The run that starts on its own never downloads the model.
-                    if hasattr(self._repository, "_ai_wrote"):
-                        self._repository._ai_wrote = False
-                    if action == "reclassify":
-                        count = self._repository.reclassify(
-                            generation, progress_callback=on_ai_progress, status_callback=on_ai_status, epoch=epoch)
-                    else:
-                        extra = {"download": False} if action == "auto_ai_tags" else {}
-                        count = self._repository.scan_ai_tags(
-                            generation,
-                            progress_callback=on_ai_progress,
-                            status_callback=on_ai_status,
-                            epoch=epoch,
-                            **extra,
-                        )
-                    if not self._same_catalog(epoch):
-                        selection, message = None, _CATALOG_MOVED
-                    else:
-                        selection = count
-                        seen = progress_state["tot"]
-                        note = getattr(self._repository, "_scan_note", "")
-                        if action == "reclassify":
-                            if count:
-                                message = f"AI 태그를 다시 매겼습니다: 사진 {count:,}장의 AI 태그가 바뀌었습니다."
-                            elif not getattr(self._repository, "_ai_had_embeddings", True):
-                                message = ("AI 태그를 다시 매겼습니다. 아직 분석된 사진이 없다면 "
-                                           "먼저 ‘AI 자동분류 실행’을 눌러 주세요.")
-                            else:
-                                message = "AI 태그를 다시 매겼습니다. 바뀐 사진은 없습니다."
-                            note = ""
-                        elif action == "auto_ai_tags":
-                            # Nothing new is the usual case; it is not worth a line.
-                            noun = "새 사진을" if getattr(self, "_root", "") else "새로 저장한 사진을"
-                            message = (f"{noun} AI로 분류했습니다: {seen:,}장을 확인했고, "
-                                       f"{count:,}장에 태그를 적용했습니다." if count else "")
-                            note = note if count else ""
-                        elif count:
-                            message = f"AI 자동분류 완료: {seen:,}장을 확인했고, 사진 {count:,}장에 태그를 적용했습니다."
-                        elif seen:
-                            message = f"AI 자동분류 완료: {seen:,}장을 확인했습니다. 새로 붙인 태그는 없습니다."
-                        else:
-                            message = "새로 분류할 사진이 없습니다."
-                        if note:
-                            message += note
-                except RuntimeError as exc:
-                    selection = None
-                    message = _safe_ui_error(exc, "AI 자동분류를 끝내지 못했습니다. 폴더를 확인한 뒤 다시 시도해 주세요.")
-            elif action == "teach":
-                request_teach = self._teach_request
-                try:
-                    if not request_teach:
-                        selection, message = None, "가르칠 분류를 다시 선택해 주세요."
-                    else:
-                        category, positive, idents = request_teach[:3]
-
-                        progress_state = {"cur": 0, "tot": 0}
-
-                        def on_teach_progress(cur, tot):
-                            progress_state["cur"] = cur
-                            progress_state["tot"] = tot
-                            self._emit(
-                                generation, serial, "ai_scan_progress", (cur, tot),
-                                f"분류를 저장하는 중… ({cur:,} / {tot:,})", epoch,
-                            )
-
-                        def on_teach_status(msg):
-                            self._emit(
-                                generation, serial, "ai_scan_progress",
-                                (progress_state["cur"], progress_state["tot"]), msg, epoch,
-                            )
-
-                        teach = getattr(self._repository, "teach_tag", None)
-                        if hasattr(self._repository, "_teach_skipped_media"):
-                            self._repository._teach_skipped_media = 0
-                        if callable(teach):
-                            extra = ({"status_callback": on_teach_status}
-                                     if "status_callback" in inspect.signature(teach).parameters else {})
-                            taught, propagated = teach(generation, idents, category, positive, epoch=epoch,
-                                                       progress_callback=on_teach_progress, **extra)
-                        else:
-                            taught, propagated = self._repository.teach_labels(
-                                generation, idents, category if positive else "", epoch=epoch,
-                                progress_callback=on_teach_progress,
-                            )
-                        if not self._same_catalog(epoch):
-                            selection, message = None, _CATALOG_MOVED
-                        else:
-                            selection = (taught, propagated)
-                            skipped_media = int(getattr(self._repository, "_teach_skipped_media", 0) or 0)
-                            skipped = getattr(self, "_skipped_teach", 0) + skipped_media
-                            missed = max(0, len(idents) - taught - skipped_media)
-                            if taught == 0:
-                                message = ("가르칠 사진이 없습니다. 영상과 GIF는 이 분류에 넣지 않습니다."
-                                           if skipped_media and skipped_media >= len(idents)
-                                           else "사진을 읽지 못해 분류를 저장하지 못했습니다.")
-                            elif propagated:
-                                message = f"{taught:,}장의 분류를 저장했습니다. 비슷한 사진 {propagated:,}장도 함께 바꿨습니다."
-                            else:
-                                message = f"{taught:,}장의 분류를 저장했습니다."
-                            if missed and taught:
-                                message += f" 읽지 못한 사진 {missed:,}장은 빠졌습니다."
-                            if skipped and taught:
-                                message += f" 영상·GIF {skipped:,}개는 제외했습니다."
-                except (RuntimeError, Exception) as exc:
-                    if exc.__class__.__name__ == "ScanCancelled" or isinstance(exc, RuntimeError):
-                        selection, message = None, _safe_ui_error(exc, "분류를 저장하지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요.")
-                    else:
-                        selection, message = None, "분류를 저장하지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요."
-            elif action == "clear_ai_tags":
-                try:
-                    count = self._repository.clear_ai_tags(generation, epoch=epoch)
-                except RuntimeError as exc:
-                    selection, message = None, _safe_ui_error(exc, "AI 태그를 초기화하지 못했습니다. 저장 폴더를 확인한 뒤 다시 시도해 주세요.")
-                else:
-                    if not self._same_catalog(epoch):
-                        selection, message = None, _CATALOG_MOVED
-                    else:
-                        # The gallery filter may have changed while this ran. Read the
-                        # catalog that is open now, not the generation captured at the start.
-                        remaining = self._repository.user_tags(None)
-                        selection = (count, remaining)
-                        message = f"AI 자동분류 태그 {count:,}개를 초기화했습니다." if count else "초기화할 AI 자동분류 태그가 없습니다."
+                        kind = "중복 후보" if near else "완전히 같은 사진"
+                        message = f"{kind} {count:,}장을 찾았습니다." if count else (
+                            "중복 후보가 없습니다." if near else "완전히 같은 사진이 없습니다.")
             elif action == "sync_folder":
                 # The 폴더 정리 tab reads its folder again (qt_local_folder).
                 try:
@@ -3800,20 +2610,14 @@ class LibraryController(QObject):
             else:
                 message = self._repository.action(key, generation, action)
         except Exception:
-            if action in {"authors", "hashtags", "user_tags"}:
+            if action == "authors":
                 selection = []
-            elif action == "duplicate_counts":
+            elif action in ("duplicate_counts", "favorite_count"):
                 selection = (key, 0)
             elif action == "distinct_counts":
                 selection = 0
-            elif action == "auto_ai_check":
-                selection = False
             elif action == "statistics":
                 selection = {"error": _STATISTICS_ERROR}
-            elif action == "ai_counts":
-                selection = []
-            elif action == "sync_tag_examples":
-                selection = False
             elif action == "reselect":
                 selection = None
             else:
@@ -3845,7 +2649,7 @@ class LibraryController(QObject):
         return action, generation, serial, key, epoch
 
     def _reselect(self):
-        """Read the opened item again; a finished job may have changed its tags."""
+        """Read the opened item again; a finished job may have changed its file."""
         key = self.selectedKey
         if self._closed or not key:
             return
@@ -3859,32 +2663,19 @@ class LibraryController(QObject):
         The list is reloaded only when its filter depends on what the job
         changed. Otherwise the scroll position and an open preview stay.
         """
-        self._ai_counts_loaded = False
         if reload:
             self._refresh(reload_authors=False, status=message, keep_place=self._duplicate_only)
             return
         self._status = message
-        with self._condition:
-            if not self._user_tags_loaded:
-                self._interactive.append(("user_tags", self._generation, self._selection_serial, ""))
-            self._interactive.append(("ai_counts", self._generation, self._selection_serial, ""))
-            self._condition.notify_all()
         self._reselect()
         self.changed.emit()
 
     @Slot()
     def _release_exclusive(self):
         self._exclusive = ""
-        self._ai_scanning = False
-        self._ai_current = 0
-        self._ai_total = 0
         self._dup_current = 0
         self._dup_total = 0
-        self.aiScanningChanged.emit()
-        self.aiScanProgress.emit(0, 0)
         self.duplicateScanProgress.emit(0, 0)
-        if self._auto_ai_wanted:
-            self._auto_ai_timer.start()
 
     @Slot(object)
     def _accept(self, result):
@@ -3892,9 +2683,7 @@ class LibraryController(QObject):
         epoch = result[5] if len(result) > 5 else None
         if self._closed:
             return
-        catalog_job = action in _EXCLUSIVE_ACTIONS or action in {"scan_progress", "ai_scan_progress"} or (
-            action == "sync_tag_examples" and epoch is not None
-        )
+        catalog_job = action in _EXCLUSIVE_ACTIONS or action == "scan_progress"
         if catalog_job:
             if not self._same_catalog(epoch):
                 if action in _EXCLUSIVE_ACTIONS:
@@ -3916,33 +2705,21 @@ class LibraryController(QObject):
             self.duplicateScanProgress.emit(curr, tot)
             self.changed.emit()
             return
-        if action == "ai_scan_progress":
-            curr, tot = selection
-            self._ai_current = curr
-            self._ai_total = tot
-            cancel = getattr(self._repository, "_ai_cancel", None)
-            if not (cancel is not None and cancel.is_set()):
-                self._status = message
-            self.aiScanProgress.emit(curr, tot)
-            self.changed.emit()
-            return
         if action == "authors":
             self._authors = list(selection) if isinstance(selection, (list, tuple)) else []
             self._authors_loaded = True
             self.authorsChanged.emit()
             self.changed.emit()
             return
-        if action == "hashtags":
-            self._hashtags = list(selection) if isinstance(selection, (list, tuple)) else []
-            self._hashtags_loaded = True
-            self.hashtagsChanged.emit()
-            self.changed.emit()
-            return
-        if action == "user_tags":
-            self._user_tags = list(selection) if isinstance(selection, (list, tuple)) else []
-            self._user_tags_loaded = True
-            self.userTagsChanged.emit()
-            self.changed.emit()
+        if action == "favorite_count":
+            stamp, count = selection
+            if stamp != str(self._favorite_count_stamp):
+                return
+            self._favorite_count_loaded = True
+            count = count if type(count) is int and count >= 0 else 0
+            if count != self._favorite_count:
+                self._favorite_count = count
+                self.changed.emit()
             return
         if action == "duplicate_counts":
             stamp, count = selection if isinstance(selection, tuple) and len(selection) == 2 else ("", selection)
@@ -3953,50 +2730,6 @@ class LibraryController(QObject):
             if count != self._duplicate_count:
                 self._duplicate_count = count
                 self.duplicateCountChanged.emit()
-                self.changed.emit()
-            return
-        if action == "auto_ai_check":
-            if not selection or not self._auto_classify:
-                self._auto_ai_wanted = False
-            elif not self._exclusive and not getattr(self, "_deletion_busy", False):
-                self._auto_ai_wanted = False
-                self._begin_exclusive("ai", "auto_ai_tags", None)
-            return                      # busy: asked again when the running job ends
-        if action == "auto_ai_tags":
-            self._release_exclusive()
-            self._reload_ai_rules()
-            wrote = bool(getattr(self._repository, "_ai_wrote", False))
-            synced = bool(getattr(self._repository, "_ai_synced_changes", False))
-            if hasattr(self._repository, "_ai_wrote"):
-                self._repository._ai_wrote = False
-            if hasattr(self._repository, "_ai_synced_changes"):
-                self._repository._ai_synced_changes = False
-            if selection is None:
-                if wrote or synced:
-                    self._user_tags_loaded = False
-                    if synced:
-                        self._counts_loaded = False
-                    self._settle(message, reload=synced or bool(self._ai_category))
-                else:
-                    self._status = message
-                    self.changed.emit()
-                return
-            if message:
-                self._user_tags_loaded = False
-                if synced:
-                    self._counts_loaded = False
-                self._settle(message, reload=synced or bool(self._ai_category))
-            elif (wrote or synced) and selection is not None:
-                if self._status.startswith(_AI_PROGRESS):
-                    self._status = ""
-                self._user_tags_loaded = False
-                if synced:
-                    self._counts_loaded = False
-                self._settle(self._status, reload=synced or bool(self._ai_category))
-            else:
-                # Nothing to report; do not leave the run's own progress line standing.
-                if self._status.startswith(_AI_PROGRESS):
-                    self._status = ""
                 self.changed.emit()
             return
         if action == "distinct_counts":
@@ -4010,62 +2743,6 @@ class LibraryController(QObject):
             self._statistics_wanted = False
             self.statisticsLoaded.emit(selection if isinstance(selection, dict) else {"error": _STATISTICS_ERROR})
             return
-        if action == "ai_counts":
-            self._ai_counts_loaded = True
-            counts = [dict(item) for item in selection if isinstance(item, dict)] if isinstance(selection, list) else []
-            if counts != self._ai_counts:
-                self._ai_counts = counts
-                self.aiCountsChanged.emit()
-            return
-        if action == "sync_tag_examples":
-            if selection:
-                self._reload_ai_rules()
-            return
-        if action == "teach":
-            request_teach = self._teach_request
-            self._teach_request = None
-            self._release_exclusive()
-            self._reload_ai_rules()
-            if selection is None:
-                self._status = message
-                self.changed.emit()
-                return
-            if request_teach and len(request_teach) >= 4:
-                taught_tag, taught_positive, taught_idents, taught_keys = request_teach[:4]
-            else:
-                taught_tag, taught_positive, taught_idents = request_teach or ("", True, [])
-                taught_keys = [self.selectedKey] if len(taught_idents) == 1 and self.selectedKey else []
-            taught_count, propagated = (
-                selection if isinstance(selection, tuple) and len(selection) == 2 else (0, 0)
-            )
-            single_key = taught_keys[0] if len(taught_keys) == 1 else ""
-            kept_by_user = bool(
-                single_key
-                and self._ai_category
-                and self._selected.get("key") == single_key
-                and any(
-                    isinstance(t, dict) and t.get("tag") == self._ai_category and t.get("source") == "user"
-                    for t in self._selected.get("tags", [])
-                )
-            )
-            if not self._ai_category or taught_count <= 0:
-                reload = False
-            elif taught_positive and propagated == 0:
-                reload = False
-            elif not taught_positive and propagated == 0 and taught_tag and taught_tag != self._ai_category:
-                reload = False
-            elif (not taught_positive and propagated == 0
-                  and (not taught_tag or taught_tag == self._ai_category)
-                  and len(taught_idents) == 1 and single_key
-                  and self._selected.get("key") == single_key and not kept_by_user
-                  and self.removeDeleted([single_key])):
-                if self._busy:
-                    self._preserve_status_serial = self._selection_serial
-                reload = False
-            else:
-                reload = True
-            self._settle(message, reload=reload)
-            return
         if action == "scan_duplicates":
             dup_synced = bool(getattr(self._repository, "_dup_synced_changes", False))
             if hasattr(self._repository, "_dup_synced_changes"):
@@ -4073,7 +2750,6 @@ class LibraryController(QObject):
             self._release_exclusive()
             if dup_synced:
                 self._counts_loaded = False
-                self._user_tags_loaded = False
             if not isinstance(selection, int):
                 if dup_synced:
                     self._settle(message, reload=True)
@@ -4086,60 +2762,6 @@ class LibraryController(QObject):
             self._duplicate_counts_loaded = True
             self.duplicateCountChanged.emit()
             self._settle(message, reload=self._duplicate_only or dup_synced)
-            return
-        if action in ("scan_ai_tags", "reclassify"):
-            self._release_exclusive()
-            self._reload_ai_rules()     # what the tags learned, for the AI tag manager
-            wrote = bool(getattr(self._repository, "_ai_wrote", False))
-            synced = bool(getattr(self._repository, "_ai_synced_changes", False))
-            if hasattr(self._repository, "_ai_wrote"):
-                self._repository._ai_wrote = False
-            if hasattr(self._repository, "_ai_synced_changes"):
-                self._repository._ai_synced_changes = False
-            if selection is None:
-                if wrote or synced:
-                    self._user_tags_loaded = False
-                    if synced:
-                        self._counts_loaded = False
-                    self._settle(message, reload=synced or bool(self._ai_category))
-                else:
-                    self._status = message
-                    self.changed.emit()
-                return
-            self._user_tags_loaded = False
-            if synced:
-                self._counts_loaded = False
-            self._settle(message, reload=synced or bool(self._ai_category))
-            return
-        if action == "clear_ai_tags":
-            self._release_exclusive()
-            if selection is None:
-                self._status = message
-                self.changed.emit()
-                return
-            if self._selected and "tags" in self._selected:
-                self._selected["tags"] = [
-                    t for t in self._selected.get("tags", [])
-                    if not (isinstance(t, dict) and t.get("source") == "ai")
-                ]
-            filtered = bool(self._ai_category)
-            if self._ai_category and self._ai_origin == "ai":
-                self._ai_category = self._ai_origin = ""
-            if isinstance(selection, tuple) and len(selection) == 2:
-                _count, remaining = selection
-                self._user_tags = list(remaining) if isinstance(remaining, (list, tuple)) else []
-                self._user_tags_loaded = True
-                self.userTagsChanged.emit()
-                remaining_names = {
-                    (str(item.get("tag", "")) if isinstance(item, dict) else str(item))
-                    for item in self._user_tags
-                }
-                if self._user_tag and self._user_tag not in remaining_names:
-                    self._user_tag = ""
-                    self.userTagFilterChanged.emit()
-            else:
-                self._user_tags_loaded = False
-            self._settle(message, reload=filtered)
             return
         if action == "reselect":
             if (serial == self._selection_serial and isinstance(selection, dict)
@@ -4167,15 +2789,12 @@ class LibraryController(QObject):
         if self._closing:
             return self._shutdown_complete
         self._closing = True
-        self._auto_ai_timer.stop()
         with self._condition:
             self._closed = True
             self._pending.clear()
             self._interactive.clear()
             self._navigation = None
             self._condition.notify_all()
-        if hasattr(self._repository, "cancel_ai_scan"):
-            self._repository.cancel_ai_scan()
         if hasattr(self._repository, "cancel_duplicate_scan"):
             self._repository.cancel_duplicate_scan()
         self._repository.configure(None)

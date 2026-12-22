@@ -117,7 +117,6 @@ def scene(shots=None):
                                             "author": {"name": author},
                                             "date": datetime(2026, 8 + index % 3, 1 + index % 20, 12,
                                                              tzinfo=timezone(timedelta(hours=9)))}, path)
-            store.add_tag("flat", "2000", 1, "photo", "풍경")
         (base / "LuvBox").mkdir(exist_ok=True)
         (base / "LuvBox/settings.json").write_text(
             json.dumps({"account": "offline", "output_dir": str(paths.output_dir), "gallery_density": 0}),
@@ -152,7 +151,8 @@ def scene(shots=None):
         assert find("statsBytesCard").property("value") not in ("", "…")
         assert find("statsAuthorList").property("count") == 3
         assert find("statsMonthlyList").property("count") == 3
-        assert find("statsUserTagsCard").property("visible") and not find("statsAiCategoriesCard").property("visible")
+        assert window.findChild(QObject, "statsUserTagsCard") is None
+        assert window.findChild(QObject, "statsAiCategoriesCard") is None
         assert not find("statsFlick").property("needsScroll"), "the default statistics window must not scroll"
         assert not find("statsScrollBar").property("visible") or find("statsScrollBar").property("size") >= 1
         shot("1-statistics")

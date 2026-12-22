@@ -219,7 +219,7 @@ class HistoryTests(unittest.TestCase):
                 self.store.record_media(mode, {"tweet_id": tweet, "num": index + 1, "type": "photo",
                                                "author": {"name": "alice" if index % 2 else "bob"},
                                                "date": datetime(2020, 1, 1 + index % 5, tzinfo=timezone.utc)}, path)
-        self.store.record_tweets([("1003", "고양이 사진", ["cat"]), ("1004", "강아지", [])])
+        self.store.record_tweets([("1003", "고양이 사진"), ("1004", "강아지")])
         with self.store._db:
             self.store._db.execute("UPDATE media SET saved_at=NULL WHERE num % 3 = 0")  # ties and fallbacks
             self.store._db.executemany("INSERT INTO likes VALUES (?,?,NULL,?)",
@@ -231,7 +231,7 @@ class HistoryTests(unittest.TestCase):
                 where, params = self.store._record_filter(case.get("media_type", "all"), case.get("query", ""),
                                                           case.get("period"), case.get("author", ""))
                 expected = [dict(row) for row in self.store._db.execute(
-                    "SELECT media.*,likes.like_key,likes.liked_after,likes.liked_before,tweets.content,tweets.hashtags "
+                    "SELECT media.*,likes.like_key,likes.liked_after,likes.liked_before,tweets.content "
                     "FROM " + _JOINED + where + " ORDER BY " + _ORDERS[order] +
                     ",media.num,media.folder_mode,media.media_type", params)]
                 count = self.store.record_page(0, 4, order=order, **case)["pages"]
@@ -745,7 +745,6 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(self.store.records(limit=1, offset=1)), 1)
 
 
-
     def test_list_and_sample_decode_failures_release_cursors_while_errors_are_retained(self):
         readers = (lambda store: store.records(), lambda store: store.missing_media(verify_files=False))
         for index, read in enumerate(readers):
@@ -854,8 +853,8 @@ class HistoryTests(unittest.TestCase):
     def test_missing_snapshot_contains_more_than_five_thousand_media(self):
         self.archive((f"twitter{ident}_1" for ident in range(10000, 15001)), mode="flat")
         self.store.import_legacy()
-        self.store.record_tweets([("10000", "oldest missing media", ["old"]),
-                                  ("15000", "newest missing media", ["new"])])
+        self.store.record_tweets([("10000", "oldest missing media"),
+                                  ("15000", "newest missing media")])
 
         snapshot = self.store.overview()
 

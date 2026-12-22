@@ -18,7 +18,6 @@ import re
 from pathlib import Path
 import struct
 from typing import Sequence
-import warnings
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .preview import MAX_PIXELS, MAX_RASTER_BYTES, PHOTO_FORMATS, _BoundedRasterReader, _prepare_decoders
@@ -85,7 +84,7 @@ def _dhash_from_stream(source, hash_size: int = 8) -> str:
     try:
         _prepare_decoders(False)
         with Image.open(_BoundedRasterReader(source), formats=PHOTO_FORMATS) as img:
-            if img.width * img.height > MAX_PIXELS:
+            if img.width * img.height > MAX_PIXELS or getattr(img, "is_animated", False):
                 return ""
             # Transpose a one-byte grayscale image instead of copying the
             # full RGB/RGBA raster, and release both intermediates promptly.
@@ -169,7 +168,10 @@ _NEAR_ASPECT = 0.01
 
 
 def pixel_vector(image_path: Path | str):
-    """A small RGB reduction and the width/height ratio, or None when unreadable.
+    """A small RGB or premultiplied RGBA reduction and the displayed ratio.
+
+    A first frame cannot establish a match for a moving picture. Exact
+    duplicates of animations are still found by the full file hash.
 
     Used only to confirm that two photos with close perceptual hashes are the
     same picture. Bounded like every other decode in the app.
@@ -185,14 +187,21 @@ def pixel_vector(image_path: Path | str):
                 return None
             _prepare_decoders(False)
             with Image.open(_BoundedRasterReader(source), formats=PHOTO_FORMATS) as img:
-                if img.width * img.height > MAX_PIXELS:
+                if img.width * img.height > MAX_PIXELS or getattr(img, "is_animated", False):
                     return None
                 img.draft("RGB", (_VECTOR_SIDE * 4, _VECTOR_SIDE * 4))
-                with img.convert("RGB") as color:
+                with img.convert("RGBA" if img.has_transparency_data else "RGB") as color:
                     ImageOps.exif_transpose(color, in_place=True)
                     ratio = color.width / max(1, color.height)
+                    # Leave at least three samples per output pixel before the
+                    # final filter. At two, even a 2x pixel-perfect enlargement
+                    # can shift the mean colour beyond the comparison limit.
                     with color.resize((_VECTOR_SIDE, _VECTOR_SIDE), Image.Resampling.BILINEAR,
-                                      reducing_gap=2.0) as small:
+                                      reducing_gap=3.0) as small:
+                        if small.mode == "RGBA":
+                            mode = "RGB" if small.getextrema()[3][0] == 255 else "RGBa"
+                            with small.convert(mode) as visible:
+                                return np.asarray(visible, dtype=np.int16), ratio
                         return np.asarray(small, dtype=np.int16), ratio
     except (OSError, ValueError, TypeError, SyntaxError, EOFError, struct.error, UnidentifiedImageError,
             Image.DecompressionBombError, Image.DecompressionBombWarning):
@@ -211,11 +220,16 @@ def nearly_identical(first, second) -> bool:
     if abs(ratio_a - ratio_b) / max(ratio_a, ratio_b, 1e-9) > _NEAR_ASPECT:
         return False
     difference = np.abs(pixels_a - pixels_b)
-    if float(difference.mean()) / 255 > _NEAR_MEAN:
-        return False
-    if float(np.percentile(difference, 99)) / 255 > _NEAR_PERCENTILE:
-        return False
-    return float(difference.max()) / 255 <= _NEAR_WORST
+
+    def close(delta):
+        return (float(delta.mean()) <= 255 * _NEAR_MEAN
+                and float(delta.max()) <= 255 * _NEAR_WORST
+                and float(np.percentile(delta, 99)) <= 255 * _NEAR_PERCENTILE)
+
+    if difference.ndim == 3 and difference.shape[2] == 4:
+        # Black silhouettes can share every RGB value. Test their masks separately.
+        return close(difference[:, :, 3]) and close(difference[:, :, :3])
+    return close(difference)
 
 
 # The second look, at the smaller file's own size. Weekly schedules drawn on
@@ -258,6 +272,14 @@ def _grey(image, size: tuple[int, int]):
     if _oriented_size(image) != image.size:
         width, height = height, width
     image.draft("L", (width, height))
+    if image.has_transparency_data:
+        # Preserve palette and RGB transparency keys as well as alpha bands.
+        with ExitStack() as stack:
+            source = image if image.mode in ("RGBA", "LA") else stack.enter_context(image.convert("RGBA"))
+            grey = stack.enter_context(source.convert("LA"))
+            ImageOps.exif_transpose(grey, in_place=True)
+            # Premultiply so invisible colours cannot create a difference.
+            return grey.convert("L" if grey.getextrema()[1][0] == 255 else "La")
     grey = image.convert("L")
     ImageOps.exif_transpose(grey, in_place=True)
     return grey
@@ -387,6 +409,10 @@ def _resized(picture, size: tuple[int, int], resample):
     """A grey uint8 array brought to ``size`` (width, height)."""
     import numpy as np
 
+    if picture.ndim == 3:
+        # Both channels are already premultiplied. Resizing as LA would
+        # apply the mask a second time.
+        return np.stack([_resized(picture[:, :, i], size, resample) for i in range(2)], axis=2)
     with Image.fromarray(picture) as grey, grey.resize(size, resample) as resized:
         return np.asarray(resized, dtype=np.uint8)
 
@@ -419,7 +445,7 @@ def same_in_detail(first: Path | str, second: Path | str, *, greys: _GreyCache |
                         if os.fstat(source.fileno()).st_size <= MAX_RASTER_BYTES:
                             image = stack.enter_context(
                                 Image.open(_BoundedRasterReader(source), formats=PHOTO_FORMATS))
-                            if image.width * image.height <= MAX_PIXELS:
+                            if image.width * image.height <= MAX_PIXELS and not getattr(image, "is_animated", False):
                                 opened[path] = image
                 return opened[path]
 
@@ -453,12 +479,18 @@ def same_in_detail(first: Path | str, second: Path | str, *, greys: _GreyCache |
                     if greys is not None:
                         greys.put((name, size), picture)
                 pictures.append(picture)
+            if pictures[0].ndim != pictures[1].ndim:
+                return False
             for resample in (Image.Resampling.LANCZOS, Image.Resampling.BOX):
-                arrays = [picture if picture.shape == shape else _resized(picture, size, resample)
+                arrays = [picture if picture.shape[:2] == shape else _resized(picture, size, resample)
                           for picture in pictures]
-                if _detail_difference(*arrays) <= _DETAIL_LIMIT:
+                if arrays[0].ndim == 2:
+                    if _detail_difference(*arrays) <= _DETAIL_LIMIT:
+                        return True
+                elif all(_detail_difference(arrays[0][:, :, i], arrays[1][:, :, i]) <= _DETAIL_LIMIT
+                         for i in (1, 0)):
                     return True
-                if all(picture.shape == shape for picture in pictures):
+                if all(picture.shape[:2] == shape for picture in pictures):
                     break                       # nothing was resized, so another filter changes nothing
             return False
     except (OSError, ValueError, TypeError, SyntaxError, EOFError, struct.error, UnidentifiedImageError,
@@ -577,16 +609,29 @@ def cluster_images(items: Sequence[dict], *, near: bool = False, vector_for=pixe
             union(first, index)
 
     if near:
+        # Prefer the same representative as the review card. Sort only candidate
+        # indices; group numbers and the original order of unrelated groups stay stable.
+        priority = list(range(count))
+        if all(item.get("ident") for item in valid):
+            priority.sort(key=lambda i: (valid[i]["ident"][0], valid[i]["ident"][3]))
+            priority.sort(key=lambda i: valid[i]["ident"][1:3], reverse=True)
+        elif all("filesize" in item for item in valid):
+            priority.sort(key=lambda i: str(valid[i]["key"]))
+        priority.sort(key=lambda i: (bool(valid[i].get("favorite")), valid[i].get("filesize") or 0),
+                      reverse=True)
         hashes = []
+        representatives = []
         seen_roots = set()
-        for index, item in enumerate(valid):
+        for index in priority:
+            item = valid[index]
             value = item.get("dhash") or ""
             if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{16}", value) and item.get("path"):
                 root = find(index)
                 if root in seen_roots:
                     continue
                 seen_roots.add(root)
-                hashes.append((int(value, 16), index))
+                hashes.append((int(value, 16), len(representatives)))
+                representatives.append(index)
         # Compare a block of photos against another at a time, so the pictures
         # of both blocks stay decoded meanwhile: a template met in a hundred
         # pairs is read a few times instead of once per pair.
@@ -600,27 +645,35 @@ def cluster_images(items: Sequence[dict], *, near: bool = False, vector_for=pixe
                 vectors[index] = vector_for(valid[index]["path"])
             return vectors[index]
 
-        for done, (left, right) in enumerate(candidates):
+        # Pairs in each block are ordered by representative rank. The first
+        # matching keeper claims a photo. It must not then act as a bridge to
+        # another version which would fail a direct comparison with the keeper.
+        followers = set()
+        for done, (first, second) in enumerate(candidates):
             if check_cancel:
                 check_cancel()
             if progress and (done % 8 == 0 or done == total - 1):
                 progress(done, total)
-            if find(left) == find(right):
+            if first in followers or second in followers:
                 continue
+            left, right = representatives[first], representatives[second]
             if (nearly_identical(vector(left), vector(right))
                     and detail(valid[left]["path"], valid[right]["path"])):
+                followers.add(second)
                 union(left, right)
         if progress and total:
             progress(total, total)
 
     grouped: dict[int, list[dict]] = {}
-    for index, item in enumerate(valid):
-        grouped.setdefault(find(index), []).append(item)
+    for index in (priority if near else range(count)):
+        grouped.setdefault(find(index), []).append(valid[index])
     groups = []
-    for group in grouped.values():
+    for root in sorted(grouped):
+        group = grouped[root]
         if len(group) >= 2:
-            group.sort(key=lambda entry: (bool(entry.get("favorite")), entry.get("filesize") or 0,
-                                          str(entry.get("key") or "")), reverse=True)
+            if not near:
+                group.sort(key=lambda entry: (bool(entry.get("favorite")), entry.get("filesize") or 0,
+                                              str(entry.get("key") or "")), reverse=True)
             groups.append(group)
     return groups
 

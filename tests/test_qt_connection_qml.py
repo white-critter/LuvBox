@@ -27,7 +27,7 @@ def check_scene(screenshot_directory=None, no_browser=False):
     sys.path.insert(0, str(ROOT))
     from PySide6.QtCore import (QCoreApplication, QEvent, QMetaObject, QObject, QPointF,
                                 Property, Qt, QUrl, QtMsgType, qInstallMessageHandler)
-    from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPalette
+    from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -39,15 +39,6 @@ def check_scene(screenshot_directory=None, no_browser=False):
 
     QQuickStyle.setStyle("Basic")
     application = QGuiApplication([])
-    palette = QPalette()
-    for role, color in ((QPalette.ColorRole.Window, "#101010"),
-                        (QPalette.ColorRole.WindowText, "#f4f1f1"),
-                        (QPalette.ColorRole.Text, "#f4f1f1"),
-                        (QPalette.ColorRole.ButtonText, "#f4f1f1"),
-                        (QPalette.ColorRole.PlaceholderText, "#b9afb1"),
-                        (QPalette.ColorRole.Highlight, "#d93645")):
-        palette.setColor(role, QColor(color))
-    application.setPalette(palette)
     QFontDatabase.addApplicationFont(str(ROOT / "assets/fonts/Pretendard/Pretendard-Regular.ttf"))
     font = QFont("Pretendard")
     font.setPixelSize(14)
@@ -197,7 +188,7 @@ ApplicationWindow {
     id: window
     width: 720; height: 760; visible: true
     title: "LuvBox connection check - synthetic account"
-    color: "#101010"
+    color: Theme.window
     property bool scrollBarVisible: connection.contentItem.ScrollBar.vertical.visible
     property int scrollBarPolicy: connection.contentItem.ScrollBar.vertical.policy
     ConnectionDialog {

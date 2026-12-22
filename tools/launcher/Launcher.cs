@@ -1256,8 +1256,8 @@ namespace LuvBox
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
-                DrawLine(graphics, status, statusFont, settings.Number("status_y"), Color.FromArgb(214, 206, 208));
-                using (Brush brush = new SolidBrush(Color.FromArgb(104, 96, 98)))
+                DrawLine(graphics, status, statusFont, settings.Number("status_y"), Color.FromArgb(181, 195, 219));
+                using (Brush brush = new SolidBrush(Color.FromArgb(157, 173, 197)))
                 using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
                 {
                     format.Alignment = StringAlignment.Far;

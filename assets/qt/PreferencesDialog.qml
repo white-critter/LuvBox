@@ -148,6 +148,7 @@ FlatDialog {
                 FlatSwitch {
                     Layout.fillWidth: true
                     trailing: true
+                    objectName: "saveGifsSwitch"
                     text: "움직이는 사진 저장"
                     checked: dialog.pref("include_gifs", true) === true
                     onToggled: {
@@ -164,27 +165,6 @@ FlatDialog {
                         dialog.app.setPreference("confirm_each", checked)
                         checked = Qt.binding(function() { return dialog.pref("confirm_each", false) === true })
                     }
-                }
-                FlatSwitch {
-                    objectName: "autoClassifySwitch"
-                    Layout.fillWidth: true
-                    trailing: true
-                    text: "저장한 사진 자동 AI 분류"
-                    checked: dialog.pref("auto_classify", true) === true
-                    onToggled: {
-                        dialog.app.setPreference("auto_classify", checked)
-                        checked = Qt.binding(function() { return dialog.pref("auto_classify", true) === true })
-                    }
-                }
-                Label {
-                    objectName: "autoClassifyHint"
-                    Layout.fillWidth: true
-                    Layout.topMargin: -Theme.gapTiny
-                    text: "처음 한 번은 갤러리나 폴더 정리의 ‘AI 분류’에서 실행해 주세요."
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    font.pixelSize: Theme.fontCaption
-                    color: Theme.textFaint
                 }
                 SettingRow {
                     label: "폴더 구성"

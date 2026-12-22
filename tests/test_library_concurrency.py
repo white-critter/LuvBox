@@ -21,7 +21,7 @@ if _QT:
 
 
 class _BlockingCatalog:
-    """Stand-in catalog whose AI scan waits until the test releases it."""
+    """Stand-in catalog whose duplicate scan waits until the test releases it."""
 
     def __init__(self):
         self.epoch = 1
@@ -52,7 +52,7 @@ class _BlockingCatalog:
         self.overview_calls += 1
         return {"files": 4, "posts": 1, "bytes": 10}
 
-    def scan_ai_tags(self, generation, progress_callback=None, status_callback=None, epoch=None):
+    def scan_duplicates(self, generation, progress_callback=None, status_callback=None, epoch=None):
         self.started.set()
         self.release.wait(5)
         return 2
@@ -110,11 +110,10 @@ class LibraryScanOverlapTests(unittest.TestCase):
         self._patch.stop()
 
     def test_scan_allows_browsing_reads_and_blocks_conflicting_edits(self):
-        self.assertTrue(self.library.scanAiTags())
+        self.assertTrue(self.library.scanDuplicates())
         self.assertTrue(self.repo.started.wait(3))
-        self.assertTrue(self.library.tagsLocked)
         self.assertTrue(self.library.filesLocked)
-        self.assertFalse(self.library.copiesLocked)
+        self.assertTrue(self.library.copiesLocked)
 
         self.library.requestStatistics()
         self.wait(lambda: self.stats and self.repo.overview_calls == 1)
@@ -122,10 +121,7 @@ class LibraryScanOverlapTests(unittest.TestCase):
         self.assertFalse(self.repo.release.is_set())
 
         self.library.search("wind")
-        self.assertTrue(self.library.tagsLocked)
-        self.assertIn("AI 자동분류", self.library.status)
-        self.assertFalse(self.library.addSelectedTag("풍경"))
-        self.assertIn("태그", self.library.status)
+        self.assertIn("같은 사진", self.library.status)
         self.assertFalse(self.library.scanDuplicates())
         self.assertIn("끝난 뒤", self.library.status)
 
@@ -135,13 +131,13 @@ class LibraryScanOverlapTests(unittest.TestCase):
 
         self.repo.epoch += 1
         self.repo.release.set()
-        self.wait(lambda: not self.library.tagsLocked and not self.library.busy)
+        self.wait(lambda: not self.library.filesLocked and not self.library.busy)
         self.assertIn("저장 폴더", self.library.status)
-        self.assertTrue(self.library.scanAiTags())
+        self.assertTrue(self.library.scanDuplicates())
         self.wait(lambda: not self.library.busy)
-        self.assertFalse(self.library.tagsLocked)
+        self.assertFalse(self.library.filesLocked)
 
-    def test_ai_progress_reaches_the_library_while_the_scan_is_running(self):
+    def test_duplicate_progress_reaches_the_library_while_the_scan_is_running(self):
         def scanning(generation, progress_callback=None, status_callback=None, epoch=None):
             self.repo.started.set()
             if progress_callback:
@@ -151,38 +147,16 @@ class LibraryScanOverlapTests(unittest.TestCase):
                 progress_callback(20, 20)
             return 16
 
-        self.repo.scan_ai_tags = scanning
-        self.assertTrue(self.library.scanAiTags())
-        self.wait(lambda: self.library.aiProgressCurrent == 16 and self.library.aiProgressTotal == 20)
+        self.repo.scan_duplicates = scanning
+        self.assertTrue(self.library.scanDuplicates())
+        self.wait(lambda: self.library.duplicateProgressCurrent == 16 and self.library.duplicateProgressTotal == 20)
         self.assertIn("16", self.library.status)
         self.assertIn("20", self.library.status)
         self.assertTrue(self.library.busy)
         self.repo.release.set()
         self.wait(lambda: not self.library.busy)
         self.assertIn("16", self.library.status)
-        self.assertIn("태그를 적용", self.library.status)
-
-    def test_a_finished_scan_keeps_the_list_unless_its_filter_depends_on_the_result(self):
-        generation = self.library._generation
-        self.assertTrue(self.library.scanAiTags())
-        self.assertTrue(self.repo.started.wait(3))
-        # A scan is not the opened item loading: the preview keeps showing it.
-        self.assertTrue(self.library.busy)
-        self.assertFalse(self.library.selectionBusy)
-        self.repo.release.set()
-        self.wait(lambda: not self.library.busy)
-        self.assertEqual(self.library._generation, generation)
-        self.assertIn("태그를 적용", self.library.status)
-
-        self.repo.started.clear()
-        self.repo.release.clear()
-        self.library._ai_category = "인물"
-        self.assertTrue(self.library.scanAiTags())
-        self.assertTrue(self.repo.started.wait(3))
-        self.repo.release.set()
-        self.wait(lambda: not self.library.busy)
-        self.assertEqual(self.library._generation, generation + 1)
-        self.assertIn("태그를 적용", self.library.status)
+        self.assertIn("같은 사진", self.library.status)
 
     def test_a_finished_duplicate_scan_reloads_only_the_duplicate_view(self):
         self.repo.scan_duplicates = lambda generation, progress_callback=None, epoch=None: 3
@@ -217,10 +191,3 @@ class LibraryScanOverlapTests(unittest.TestCase):
             self.app.processEvents()
             time.sleep(0.005)
         self.assertEqual(self.library.duplicateCount, 3)
-
-    def test_teaching_refuses_tag_edits_until_it_finishes(self):
-        self.library._exclusive = "teach"
-        self.assertTrue(self.library.tagsLocked)
-        self.assertFalse(self.library.addSelectedTag("풍경"))
-        self.assertIn("태그", self.library.status)
-        self.library._exclusive = ""

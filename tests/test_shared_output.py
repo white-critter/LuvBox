@@ -101,10 +101,10 @@ class SharedOutputStorageTests(unittest.TestCase):
         old = "2026-10-01T00:00:00+09:00"
         new = "2026-10-02T00:00:00+09:00"
         for paths, rows in (
-                (self.a, [("100", "old body", "#old", old), ("200", "local newer", "#local", new)]),
-                (self.b, [("100", "updated body", "#updated", new), ("200", "old remote", "#old", old)])):
+                (self.a, [("100", "old body #old", old), ("200", "local newer #local", new)]),
+                (self.b, [("100", "updated body #updated", new), ("200", "old remote #old", old)])):
             with closing(sqlite3.connect(paths.record_dir / ".luvbox-history.sqlite3")) as db, db:
-                db.executemany("INSERT INTO tweets(tweet_id,content,hashtags,updated_at) VALUES (?,?,?,?)", rows)
+                db.executemany("INSERT INTO tweets(tweet_id,content,updated_at) VALUES (?,?,?)", rows)
         source_before = self.digest(self.b.record_dir)
         for _ in range(2):
             storage._merge_database(".luvbox-history.sqlite3",
@@ -116,9 +116,9 @@ class SharedOutputStorageTests(unittest.TestCase):
                                 self.a.record_dir / ".luvbox-history.sqlite3")
         for paths in (self.a, self.b):
             with closing(HistoryStore.for_storage(paths)) as store:
-                self.assertEqual([(row["tweet_id"], row["content"], row["hashtags"])
+                self.assertEqual([(row["tweet_id"], row["content"])
                                   for row in store.records(order="posted_oldest")],
-                                 [("100", "updated body", "#updated"), ("200", "local newer", "#local")])
+                                 [("100", "updated body #updated"), ("200", "local newer #local")])
                 self.assertEqual(store.record_page(query="updated body")["total"], 1)
                 self.assertEqual(store.record_page(query="old body")["total"], 0)
 

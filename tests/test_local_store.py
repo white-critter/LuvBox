@@ -2,10 +2,9 @@
 
 The scan is incremental, never enters links, junctions or the app's own data,
 never opens a cloud-only file, keeps what it knew of unchanged files, and keeps
-the star and tags of a file that went away so they come back with it.
+the star of a file that went away so it comes back with it.
 """
 
-from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -398,7 +397,6 @@ class ScanTests(FolderCase):
         self.assertEqual(rows["cloud.jpg"]["cloud"], 1)
         self.assertEqual(rows["here.jpg"]["cloud"], 0)
         self.assertEqual([row["rel_path"] for row in store.photos_to_hash()], ["here.jpg"])
-        self.assertEqual([row["rel_path"] for row in store.photos_without_embeddings()], ["here.jpg"])
 
     def test_files_and_folders_a_cloud_service_keeps_are_listed_and_only_links_are_skipped(self):
         """OneDrive keeps its files and folders as reparse points of its own kind, also once downloaded.
@@ -465,9 +463,6 @@ class ScanTests(FolderCase):
         store = self.store()
         store.sync_folder(True)
         store.save_hashes([("a.jpg", "aa", "0" * 16, "sig"), ("b.jpg", "bb", "1" * 16, "sig")])
-        store.save_embeddings([("a.jpg", b"\x01" * 3072, 0.5), ("b.jpg", b"\x02" * 3072, 0.5)])
-        store.replace_ai_tags([("a.jpg", ["인물"]), ("b.jpg", ["동물"])])
-        store.add_tag(["a.jpg", "b.jpg"], "여행")
         picture(self.folder / "b.jpg", (90, 90, 90), size=(60, 60))
         os.utime(self.folder / "b.jpg", ns=(10**18, 10**18))
         counts = store.sync_folder(True)
@@ -475,19 +470,12 @@ class ScanTests(FolderCase):
         rows = {row["rel_path"]: row for row in store.records(0, 10)[1]}
         self.assertEqual(rows["a.jpg"]["file_hash"], "aa")
         self.assertEqual(rows["b.jpg"]["file_hash"], "")
-        self.assertEqual(set(store.embeddings_for(["a.jpg", "b.jpg"])), {"a.jpg"})
-        self.assertEqual([t["tag"] for t in store.ai_tags_of("b.jpg")], [])
-        self.assertEqual([t["tag"] for t in store.item_tags("b.jpg")], ["여행"])   # typed tags stay
 
     def test_hashing_a_changed_file_invalidates_only_its_old_analysis(self):
         a = picture(self.folder / "a.jpg")
         b = picture(self.folder / "b.jpg")
         store = self.store()
         store.sync_folder(True)
-        store.save_embeddings([("a.jpg", bytes(3072), 0.5), ("b.jpg", bytes(3072), 0.5)])
-        store.replace_ai_tags([("a.jpg", ["인물"]), ("b.jpg", ["인물"])])
-        store.add_tag(["b.jpg"], "여행")
-        store.remember_unreadable([("b.jpg", b.stat().st_size, b.stat().st_mtime_ns)])
         store.save_clusters([["a.jpg", "b.jpg"]], "exact")
 
         picture(b, size=(120, 120))
@@ -496,14 +484,11 @@ class ScanTests(FolderCase):
         store.save_hashes([("a.jpg", "old", "", "sig_a", a_stat.st_size, a_stat.st_mtime_ns),
                            ("b.jpg", "new", "", "sig_b", b_stat.st_size, b_stat.st_mtime_ns)])
 
-        self.assertEqual(set(store.embeddings_for(["a.jpg", "b.jpg"])), {"a.jpg"})
-        self.assertEqual([t["tag"] for t in store.item_tags("b.jpg")], ["여행"])
-        self.assertEqual(store.unreadable_signatures(), {})
         self.assertEqual(store.duplicate_count(), 0)
         self.assertEqual(store.sync_folder(True)["changed"], 0)
         self.assertEqual(store.row_by_rel("b.jpg")["file_hash"], "new")
 
-    def test_a_file_renamed_only_in_case_keeps_its_star_tags_answers_and_marks(self):
+    def test_a_file_renamed_only_in_case_keeps_its_star_and_marks(self):
         """Windows sees IMG_01.jpg and img_01.jpg as one file: renaming only the case is no new file."""
         picture(self.folder / "IMG_01.jpg")
         picture(self.folder / "other.jpg", (1, 2, 3))
@@ -511,9 +496,6 @@ class ScanTests(FolderCase):
         store.sync_folder(True)
         row = store.row_by_rel("IMG_01.jpg")
         store.toggle_favorite(row["rowid"])
-        store.add_tag(["IMG_01.jpg"], "여행")
-        store.save_embeddings([("IMG_01.jpg", bytes(3072), 0.5)])
-        store.set_tag_feedback(["IMG_01.jpg"], "인물", False)
         store.save_clusters([["IMG_01.jpg", "other.jpg"]], "near")
         store.set_group_distinct("IMG_01.jpg")
         (self.folder / "IMG_01.jpg").rename(self.folder / "temp.jpg")
@@ -523,28 +505,22 @@ class ScanTests(FolderCase):
         self.assertIsNone(store.row_by_rel("IMG_01.jpg"))
         renamed = store.row_by_rel("img_01.jpg")
         self.assertEqual((renamed["rowid"], renamed["favorite"], renamed["filename"]), (row["rowid"], 1, "img_01.jpg"))
-        self.assertEqual([t["tag"] for t in store.item_tags("img_01.jpg")], ["여행"])
-        self.assertEqual(store.tag_feedback(), {"img_01.jpg": {"인물": -1}})
-        self.assertEqual(set(store.embeddings_for(["img_01.jpg"])), {"img_01.jpg"})
         self.assertEqual(store._distinct_sets(), [frozenset({"img_01.jpg", "other.jpg"})])
 
-    def test_a_file_that_went_away_keeps_its_star_and_tags_until_it_comes_back(self):
+    def test_a_file_that_went_away_keeps_its_star_until_it_comes_back(self):
         picture(self.folder / "a.jpg")
         store = self.store()
         store.sync_folder(True)
         rowid = store.records(0, 10)[1][0]["rowid"]
         store.toggle_favorite(rowid)
-        store.add_tag(["a.jpg"], "고양이")
         moved = self.base / "a.jpg"
         (self.folder / "a.jpg").rename(moved)
         self.assertEqual(store.sync_folder(True)["gone"], 1)
         self.assertEqual(self.listed(store), [])
-        self.assertEqual(store.user_tags(), [])
         moved.rename(self.folder / "a.jpg")
         store.sync_folder(True)
         row = store.records(0, 10)[1][0]
         self.assertEqual((row["rowid"], row["favorite"]), (rowid, 1))
-        self.assertEqual(store.user_tags(), [{"tag": "고양이", "count": 1}])
 
 
 class ListTests(FolderCase):
@@ -563,43 +539,6 @@ class ListTests(FolderCase):
         self.assertEqual(self.listed(self.s, query="%"), [])
         total, rows = self.s.records(1, 1, order="name")
         self.assertEqual((total, [r["rel_path"] for r in rows]), (3, ["b.jpg"]))
-
-    def test_tags_filters_and_the_ai_list_includes_typed_tags(self):
-        self.s.add_tag(["a.jpg"], "#고양이")
-        self.s.replace_ai_tags([("b.jpg", ["고양이", "인물"]), ("sub/c.png", [])])
-        self.assertEqual(self.listed(self.s, user_tag="고양이"), ["a.jpg"])
-        self.assertEqual(self.listed(self.s, ai_category="고양이"), ["a.jpg", "b.jpg"])
-        self.assertEqual(self.s.ai_tag_counts(["고양이", "인물"]), {"고양이": 2, "인물": 1})
-        self.assertEqual(self.s.remove_tag("b.jpg", "고양이"), "ai")
-        self.assertEqual(self.s.tag_feedback(), {"b.jpg": {"고양이": -1}})
-        self.s.replace_ai_tags([("b.jpg", ["고양이", "인물"])])
-        self.assertEqual([t["tag"] for t in self.s.ai_tags_of("b.jpg")], ["인물"])
-        self.assertEqual(self.s.add_tag(["b.jpg"], "고양이"), 1)
-        self.assertEqual(self.s.tag_feedback(), {})
-        self.s.set_tag_feedback(["sub/c.png"], "동물", True)
-        self.assertEqual(self.s.ai_tags_of("sub/c.png"), [{"tag": "동물", "source": "confirmed", "confirmed": True}])
-        self.assertEqual(self.s.refuse_ai_tags(["sub/c.png"]), 1)
-        self.assertEqual(self.s.tag_feedback(["sub/c.png"]), {"sub/c.png": {"동물": -1}})
-        self.assertEqual(self.s.count_embeddings(unlabeled=True), 0)
-
-    def test_typing_the_tag_the_ai_gave_keeps_the_photo_looked_at(self):
-        """Taking that typed tag away again is no "not this", and the AI's guess does not come straight back."""
-        self.s.save_embeddings([("b.jpg", bytes(3072), 0.5)])
-        self.s.replace_ai_tags([("b.jpg", ["인물"])])
-        self.assertEqual(self.s.add_tag(["b.jpg"], "인물"), 1)
-        self.assertEqual(self.s.remove_tag("b.jpg", "인물"), "user")
-        self.assertEqual(self.s.tag_feedback(), {})
-        self.assertEqual(self.s.item_tags("b.jpg"), [])
-        self.assertEqual(self.s.count_embeddings(unlabeled=True), 0)
-
-    def test_a_photo_sent_to_the_recycle_bin_keeps_teaching(self):
-        """Clearing a copy is no wrong answer: what was taught on it stays an example (plan 4-6)."""
-        self.s.save_embeddings([("a.jpg", bytes(3072), 0.5), ("b.jpg", bytes(3072), 0.5)])
-        self.s.add_tag(["a.jpg"], "고양이")
-        self.s.set_tag_feedback(["b.jpg"], "고양이", False)
-        self.s.mark_gone(["a.jpg", "b.jpg"])
-        found = sorted((rel, tag, label) for rel, tag, label, _blob in self.s.ai_examples(["고양이"]))
-        self.assertEqual(found, [("a.jpg", "고양이", 1), ("b.jpg", "고양이", -1)])
 
     def test_favorites(self):
         rowid = self.s.records(0, 10, order="name")[1][0]["rowid"]
@@ -807,6 +746,7 @@ class DuplicateTests(FolderCase):
     def test_split_group_distinct_undo_and_clear_remerge_connected_components(self):
         self.s.save_clusters([["a.jpg", "b.jpg", "c.jpg", "d.jpg"]], "exact")
         first = self.s.set_photos_distinct(["a.jpg", "b.jpg"])
+        self.assertIsNotNone(first)
         self.assertEqual(self.s.duplicate_count(), 2)
         second = self.s.set_photos_distinct(["c.jpg"])
         self.assertIsNotNone(second)
@@ -817,7 +757,7 @@ class DuplicateTests(FolderCase):
         self.assertEqual(self.s.duplicate_count(), 4)
         self.assertEqual(self.s.duplicate_members(), {1: ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]})
 
-    def test_pruning_keeps_distinct_undo_when_sibling_goes_and_ai_cleared_persists(self):
+    def test_pruning_keeps_distinct_undo_when_sibling_goes(self):
         self.s.save_clusters([["a.jpg", "b.jpg", "c.jpg"]], "exact")
         mark = self.s.set_photos_distinct(["c.jpg"])
         self.assertIsNotNone(mark)
@@ -827,13 +767,6 @@ class DuplicateTests(FolderCase):
         self.assertTrue(self.s.undo_photos_distinct(mark))
         self.assertEqual(self.s.duplicate_count(), 2)
         self.assertEqual(self.s.duplicate_members(), {1: ["a.jpg", "c.jpg"]})
-
-        self.s.replace_ai_tags([("a.jpg", ["인물"])])
-        self.assertFalse(self.s.ai_cleared())
-        self.assertEqual(self.s.clear_ai_tags(), 1)
-        self.assertTrue(self.s.ai_cleared())
-        self.s.set_ai_scored_state(1, "siglip2_base_224")
-        self.assertFalse(self.s.ai_cleared())
 
 
 class LightImportTests(unittest.TestCase):
@@ -845,7 +778,7 @@ class LightImportTests(unittest.TestCase):
                 "(base / 'f').mkdir()\n"
                 "from luvbox.local_store import LocalFolderStore\n"
                 "with LocalFolderStore(base / 'f') as store:\n"
-                "    store.sync_folder(True); store.records(0, 10); store.user_tags()\n"
+                "    store.sync_folder(True); store.records(0, 10)\n"
                 "print(json.dumps([n for n in ('numpy', 'onnxruntime', 'luvbox.clip_classifier') if n in sys.modules]))\n")
         result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
                                 encoding="utf-8", timeout=120)

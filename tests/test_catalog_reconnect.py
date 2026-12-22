@@ -730,13 +730,9 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.rows("101")["author"]["path"], "")
         self.assertEqual(self.rows("100")["flat"]["path"], str(present))
 
-    def test_a_moved_file_carries_the_persons_star_and_tags(self):
+    def test_a_moved_file_carries_the_persons_star(self):
         self.moved()
         self.store.toggle_favorite("author", "300", 1, "photo")
-        self.store.add_tag("author", "300", 1, "photo", "좋은 사진")
-        self.store.set_taught_categories([("author", "300", 1, "photo")], "풍경·배경")
-        # An estimate the AI run may already have made for the new place.
-        self.store.add_tag("flat", "300", 1, "photo", "인물", source="ai")
         new = self.paths.media_dir / "writer_300_1.jpg"
 
         self.store.record_media("flat", details("300", "writer"), new, status="existing")
@@ -745,37 +741,9 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((tile["folder_mode"], tile["path"]), ("flat", str(new)))
         self.assertTrue(self.store.is_favorite("flat", "300", 1, "photo"))
         self.assertEqual(self.store.record_page(favorite_only=True, include_deleted=False)["total"], 1)
-        self.assertIn({"tag": "좋은 사진", "source": "user"}, self.store.item_tags("flat", "300", 1, "photo"))
-        self.assertEqual(self.store.user_tags(), [{"tag": "좋은 사진", "count": 1}])
-        self.assertEqual(self.store.classification_of("flat", "300", 1, "photo")["category"], "풍경·배경")
-        self.assertEqual(self.store.record_page(ai_category="풍경·배경", include_deleted=False)["total"], 1)
-        # A photo carries several AI tags: an answer about one tag says nothing about another,
-        # so the estimate the new place already had stays beside the taught one.
-        self.assertEqual(self.store.record_page(ai_category="인물", include_deleted=False)["total"], 1)
-        self.assertEqual(self.store.tag_feedback([("flat", "300", 1, "photo")]),
-                         {("flat", "300", 1, "photo"): {"풍경·배경": 1}})
         # The old record keeps what it had; nothing is deleted.
         self.assertTrue(self.store._db.execute(
             "SELECT 1 FROM favorites WHERE folder_mode='author' AND tweet_id='300'").fetchone())
-        self.assertEqual(self.store.classification_of("author", "300", 1, "photo")["category"], "풍경·배경")
-
-    def test_the_new_records_own_marks_win(self):
-        self.moved()
-        self.store.set_taught_categories([("author", "300", 1, "photo")], "풍경·배경")
-        self.store.set_taught_categories([("flat", "300", 1, "photo")], "인물")
-        self.store.add_tag("flat", "300", 1, "photo", "풍경·배경")
-        new = self.paths.media_dir / "writer_300_1.jpg"
-
-        self.store.record_media("flat", details("300", "writer"), new, status="existing")
-
-        self.assertEqual(self.store.classification_of("flat", "300", 1, "photo")["category"], "인물")
-        self.assertEqual(self.store.record_page(ai_category="인물", include_deleted=False)["total"], 1)
-        # The AI list of a tag also shows the photos the person tagged that way themselves.
-        self.assertEqual(self.store.record_page(ai_category="풍경·배경", include_deleted=False)["total"], 1)
-        self.assertEqual(self.store.record_page(ai_category="풍경·배경", ai_origin="confirmed",
-                                                include_deleted=False)["total"], 0)
-        self.assertCountEqual(self.store.item_tags("flat", "300", 1, "photo"),
-                              [{"tag": "인물", "source": "confirmed"}, {"tag": "풍경·배경", "source": "user"}])
 
     def test_two_real_copies_stay_two_files(self):
         author = self.file("writer/writer_300_1.jpg", b"author copy")

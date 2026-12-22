@@ -29,7 +29,6 @@ def scene():
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from PySide6.QtQml import QQmlApplicationEngine
-    from PySide6.QtQuick import QQuickItem
     from PySide6.QtQuickControls2 import QQuickStyle
     from shiboken6 import delete
 
@@ -148,8 +147,8 @@ def scene():
             # line: every visible control stays inside the window and none covers another.
             QTest.qWait(30)
             settle()
-            for bar_name, minimum in (("gallerySearchRow", 4), ("galleryFilterBar", 7),
-                                      ("galleryFilterRow", 3), ("galleryStatusLine", 1)):
+            for bar_name, minimum in (("gallerySearchRow", 6), ("galleryFilterBar", 4),
+                                      ("galleryFilterRow", 1), ("galleryStatusLine", 0)):
                 bar = find(bar_name)
                 kids = [child for child in bar.childItems()
                         if child.property("visible") and child.property("width") >= 1 and child.property("height") >= 1]
@@ -166,9 +165,9 @@ def scene():
                         assert apart, (label, bar_name, left_name, left, right_name, right)
                 assert len(rects) >= minimum, (label, bar_name, [name for name, _rect in rects])
             # The rows follow each other from top to bottom: search, filters, status, pictures.
-            tops = [find(name).mapToScene(QPointF(0, 0)).y()
-                    for name in ("gallerySearchRow", "galleryFilterRow", "galleryStatusLine", "galleryGrid")]
-            assert tops == sorted(tops) and len(set(tops)) == 4, (label, tops)
+            ordered = ["searchBox", "gallerySearchRow", "galleryFilterRow", "galleryStatusLine", "galleryGrid"]
+            tops = [find(name).mapToScene(QPointF(0, 0)).y() for name in ordered if find(name).isVisible()]
+            assert tops == sorted(set(tops)) and len(tops) >= 4, (label, tops)
 
         for width, height in ((680, 480), (1080, 760)):
             window.setWidth(width)
@@ -191,8 +190,8 @@ def scene():
             toolbar_separated(f"idle {width}")
             # The quick filters are always in reach; only the date range folds away.
             author_combo = find("galleryAuthorFilter")
-            for name in ("galleryFavoriteFilter", "galleryDuplicateFilter", "galleryAiMenuButton",
-                         "galleryAuthorFilter", "galleryHashtagFilter", "galleryUserTagFilter", "galleryFilterToggle"):
+            for name in ("galleryFavoriteFilter", "galleryDuplicateFilter", "gallerySavedSearches",
+                         "galleryAuthorFilter", "galleryFilterToggle", "themeToggle"):
                 assert find(name).property("visible"), name
             assert author_combo.property("displayText") == "작성자"
             # Nothing is filtered yet, so there is nothing to clear.
@@ -216,8 +215,8 @@ def scene():
 
             assert inside("galleryFilterToggle", "galleryFilterBar")
             assert inside("galleryFilterReset", "galleryFilterBar")
-            names = ("galleryFavoriteFilter", "galleryDuplicateFilter", "galleryAiMenuButton",
-                     "galleryAuthorFilter", "galleryHashtagFilter", "galleryUserTagFilter",
+            names = ("galleryFavoriteFilter", "galleryDuplicateFilter", "gallerySavedSearches",
+                     "galleryAuthorFilter", "themeToggle", "searchBox",
                      "galleryDateField", "galleryDateFrom",
                      "galleryDateTo", "galleryFilterToggle", "galleryRefresh", "gallerySelectionToggle")
             placed = []
@@ -226,7 +225,7 @@ def scene():
                 origin = item.mapToScene(QPointF(0, 0))
                 rect = (origin.x(), origin.y(), item.property("width"), item.property("height"))
                 assert item.property("visible") and rect[2] >= 36 and rect[3] >= 36, (name, rect)
-                assert rect[0] >= 16 and rect[0] + rect[2] <= width - 16, (name, rect, width)
+                assert rect[0] >= 8 and rect[0] + rect[2] <= width - 8, (name, rect, width)
                 placed.append(rect)
             for index, left in enumerate(placed):
                 for right in placed[index + 1:]:
@@ -236,7 +235,7 @@ def scene():
             bar = find("galleryFilterBar")
             kids = [child for child in bar.childItems() if child.property("visible")]
             total = sum(child.width() for child in kids) + 8 * max(0, len(kids) - 1)
-            bands = [child.mapToScene(QPointF(0, 0)).y() for child in kids]
+            bands = [child.mapToScene(QPointF(0, child.height() / 2)).y() for child in kids]
             if total <= bar.property("width") + 1:
                 assert max(bands) - min(bands) <= 2, (width, total, bar.property("width"), bands)
             else:
@@ -262,7 +261,6 @@ def scene():
             QTest.qWait(40)
             settle()
             assert find("galleryFilterBar").property("height") == open_bar, "the same lines come back"
-            assert find("galleryHashtagFilter").property("displayText") == "해시태그"
             stats = find("statisticsDialog")
             invoke(stats, "open")
             wait(lambda: stats.property("visible"), "statistics dialog")
@@ -270,20 +268,6 @@ def scene():
             assert 0 <= stats.property("y") and stats.property("height") <= height - 16, (height, stats.property("height"))
             invoke(stats, "close")
             wait(lambda: not stats.property("visible"), "statistics closed")
-            # AI classification lives in its own toolbar menu, with a count per category.
-            click("galleryAiMenuButton")
-            ai_menu = find("galleryAiMenu")
-            wait(lambda: ai_menu.property("visible"), "ai menu open")
-            wait(lambda: len(controller.library.aiCategoryCounts) == 5, "ai counts loaded")
-            assert all(row["count"] == 0 for row in controller.library.aiCategoryCounts)
-            assert "0장" in find("galleryAiCategory_인물").property("text")
-            invoke(find("galleryAiClear"), "click")
-            confirm = find("aiClearConfirm")
-            wait(lambda: confirm.property("visible"), "ai clear confirmation")
-            assert confirm.property("width") + confirm.property("x") <= width
-            assert confirm.property("height") + confirm.property("y") <= height
-            QTest.keyClick(window, Qt.Key.Key_Escape)
-            wait(lambda: not confirm.property("visible"), "ai clear cancelled")
             date_from, date_to = find("galleryDateFrom"), find("galleryDateTo")
             picker = find("galleryDatePickerPopup")
             from datetime import date, timedelta
@@ -572,97 +556,48 @@ def scene():
         assert find("galleryRecycleSelected").property("enabled")
         click("gallerySelectionClear")
         click("gallerySelectionToggle")
-        # The preview names every tag of the photo: the AI's label in its own colour without
-        # a remove mark, a typed tag with one. The chips once showed no name at all, and the
-        # controls beside them were smaller than every other button.
+        # A post, including its original punctuation, is readable and searchable.
+        post = ("여행 일기 🏞️\n" * 45) + "İstanbul의 어느 봄날 #나들이Day\n산책"
         with closing(HistoryStore.for_storage(paths, create_media=False)) as store:
-            store.record_tweets([("100", "여행 #나들이", ["나들이"])])
-            store.save_ai_tags([("flat", "100", 1, "photo", "풍경·배경")])
-            store.add_tag("flat", "100", 1, "photo", "여행")
-        tagged_key = next(row["key"] for row in controller.library.model._rows if "_100_" in row["key"])
-        controller.library.selectItem(tagged_key)
-        wait(lambda: not controller.library.selectionBusy and controller.library.selectedKey == tagged_key
-             and len(controller.library.selectedTags) == 2, "select the tagged item")
-        tagged_preview = find("previewDialog")
-        invoke(tagged_preview, "open")
-        wait(lambda: tagged_preview.property("visible"), "open the tagged preview")
+            store.record_tweets([("100", post)])
+        post_key = next(row["key"] for row in controller.library.model._rows if "_100_" in row["key"])
+        controller.library.selectItem(post_key)
+        wait(lambda: not controller.library.selectionBusy and controller.library.selectedKey == post_key
+             and controller.library.selectedBody == post, "select original post")
+        post_preview = find("previewDialog")
+        invoke(post_preview, "open")
+        wait(lambda: post_preview.property("visible"), "open the post preview")
         QTest.qWait(40)
         settle()
-        def named_items(name):
-            # What a Repeater makes is found through the visual tree: the chips sit in the same Flow as the field.
-            found, pending = [], [find("inlineTagField").parentItem().parentItem()]
-            while pending:
-                node = pending.pop()
-                if node.objectName() == name:
-                    found.append(node)
-                pending.extend(node.childItems())
-            return found
-
-        chips = named_items("previewTagChip")
-        named = sorted((chip.property("tagName"), chip.property("isAi")) for chip in chips)
-        assert named == [("여행", False), ("풍경·배경", True)], named
-        shown = sorted(item.property("text") for item in named_items("previewTagName"))
-        assert shown == ["#여행", "AI · #풍경·배경"], shown
-        # An AI tag carries "yes" and "not this"; a typed tag only its remove mark.
-        marks = {chip.property("tagName"): sorted(item.objectName() for item in chip.findChildren(QQuickItem)
-                                                  if item.objectName().startswith("previewTag")
-                                                  and item.objectName() != "previewTagName" and item.property("visible"))
-                 for chip in chips}
-        assert marks == {"여행": ["previewTagRemove"], "풍경·배경": ["previewTagConfirm", "previewTagRemove"]}, marks
-        compact = find("previewAiCorrect").property("height")
-        assert compact >= 28, compact
-        assert find("previewAiCorrect").property("text") == "+ AI 태그"
-        for name in ("inlineTagField", "inlineTagAdd"):
-            assert find(name).property("height") == compact, (name, find(name).property("height"))
-        assert all(chip.property("height") == compact for chip in chips), "chips are as tall as the buttons"
-        assert find("inlineTagAdd").property("font").pixelSize() >= 13
-
-        def tab_to(action):
-            for _ in range(60):
-                if action.property("activeFocus"):
-                    return
-                QTest.keyClick(window, Qt.Key.Key_Tab)
-                settle()
-            raise AssertionError(f"{action.objectName()} cannot be reached with Tab")
-
-        user_chip = next(chip for chip in chips if chip.property("tagName") == "여행")
-        remove = user_chip.findChild(QQuickItem, "previewTagRemove")
-        tab_to(remove)
-        accessible = QAccessible.queryAccessibleInterface(remove)
-        assert accessible.role() == QAccessible.Role.Button
-        assert "여행" in accessible.text(QAccessible.Text.Name)
-        assert remove.property("visualFocus")
-        QTest.keyClick(window, Qt.Key.Key_Space)
-        wait(lambda: not any(row["tag"] == "여행" for row in controller.library.selectedTags),
-             "Space removed the focused tag")
-
-        window.resize(680, 480)
-        for index in range(12):
-            assert controller.library.addSelectedTag("추가 태그 " * 6 + str(index).zfill(2))
-        meta_scroll = find("previewMetaScroll")
-        flick = meta_scroll.property("contentItem")
-        last_tag = "추가 태그 " * 6 + "11"
-        wait(lambda: len(named_items("previewTagChip")) == 13 and flick.property("contentHeight") > flick.height(),
-             "metadata needs scrolling")
-        last_chip = next(chip for chip in named_items("previewTagChip") if chip.property("tagName") == last_tag)
-        last_remove = last_chip.findChild(QQuickItem, "previewTagRemove")
-        tab_to(find("previewAuthorButton"))
-        tab_to(last_remove)
-
-        def focus_is_visible():
-            top = last_remove.mapToItem(flick, QPointF(0, 0)).y()
-            return (flick.property("contentY") > 0 and top >= -1
-                    and top + last_remove.height() <= flick.height() + 1)
-
-        wait(focus_is_visible, "focused tag action scrolls into view in the smallest preview")
-        hashtag = named_items("previewHashtagChip")[0]
-        tab_to(hashtag)
-        QTest.keyClick(window, Qt.Key.Key_Return)
-        wait(lambda: not tagged_preview.property("visible") and controller.library.filterHashtag == "#나들이"
-             and not controller.library.model.busy, "Return filtered by the focused hashtag")
+        assert window.findChild(QObject, "previewTagChip") is None
+        assert window.findChild(QObject, "inlineTagField") is None
+        assert window.findChild(QObject, "galleryAiMenuButton") is None
+        assert window.findChild(QObject, "galleryHashtagFilter") is None
+        invoke(post_preview, "close")
+        wait(lambda: not post_preview.property("visible"), "close preview")
+        field = find("searchBox")
+        field.setProperty("text", " #나들이day 산책 ")
+        invoke(field, "accepted")
+        wait(lambda: not controller.library.model.busy and controller.library.model.total == 1, "literal post search")
+        only = controller.library.model._rows[0]["key"]
+        controller.library.selectItem(only)
+        invoke(post_preview, "open")
+        text_area = find("previewBodyText")
+        scroll = find("previewBodyScroll")
+        wait(lambda: post_preview.property("detailsVisible") and text_area.property("selectedText").replace("\u2029", "\n") == "#나들이Day\n산책"
+             and scroll.property("contentItem").property("contentY") > 0, "show the match in a long post")
+        click("previewDetailsButton")
+        wait(lambda: not post_preview.property("detailsVisible"), "allow hiding the match")
+        count = controller.library.favoriteCount
+        assert controller.library.toggleFavorite(only)
+        wait(lambda: controller.library.favoriteCount == count + 1, "sidebar count after a star")
+        assert not post_preview.property("detailsVisible")
+        assert not controller.library.toggleFavorite(only)
+        wait(lambda: controller.library.favoriteCount == count, "sidebar count after removing a star")
+        invoke(post_preview, "close")
+        wait(lambda: not post_preview.property("visible"), "close the search match")
         click("galleryFilterReset")
-        wait(lambda: not controller.library.model.busy and controller.library.model.total == 5,
-             "clear the hashtag filter")
+        wait(lambda: not controller.library.model.busy and controller.library.model.total == 5, "clear text search")
         window.resize(1080, 760)
         # A missing tile must not make selecting and recycling the other
         # visible files impossible. Only the disposable fixture is removed.
@@ -685,17 +620,8 @@ def scene():
         invoke(preview_dialog, "open")
         wait(lambda: preview_dialog.property("visible"), "open missing preview dialog")
         assert find("previewMissingBox").property("visible"), "preview missing placeholder should be visible"
-        inline_tag = find("inlineTagField")
-        inline_tag.setProperty("text", "###")
-        assert inline_tag.property("cleanTag") == "", "hashes-only tag must normalize to empty"
-        inline_tag.setProperty("text", "#풍경")
-        assert inline_tag.property("cleanTag") == "풍경", "tag prefix stripped cleanly"
-        invoke(inline_tag, "forceActiveFocus")
-        settle()
-        assert preview_dialog.property("textInputFocused") is True, "inlineTagField focus blocks preview shortcuts"
         invoke(preview_dialog, "close")
         wait(lambda: not preview_dialog.property("visible"), "close missing preview dialog")
-        assert inline_tag.property("text") == "", "closing preview clears inlineTagField"
         click("gallerySelectionToggle")
         click("gallerySelectLoaded")
         assert controller.library.selectedCount == 4

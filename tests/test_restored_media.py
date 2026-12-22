@@ -34,7 +34,7 @@ class RestoredMediaTests(unittest.TestCase):
         with closing(HistoryStore.for_storage(self.old)) as store:
             for mode in ("flat", "author"):
                 store.record_media(mode, metadata, self.original)
-            store.record_tweets([("100", "preserved tweet", ["tag"])])
+            store.record_tweets([("100", "preserved tweet")])
         migrate_records(self.old, self.new)
         self.store = HistoryStore.for_storage(self.new)
         self.addCleanup(self.store.close)
@@ -57,7 +57,7 @@ class RestoredMediaTests(unittest.TestCase):
         self.assertEqual(len(self.store.records(include_deleted=False)), 1)
         for row in rows:
             for field in ("saved_at", "posted_at", "posted_source", "author", "author_id", "source_url",
-                          "metadata_status", "author_metadata_status", "status", "record_source", "content", "hashtags"):
+                          "metadata_status", "author_metadata_status", "status", "record_source", "content"):
                 self.assertEqual(row[field], self.before_by_mode[row["folder_mode"]][field], field)
         self.assertEqual(self.store.ignored_media(), set())
         self.assertEqual(self.store.summary(verify_files=False)["files"], 1)

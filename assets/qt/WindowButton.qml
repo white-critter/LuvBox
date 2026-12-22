@@ -23,8 +23,12 @@ Button {
         border.width: control.visualFocus ? 2 : 0
         border.color: Theme.focus
     }
+    onHoveredChanged: symbol.requestPaint()
     contentItem: Canvas {
         id: symbol
+        readonly property color ink: !control.enabled ? Theme.textDisabled
+            : (control.hovered && control.windowAction === "close" ? "white" : Theme.text)
+        onInkChanged: requestPaint()
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
         Connections {
@@ -35,7 +39,7 @@ Button {
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            ctx.strokeStyle = control.enabled ? Theme.text : Theme.textDisabled
+            ctx.strokeStyle = ink
             ctx.lineWidth = 1
             const x = Math.floor(width / 2) - 5 + 0.5
             const y = Math.floor(height / 2) - 5 + 0.5

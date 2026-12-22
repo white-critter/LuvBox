@@ -27,15 +27,12 @@ def _qml_scene():
         QEvent,
         QMetaObject,
         QObject,
-        QPointF,
         Qt,
         QtMsgType,
-        QUrl,
         qInstallMessageHandler,
     )
     from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
-    from PySide6.QtQuick import QQuickItem
     from PySide6.QtQuickControls2 import QQuickStyle
     from PySide6.QtTest import QTest
     from PIL import Image
@@ -117,7 +114,6 @@ def _qml_scene():
                 store.record_declined("flat", {"tweet_id": "901", "num": 1, "type": "photo",
                                                "author": {"name": "beta"}},
                                       paths.media_dir / "beta_901_1.jpg")
-                store.add_tag("flat", "101", 1, "photo", "테스트")
             cache = thumbcache.Cache("tester")
             try:
                 cache.put(("901", 1, "photo"), Image.new("RGB", (160, 120), (40, 80, 120)))
@@ -175,9 +171,8 @@ def _qml_scene():
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: not picker.property("visible"), "datePicker closed")
 
-            # 2) tagBatchPopup is a FlatDialog.
-            tag_popup = find("tagBatchPopup")
-            meta = tag_popup.metaObject()
+            # 2) Saved searches use the shared dialog frame.
+            meta = find("savedSearchDialog").metaObject()
             chain = []
             while meta is not None:
                 chain.append(meta.className())
@@ -223,7 +218,7 @@ def _qml_scene():
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: window.property("currentScreen") == 1, "Esc returned to gallery")
 
-            # 5) LocalFolderView: PreviewTagChip keyboard button & 'm' mute shortcut in localFolderPreview.
+            # 5) LocalFolderView: 'm' mute shortcut in localFolderPreview.
             window.setProperty("currentScreen", 3)
             controller.localFolder.openFolder(str(local_folder))
             wait(lambda: controller.localFolder.hasFolder and not controller.localFolder.folderModel.busy
@@ -231,14 +226,11 @@ def _qml_scene():
             local_key = controller.localFolder.folderModel._rows[0]["key"]
             controller.localFolder.selectItem(local_key)
             wait(lambda: controller.localFolder.selectedKey == local_key, "local item selected")
-            controller.localFolder.addSelectedTag("로컬태그")
-            wait(lambda: any(row.get("tag") == "로컬태그" for row in controller.localFolder.selectedTags), "local tag added")
             local_preview = find("localFolderPreview")
             QMetaObject.invokeMethod(local_preview, "open")
             wait(lambda: local_preview.property("visible"), "local preview open")
             settle(0.08)
-            tag_btn = find("localFolderTagName")
-            assert tag_btn.property("focusPolicy") == Qt.FocusPolicy.TabFocus
+            assert find("localFolderPreview").property("visible")
             shortcuts = [
                 seq.toString() if hasattr(seq, "toString") else str(seq)
                 for child in local_preview.findChildren(QObject)
@@ -361,7 +353,6 @@ class Regression11211BackendTests(unittest.TestCase):
             self.assertIn(storage._DATABASES[0], saved_state["files"])
 
     def test_local_store_query_plans_have_no_temp_btree(self):
-        from luvbox import ai_profile
         from luvbox.local_store import LocalFolderStore
 
         with tempfile.TemporaryDirectory(prefix="luvbox-11211-local-") as folder:
@@ -369,7 +360,6 @@ class Regression11211BackendTests(unittest.TestCase):
             photos = root / "pics"
             photos.mkdir()
             with closing(LocalFolderStore(photos)) as store:
-                blob = b"\x01" * ai_profile.embedding_bytes(ai_profile.ACTIVE_MODEL_ID)
                 with store._write() as db:
                     for i in range(10):
                         rel = f"p{i}.jpg"
@@ -378,34 +368,13 @@ class Regression11211BackendTests(unittest.TestCase):
                             "VALUES (?,?,'photo',100,1,1,0,'now')",
                             (rel, rel),
                         )
-                        db.execute(
-                            "INSERT INTO local_ai_embeddings(rel_path,model_id,embedding,confidence,updated_at) "
-                            "VALUES (?,?,?,?, 'now')",
-                            (rel, ai_profile.ACTIVE_MODEL_ID, blob, 0.9),
-                        )
-                        db.execute(
-                            "INSERT INTO local_tags(rel_path,tag,source,created_at) VALUES (?,?, 'ai', 'now')",
-                            (rel, "인물"),
-                        )
-                sql_counts = (
-                    "SELECT t.tag AS tag, COUNT(*) AS n FROM local_tags t CROSS JOIN local_files f "
-                    "ON f.rel_path=t.rel_path WHERE t.source IN ('ai','confirmed','user') AND t.tag IN (?) "
-                    "AND f.present=1 GROUP BY t.tag"
-                )
-                plan_counts = " ".join(str(r[-1]) for r in store._db.execute(f"EXPLAIN QUERY PLAN {sql_counts}", ("인물",)))
-                self.assertNotIn("TEMP B-TREE", plan_counts.upper())
-
-                sql_emb = (
-                    "SELECT f.rowid AS rowid, e.rel_path AS rel_path, e.embedding AS embedding "
-                    + store._embedding_sql(False, rowid_order=True)
-                    + " AND f.rowid>? ORDER BY f.rowid LIMIT ?"
-                )
-                plan_emb = " ".join(str(r[-1]) for r in store._db.execute(
-                    f"EXPLAIN QUERY PLAN {sql_emb}",
-                    (ai_profile.ACTIVE_MODEL_ID, ai_profile.embedding_bytes(ai_profile.ACTIVE_MODEL_ID), 0, 100),
-                ))
-                self.assertNotIn("TEMP B-TREE", plan_emb.upper())
-
+                for order in ("mtime_ns DESC, rel_path", "filesize DESC, rel_path",
+                              "filename COLLATE NOCASE, rel_path"):
+                    with self.subTest(order=order):
+                        plan = store._read("EXPLAIN QUERY PLAN SELECT rel_path FROM local_files "
+                                           f"WHERE present=1 ORDER BY {order} LIMIT 100")
+                        self.assertTrue(plan)
+                        self.assertFalse(any("TEMP B-TREE" in row["detail"] for row in plan), plan)
     def test_history_favorite_identities_index_and_finish_deletion_drop_skip(self):
         from PIL import Image
         from luvbox.history import HistoryStore
@@ -439,7 +408,6 @@ class Regression11211BackendTests(unittest.TestCase):
                 self.assertTrue(ident)
 
     def test_deletion_size_prefilter_recycling_recovery_media_core_and_records(self):
-        from PIL import Image
         from luvbox import core, deletion, media, recovery, recycling
         from luvbox.history import HistoryStore
         from luvbox.qt_records import RecordsController

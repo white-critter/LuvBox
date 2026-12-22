@@ -1581,7 +1581,7 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
                 # Every liked tweet with media, saved or not, keeps Like order
                 # and its text, which the records window can search.
                 if isinstance(kwdict.get("content"), str):
-                    tweet_texts.append((last_tweet_id, kwdict["content"], kwdict.get("hashtags") or ()))
+                    tweet_texts.append((last_tweet_id, kwdict["content"]))
                 try:
                     if likes is not None:
                         likes.visit(last_tweet_id)

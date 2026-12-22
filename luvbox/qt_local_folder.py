@@ -1,10 +1,10 @@
-"""The "폴더 정리" tab: a folder on this PC, browsed, cleared of duplicates and given AI tags.
+"""The "폴더 정리" tab: a folder on this PC, browsed and cleared of duplicates.
 
 It is the gallery's controller (``LibraryController``) with another source of
 photos: ``LocalFolderRepository`` reads a ``LocalFolderStore`` (one database
 per folder, in the app data folder) instead of the X catalog. Selection, the
-preview, tags, the duplicate view with its "not duplicates" marks, the AI menu
-and teaching therefore behave exactly as in the gallery. Recycling goes through
+preview and the duplicate view with its "not duplicates" marks therefore
+behave exactly as in the gallery. Recycling goes through
 ``LocalManagementController``, which checks each file again like the gallery's
 deletion does, without the X records' bookkeeping.
 
@@ -21,15 +21,11 @@ import re
 import stat
 import subprocess
 import threading
-import time
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from .ai_profile import valid_tag
-from .clip_model import ACTIVE_MODEL_ID
-from .local_store import LocalFolderError, LocalFolderStore, SUFFIXES, check_root, folder_key, forget_folder_record
-from .qt_library import (MAX_SELECTION, LibraryController, LibraryRepository, ManifestError, _active_ai_names,
-                         _format_size, _open_profile, _shown_tags)
+from .local_store import LocalFolderError, LocalFolderStore, SUFFIXES, check_root, forget_folder_record
+from .qt_library import MAX_SELECTION, LibraryController, LibraryRepository, ManifestError, _format_size, _mark_copies
 from .qt_management import ManagementController
 from .recycling import file_signature
 from .thumbcache import cloud_only
@@ -53,13 +49,9 @@ class _FolderRequest:
     media_type: str = "all"
     order: str = "modified"
     favorite_only: bool = False
-    user_tag: str = ""
     duplicate_only: bool = False
-    ai_category: str = ""
-    ai_origin: str = ""
     # What the gallery's shared code reads of a request; a folder has none of these.
     author: str = ""
-    hashtag: str = ""
     date_field: str = "posted"
     date_from: str = ""
     date_to: str = ""
@@ -80,8 +72,7 @@ class _FolderRequest:
         return LocalFolderStore(self.root)
 
     def filters(self):
-        return dict(query=self.query, favorite_only=self.favorite_only, user_tag=self.user_tag,
-                    ai_category=self.ai_category, duplicate_only=self.duplicate_only,
+        return dict(query=self.query, favorite_only=self.favorite_only, duplicate_only=self.duplicate_only,
                     media_type="all" if self.duplicate_only else self.media_type)
 
 
@@ -98,11 +89,6 @@ class LocalFolderRepository(LibraryRepository):
     """Off-thread reads and jobs for one opened folder."""
 
     _has_tweet_facets = False
-
-    def __init__(self):
-        super().__init__()
-        self.share_learning = True
-        self._profile_lock = threading.Lock()
 
     @staticmethod
     def _catalog_moved(previous, request):
@@ -144,10 +130,6 @@ class LocalFolderRepository(LibraryRepository):
         if cloud_only(path, status=details):
             return path, "cloud", details
         return path, "ready", details
-
-    def _example_scope(self, request):
-        key = folder_key(request.root)
-        return "local", key, (lambda rel: f"local:{key}:{rel}")
 
     @staticmethod
     def _page_cursor(row, order, grouped):
@@ -208,7 +190,7 @@ class LocalFolderRepository(LibraryRepository):
                     if request.duplicate_only:
                         entry.update(group=int(row["cluster_id"]), keeper=int(row["cluster_rank"]) == 1,
                                      copy=int(row["hash_rank"]) > 1, group_size=int(row["cluster_size"]),
-                                     detail=_format_size(row.get("filesize")))
+                                     byte_count=stamp[2] if stamp else 0, detail=_format_size(row.get("filesize")))
                     else:
                         entry["detail"] = _format_size(row.get("filesize"))
                     rows.append(entry)
@@ -239,19 +221,6 @@ class LocalFolderRepository(LibraryRepository):
     def authors(self, generation=None):
         return []
 
-    def hashtags(self, generation=None):
-        return []
-
-    def user_tags(self, generation=None):
-        request = self.current(generation)
-        if request is None:
-            return []
-        try:
-            with closing(request.store()) as store:
-                return store.user_tags(200)
-        except LocalFolderError:
-            return []
-
     def duplicate_counts(self, generation=None):
         request = self.current(generation)
         if request is None:
@@ -271,20 +240,6 @@ class LocalFolderRepository(LibraryRepository):
                 return store.distinct_duplicate_count()
         except LocalFolderError:
             return 0
-
-    def ai_counts(self, generation=None):
-        request = self.current(generation)
-        profile = _open_profile() if request is not None else None
-        if profile is None:
-            return []
-        with closing(profile):
-            names = profile.active_tag_names()
-        try:
-            with closing(request.store()) as store:
-                found = store.ai_tag_counts(names)
-        except LocalFolderError:
-            found = {}
-        return [{"category": name, "count": int(found.get(name, 0))} for name in names]
 
     def overview(self, generation=None):
         return None
@@ -331,20 +286,14 @@ class LocalFolderRepository(LibraryRepository):
             modified = _modified(row.get("mtime_ns"))
             if modified:
                 parts.append("수정 " + modified)
-            active = _active_ai_names()
-            tags = _shown_tags(store.item_tags(row["rel_path"]), active)
-            ai_tags = _shown_tags(store.ai_tags_of(row["rel_path"]), active)
             ready = kind == "ready"
-            return {"key": key, "author": "", "body": "", "source": "", "hashtags": [],
+            return {"key": key, "author": "", "body": "", "source": "",
                     "path": str(path) if ready else "", "missing": not ready,
                     "missing_note": "" if ready else (_CLOUD if kind == "cloud" else _MISSING),
                     "preview": QUrl.fromLocalFile(str(path)).toString() if ready else "",
                     "media_type": row["media_type"], "public_info": " · ".join(parts),
                     "pixel_width": width, "pixel_height": height, "source_width": raw_width,
-                    "source_height": raw_height, "favorite": bool(row.get("favorite")), "tags": tags,
-                    "ai_category": ai_tags[0]["tag"] if ai_tags else "",
-                    "ai_confirmed": bool(ai_tags and ai_tags[0]["confirmed"]), "ai_tags": ai_tags,
-                    "ai_confidence": -1.0}
+                "source_height": raw_height, "favorite": bool(row.get("favorite"))}
 
     def toggle_favorite(self, key, generation):
         request = self.current(generation)
@@ -357,125 +306,11 @@ class LocalFolderRepository(LibraryRepository):
         except LocalFolderError:
             return None
 
-    # -- tags -------------------------------------------------------------------------------
-    def _teach_profile(self, store, request, tag):
-        """A tag typed or taken away: if it is an AI tag and learning is shared, its examples follow."""
-        from . import ai_pipeline
-
-        clean = valid_tag(tag)
-        if not clean or not self.share_learning:
-            return
-        with self._profile_lock:
-            if not self.share_learning:
-                return
-            profile = _open_profile()
-            if profile is None:
-                return
-            try:
-                with closing(profile):
-                    if clean in profile.known_tag_names():
-                        kind, scope, example_id = self._example_scope(request)
-                        ai_pipeline.sync_examples(store, profile, kind, scope, example_id, [clean])
-            except Exception:
-                pass
-
     def _rel_paths(self, store, keys, request):
         found = self._rows_for_keys(store, keys, request)
         if not found:
             return []
         return [row["rel_path"] for row in found.values() if row is not None]
-
-    def add_tag(self, key, generation, tag):
-        return bool(self.add_tag_batch([key], generation, tag))
-
-    def add_tag_batch(self, keys, generation, tag):
-        request = self.current(generation)
-        if request is None or not keys:
-            return 0
-        try:
-            with closing(request.store()) as store:
-                rels = self._rel_paths(store, keys, request)
-                count = store.add_tag(rels, tag)
-                if count:
-                    self._teach_profile(store, request, tag)
-                return count
-        except LocalFolderError:
-            return 0
-
-    def remove_tag_detailed(self, key, generation, tag):
-        request = self.current(generation)
-        if request is None:
-            return False, False
-        try:
-            with closing(request.store()) as store:
-                rels = self._rel_paths(store, [key], request)
-                if not rels:
-                    return False, False
-                source, confirmed_restored = store.remove_tag_result(rels[0], tag)
-                removed = bool(source)
-                if removed:
-                    self._teach_profile(store, request, tag)
-                return removed, confirmed_restored
-        except LocalFolderError:
-            return False, False
-
-    def remove_tag(self, key, generation, tag):
-        return self.remove_tag_detailed(key, generation, tag)[0]
-
-    def sync_tag_examples(self, generation, tags, epoch=None):
-        from . import ai_pipeline
-
-        names = [valid_tag(tag) for tag in tags if valid_tag(tag)]
-        if not names:
-            return False
-        with self._profile_lock:
-            request = self._catalog_request(generation, epoch) if epoch is not None else self.current(generation)
-            if request is None or not self.share_learning:
-                return False
-            profile = _open_profile()
-            if profile is None:
-                return False
-            try:
-                with closing(profile), closing(request.store()) as store:
-                    known = set(profile.known_tag_names())
-                    names = [tag for tag in names if tag in known]
-                    kind, scope, example_id = self._example_scope(request)
-                    return ai_pipeline.sync_examples(store, profile, kind, scope, example_id, names) if names else False
-            except Exception:
-                return False
-
-    def set_share_learning(self, enabled, generation=None, *, return_rules: bool = False):
-        """Sharing switched off takes this folder's examples out of the shared profile; on brings them back."""
-        from . import ai_pipeline
-        from .ai_profile import AiProfileError
-
-        rules_snapshot = None
-        with self._profile_lock:
-            self.share_learning = bool(enabled)
-            request = self.current(generation)
-            profile = _open_profile() if (request is not None or return_rules) else None
-            if profile is None:
-                return None
-            try:
-                with closing(profile):
-                    if request is not None:
-                        with closing(request.store()) as store:
-                            kind, scope, example_id = self._example_scope(request)
-                            if self.share_learning:
-                                ai_pipeline.sync_examples(store, profile, kind, scope, example_id)
-                            else:
-                                profile.remove_scope_examples(kind, scope)
-                    if return_rules:
-                        try:
-                            rules_snapshot = (
-                                profile.active_tags(include_disabled=True),
-                                profile.deleted_builtin_count(),
-                            )
-                        except AiProfileError:
-                            rules_snapshot = ([], 0)
-            except Exception:
-                pass
-        return rules_snapshot
 
     # -- the folder itself ------------------------------------------------------------------
     def sync_folder(self, generation, epoch=None, progress_callback=None):
@@ -514,77 +349,70 @@ class LocalFolderRepository(LibraryRepository):
                 synced = store.sync_folder(request.include_subfolders, check_cancel)
                 self._dup_synced_changes = any(synced[key] for key in _FOLDER_CHANGES)
                 pending = store.photos_to_hash(near=near)
-                total = len(pending)
-                hashed = []
-                for index, row in enumerate(pending):
+                cached = {row["rel_path"]: row for row in store.hashed_photos()}
+                for row in pending:
+                    cached.setdefault(row["rel_path"], row)
+                # Take live sizes before opening any photos. This includes changes between
+                # the directory sync and this scan, and avoids reading hard links twice.
+                total = len(cached)
+                seen_files = set()
+                items = []
+                sizes = {}
+                to_read = []
+                for index, row in enumerate(cached.values()):
                     check_cancel()
+                    if progress_callback and index % 32 == 0:
+                        progress_callback(index // 2, total + 1)
                     path = store.path_of(row["rel_path"])
                     if path is None:
                         continue
                     try:
-                        before = file_signature(path)
+                        sig = file_signature(path)
+                        if cloud_only(path):
+                            continue
+                    except OSError:
+                        continue
+                    if sig[1]:
+                        if sig[:2] in seen_files:
+                            continue
+                        seen_files.add(sig[:2])
+                    sizes[sig[2]] = sizes.get(sig[2], 0) + 1
+                    sig_str = ":".join(map(str, sig))
+                    cache_signature = sig_str if near else sig_str + DEFERRED_DHASH_SUFFIX
+                    item = {"key": row["rel_path"], "filesize": sig[2], "path": str(path),
+                            "favorite": bool(row["favorite"])}
+                    if row["file_hash"] and row.get("file_signature") in (sig_str, cache_signature):
+                        items.append(dict(item, file_hash=row["file_hash"], dhash=row["dhash"]))
+                    else:
+                        to_read.append((item, row, sig, cache_signature))
+
+                hashed = []
+                for index, (item, row, before, cache_signature) in enumerate(to_read):
+                    check_cancel()
+                    if progress_callback and index % 16 == 0:
+                        progress_callback(total - (len(to_read) - index + 1) // 2, total + 1)
+                    changed = before[2:] != (row["filesize"], row.get("mtime_ns", -1))
+                    if not near and sizes[before[2]] == 1 and not changed and not row["file_hash"]:
+                        continue
+                    path = Path(item["path"])
+                    try:
                         file_hash, dhash = compute_image_hashes(path, perceptual=near)
-                        if file_signature(path) != before:
+                        if not file_hash or file_signature(path) != before:
                             continue
                     except (OSError, ValueError):
                         continue
-                    if not file_hash:
-                        continue
-                    sig_str = ":".join(map(str, before))
-                    cache_signature = sig_str if near else sig_str + DEFERRED_DHASH_SUFFIX
                     values = (row["rel_path"], file_hash, dhash or "", cache_signature)
-                    if (before[2:] != (row["filesize"], row["mtime_ns"])
-                            or row["file_hash"] not in ("", file_hash)):
+                    if changed or row["file_hash"] not in ("", file_hash):
                         values += before[2:]
                         self._dup_synced_changes = True
                     hashed.append(values)
+                    items.append(dict(item, file_hash=file_hash, dhash=dhash))
                     if len(hashed) >= 64:
                         store.save_hashes(hashed)
                         hashed.clear()
-                    if progress_callback and (index % 16 == 0 or index == total - 1):
-                        progress_callback(index + 1, total + 1)
-                store.save_hashes(hashed)
-                seen_files = set()
-                items = []
-                stale_updates = []
-                for row in store.hashed_photos():
-                    check_cancel()
-                    path = store.path_of(row["rel_path"])
-                    if path is None:
-                        continue
-                    try:
-                        info = path.stat()
-                        if not stat.S_ISREG(info.st_mode) or cloud_only(path, status=info):
-                            continue
-                        sig = file_signature(path)
-                    except OSError:
-                        continue
-                    volume, number = sig[:2]
-                    if number != 0:
-                        if (volume, number) in seen_files:
-                            continue
-                        seen_files.add((volume, number))
-                    sig_str = ":".join(map(str, sig))
-                    cache_signature = sig_str if near else sig_str + DEFERRED_DHASH_SUFFIX
-                    file_hash, dhash, filesize = row["file_hash"], row["dhash"], row["filesize"]
-                    if row["file_signature"] not in (sig_str, cache_signature):
-                        try:
-                            file_hash, dhash = compute_image_hashes(path, perceptual=near)
-                            after = file_signature(path)
-                        except (OSError, ValueError):
-                            continue
-                        if after != sig or not file_hash:
-                            continue
-                        filesize = after[2]
-                        stale_updates.append((row["rel_path"], file_hash, dhash or "", cache_signature, after[2], after[3]))
-                        self._dup_synced_changes = True
-                        if len(stale_updates) >= 64:
-                            store.save_hashes(stale_updates)
-                            stale_updates.clear()
-                    items.append({"key": row["rel_path"], "file_hash": file_hash, "filesize": filesize,
-                                  "dhash": dhash, "path": str(path), "favorite": bool(row["favorite"])})
-                if stale_updates:
-                    store.save_hashes(stale_updates)
+                check_cancel()
+                if hashed:
+                    store.save_hashes(hashed)
                 groups = cluster_images(items, near=bool(near), check_cancel=check_cancel,
                                         progress=compare_callback)
                 check_cancel()
@@ -660,226 +488,6 @@ class LocalFolderRepository(LibraryRepository):
         except LocalFolderError:
             return None
 
-    # -- AI ---------------------------------------------------------------------------------
-    def auto_ai_pending(self, generation):
-        """Whether to classify by itself. A folder nobody classified yet waits for the person.
-
-        Its first classification reads every photo, which in a big folder takes long
-        and holds the tab's other work. Once the person ran it, new and changed
-        photos and changed AI tags are taken care of without being asked.
-        """
-        request = self.current(generation)
-        if request is None:
-            return False
-        from .clip_model import model_file_present
-
-        try:
-            with closing(request.store()) as store:
-                if store.ai_cleared():
-                    return False
-                has_embs = (store.has_embeddings(ACTIVE_MODEL_ID) if hasattr(store, "has_embeddings")
-                            else bool(store.count_embeddings(ACTIVE_MODEL_ID)))
-                if not has_embs:
-                    return False
-                has_unlabeled = (store.has_embeddings(ACTIVE_MODEL_ID, unlabeled=True)
-                                 if hasattr(store, "has_embeddings")
-                                 else bool(store.count_embeddings(ACTIVE_MODEL_ID, unlabeled=True)))
-                if has_unlabeled:
-                    return True
-                profile = _open_profile()
-                if profile is not None:
-                    with closing(profile):
-                        version = profile.rules_version()
-                    if store.ai_scored_state() != (str(version), ACTIVE_MODEL_ID):
-                        return True
-                if not model_file_present():
-                    return False
-                signatures = store.unreadable_signatures()
-                for row in store.photos_without_embeddings():
-                    if self.current(generation) is None:
-                        return False
-                    path = store.path_of(row["rel_path"])
-                    if path is None:
-                        continue
-                    try:
-                        info = path.stat()
-                    except OSError:
-                        continue
-                    if not stat.S_ISREG(info.st_mode) or cloud_only(path, status=info):
-                        continue
-                    if signatures.get(row["rel_path"]) != (int(info.st_size), int(info.st_mtime_ns)):
-                        return True
-                return False
-        except Exception:
-            return False
-
-    def scan_ai_tags(self, generation, progress_callback=None, status_callback=None, epoch=None, download=True,
-                     encode=True):
-        from contextlib import ExitStack
-        from . import ai_pipeline
-        from .duplicates import ScanCancelled
-
-        self._scan_note = ""
-        self._ai_wrote = False
-        self._ai_changed = 0
-        self._ai_synced_changes = False
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0
-        run = ai_pipeline.Run()
-        release_session = None
-        session_use = None
-        if encode:
-            from .clip_classifier import is_available, release_session, session_use
-
-        def check_cancel():
-            if self._ai_cancel.is_set():
-                kept = f" 이미 분류된 {run.tagged:,}장은 유지됩니다." if run.tagged else ""
-                raise ScanCancelled(f"AI 자동분류를 중단했습니다.{kept}")
-            if self._catalog_request(generation, epoch) is None:
-                raise ScanCancelled("폴더가 바뀌어 작업을 멈췄습니다.")
-
-        profile = _open_profile()
-        if profile is None:
-            raise UserRuntimeError("AI 태그 설정을 열지 못했습니다. LuvBox 기록 폴더의 권한을 확인해 주세요.")
-        synced_changes = False
-        try:
-            with closing(profile), closing(request.store()) as store:
-                items, skipped = [], 0
-                if encode:
-                    synced = store.sync_folder(request.include_subfolders, check_cancel)
-                    synced_changes = any(synced[key] for key in _FOLDER_CHANGES)
-                    signatures = store.unreadable_signatures()
-                    for row in store.photos_without_embeddings():
-                        check_cancel()
-                        path = store.path_of(row["rel_path"])
-                        if path is None:
-                            continue
-                        try:
-                            info = path.stat()
-                        except OSError:
-                            continue
-                        if not stat.S_ISREG(info.st_mode) or cloud_only(path, status=info):
-                            continue
-                        sig = (int(info.st_size), int(info.st_mtime_ns))
-                        if signatures.get(row["rel_path"]) == sig:
-                            skipped += 1
-                            continue
-                        items.append((row["rel_path"], path))
-                    if items and not download and not is_available():
-                        items = []
-                if skipped:
-                    self._scan_note = f" 읽을 수 없는 사진 {skipped:,}장은 제외했습니다."
-                kind, scope, example_id = self._example_scope(request)
-                with ExitStack() as scope_guard:
-                    if session_use is not None and items:
-                        scope_guard.enter_context(session_use())
-                    ai_pipeline.classify(store, profile, kind=kind, scope=scope, example_id=example_id, items=items,
-                                         skipped=skipped, check_cancel=check_cancel, progress=progress_callback,
-                                         status=status_callback, download=download, run=run,
-                                         shared=self.share_learning)
-                if run.unreadable:
-                    self._scan_note = f" 읽을 수 없는 사진 {skipped + run.unreadable:,}장은 제외했습니다."
-                return run.tagged if encode else run.changed
-        except (RuntimeError, ScanCancelled):
-            raise
-        except Exception as exc:
-            raise UserRuntimeError("AI 자동분류를 끝내지 못했습니다. 폴더를 확인한 뒤 다시 시도해 주세요.") from exc
-        finally:
-            self._ai_synced_changes = synced_changes
-            self._ai_wrote = run.wrote
-            self._ai_changed = run.changed
-            if release_session is not None:
-                release_session()
-
-    def reclassify(self, generation, progress_callback=None, status_callback=None, epoch=None):
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0
-        self._ai_had_embeddings = False
-        try:
-            with closing(request.store()) as store:
-                self._ai_had_embeddings = store.count_embeddings(ACTIVE_MODEL_ID) > 0
-                store.set_ai_scored_state(-1, ACTIVE_MODEL_ID)
-        except LocalFolderError as exc:
-            raise UserRuntimeError("AI 태그를 다시 매기지 못했습니다. 폴더를 확인한 뒤 다시 시도해 주세요.") from exc
-        return self.scan_ai_tags(generation, progress_callback=progress_callback, status_callback=status_callback,
-                                 epoch=epoch, download=False, encode=False)
-
-    def clear_ai_tags(self, generation, epoch=None):
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0
-        try:
-            with closing(request.store()) as store:
-                return store.clear_ai_tags()
-        except LocalFolderError as exc:
-            raise UserRuntimeError("AI 태그를 초기화하지 못했습니다. 폴더를 확인한 뒤 다시 시도해 주세요.") from exc
-
-    def teach_labels(self, generation, identities, category, epoch=None, progress_callback=None, status_callback=None):
-        return self.teach_tag(generation, identities, category, bool(category), epoch=epoch,
-                              progress_callback=progress_callback, status_callback=status_callback)
-
-    def teach_tag(self, generation, identities, tag, positive, epoch=None, progress_callback=None,
-                  status_callback=None):
-        """As the gallery's: ``identities`` are row numbers of this folder's list."""
-        from . import ai_pipeline
-        from .clip_classifier import release_session
-        from .duplicates import ScanCancelled
-
-        request = self._catalog_request(generation, epoch)
-        if request is None:
-            return 0, 0
-        clean = valid_tag(tag)
-        if not clean and (tag or positive):
-            return 0, 0
-
-        def check_cancel():
-            if self._ai_cancel.is_set() or self._catalog_request(generation, epoch) is None:
-                raise ScanCancelled("분류 가르치기를 중단했습니다.")
-
-        profile = _open_profile()
-        if profile is None:
-            raise UserRuntimeError("AI 태그 설정을 열지 못했습니다. LuvBox 기록 폴더의 권한을 확인해 주세요.")
-        try:
-            with closing(profile), closing(request.store()) as store:
-                rows = store.rows_for(int(item) for item in identities)
-                self._teach_skipped_media = sum(
-                    1 for row in rows.values() if row["present"] and row["media_type"] != "photo"
-                )
-                present = [row["rel_path"] for row in rows.values()
-                           if row["present"] and not row["cloud"] and row["media_type"] == "photo"]
-                known = store.embeddings_for(present)
-                missing = []
-                for rel in present:
-                    if rel in known:
-                        continue
-                    path = store.path_of(rel)
-                    if path is not None and not cloud_only(path):
-                        missing.append((rel, path))
-                ai_pipeline.encode_missing_for_teach(
-                    store, missing, total=len(present), check_cancel=check_cancel,
-                    progress_callback=progress_callback, status_callback=status_callback,
-                )
-                check_cancel()
-                refreshed = store.embeddings_for(present) if present else {}
-                teachable = [rel for rel in present if rel in refreshed]
-                if not teachable:
-                    return 0, 0
-                kind, scope, example_id = self._example_scope(request)
-                return ai_pipeline.teach(
-                    store, profile, kind=kind, scope=scope, example_id=example_id,
-                    idents=teachable, tag=clean, positive=positive,
-                    check_stop=lambda: self._ai_cancel.is_set() or self._catalog_request(generation, epoch) is None,
-                    shared=self.share_learning,
-                )
-        except (RuntimeError, ScanCancelled):
-            raise
-        except Exception as exc:
-            raise UserRuntimeError("분류를 저장하지 못했습니다. 폴더를 확인한 뒤 다시 시도해 주세요.") from exc
-        finally:
-            release_session()
-
     # -- recycling --------------------------------------------------------------------------
     def deletion_manifest(self, keys):
         if (not isinstance(keys, (list, tuple)) or not 1 <= len(keys) <= MAX_SELECTION
@@ -917,32 +525,13 @@ class LocalFolderRepository(LibraryRepository):
     def _copies_only(store, rows):
         """As the gallery's: a copy goes only while another file of its group with its bytes stays."""
         chosen = {row["rel_path"] for row in rows}
-        groups, member_of, copies = {}, {}, set()
+        groups, copies = {}, set()
         for member in store.ranked_duplicate_members(sorted(chosen)):
             rel, number = member["rel_path"], member["cluster_id"]
             groups.setdefault(number, []).append(rel)
-            member_of[rel] = number
             if member["file_hash"] and member["hash_rank"] > 1:
                 copies.add(rel)
-        first = {members[0] for members in groups.values()}
-        spared = {members[0] for members in groups.values() if all(rel in chosen for rel in members)}
-        rule = store.duplicate_rule() or "exact"
-        marked = []
-        for row in rows:
-            rel = row["rel_path"]
-            if rel in spared:
-                continue
-            keepers = []
-            for member in groups.get(member_of.get(rel), ()):
-                if member == rel:
-                    continue
-                if member not in chosen or member in spared or (rel in copies and member not in copies):
-                    path = store.path_of(member)
-                    if path is not None:
-                        keepers.append(str(path))
-            near = rel in member_of and rel not in first and rel not in copies
-            marked.append(dict(row, _copy_keepers=keepers, _copy_rule=rule, _copy_near=near))
-        return marked, len(spared)
+        return _mark_copies(rows, lambda row: row["rel_path"], groups, copies, store.path_of, store.duplicate_rule())
 
     def alike_manifest(self, key):
         from .duplicates import nearly_identical, pixel_vector, same_in_detail
@@ -1070,7 +659,6 @@ class LocalFolderController(LibraryController):
     folderChanged = Signal()
     folderOpeningChanged = Signal()
     recentFoldersChanged = Signal()
-    shareLearningChanged = Signal()
     overlapChanged = Signal()
     # A folder was taken off the recent list (its path), with its record when asked.
     folderForgotten = Signal(str)
@@ -1094,7 +682,6 @@ class LocalFolderController(LibraryController):
         self._root = ""
         self._include_subfolders = True
         self._recent = []
-        self._share_learning = True
         self._overlaps = False
         self._checking_overlap = False
         self._overlap_completed = False
@@ -1115,8 +702,6 @@ class LocalFolderController(LibraryController):
         if self._deletion_busy != busy:
             self._deletion_busy = busy
             self.changed.emit()
-            if not busy and self._auto_ai_wanted and not self._exclusive:
-                self._auto_ai_timer.start()
 
     def _track_thread(self, thread):
         self._aux_threads = [item for item in self._aux_threads if item.is_alive()]
@@ -1147,25 +732,11 @@ class LocalFolderController(LibraryController):
         if not root:
             return None
         return _FolderRequest(self._generation, root, self._include_subfolders, self._query, self._media_type,
-                              self._folder_order(), self._favorite_only, self._user_tag, self._duplicate_only,
-                              self._ai_category, self._ai_origin)
+                              self._folder_order(), self._favorite_only, self._duplicate_only)
 
     def _folder_order(self):
         # "필터 초기화" puts the gallery's own order back; a folder lists by modification time then.
         return self._order if self._order in FOLDER_ORDERS else "modified"
-
-    def _teach_identity(self, key):
-        match = _KEY.fullmatch(key) if isinstance(key, str) else None
-        if match is None or int(match[1]) != self._generation:
-            return None, False
-        if self._selected.get("key") == key:
-            return int(match[2]), self._selected.get("media_type", "photo") == "photo"
-        pos = self.model._positions.get(key)
-        if pos is not None and 0 <= pos < len(self.model._rows):
-            row = self.model._rows[pos]
-            if isinstance(row, dict) and row.get("media_type"):
-                return int(match[2]), row["media_type"] == "photo"
-        return int(match[2]), True
 
     # -- properties -------------------------------------------------------------------------
     @Property(QObject, constant=True)
@@ -1196,10 +767,6 @@ class LocalFolderController(LibraryController):
     @Property(bool, notify=folderChanged)
     def includeSubfolders(self):
         return self._include_subfolders
-
-    @Property(bool, notify=shareLearningChanged)
-    def shareLearning(self):
-        return self._share_learning
 
     @Property(bool, notify=overlapChanged)
     def overlapsXLibrary(self):
@@ -1235,15 +802,12 @@ class LocalFolderController(LibraryController):
         return bool(self._exclusive or self._busy or self._deletion_busy)
 
     # -- the folder -------------------------------------------------------------------------
-    def restore_preferences(self, last, recent, subfolders, share):
+    def restore_preferences(self, last, recent, subfolders):
         """What the settings remember. No folder opens by itself (see openLastFolder)."""
         self._last = last if isinstance(last, str) else ""
         self._recent = [str(item) for item in recent if isinstance(item, str) and item][:RECENT_LIMIT]
         self._include_subfolders = bool(subfolders)
-        self._share_learning = bool(share)
-        self._repository.share_learning = self._share_learning
         self.recentFoldersChanged.emit()
-        self.shareLearningChanged.emit()
         self.folderChanged.emit()
 
     @Slot(result=bool)
@@ -1341,7 +905,6 @@ class LocalFolderController(LibraryController):
             self._reset_filters_quietly()
         self._root = root_text
         self._check_overlap(force=True)
-        self._repository.share_learning = self._share_learning
         self.setLibrary("folder", root_text, self._include_subfolders)
         self.folderChanged.emit()
         self.refreshFolder()
@@ -1350,12 +913,9 @@ class LocalFolderController(LibraryController):
     def _reset_filters_quietly(self):
         """Another folder: its list starts unfiltered (the next refresh reads it)."""
         self._query = ""
-        self._user_tag = ""
-        self._ai_category = self._ai_origin = ""
         self._favorite_only = False
         self._duplicate_only = False
         self._media_type = "all"
-        self.userTagFilterChanged.emit()
         self.favoriteFilterChanged.emit()
         self.duplicateFilterChanged.emit()
 
@@ -1364,9 +924,8 @@ class LocalFolderController(LibraryController):
         """Take a folder off the recent list; with ``erase`` also delete its record.
 
         The record is what LuvBox keeps about the folder in the app data folder
-        (tags, stars, "not duplicates" marks, features) and the folder's examples
-        in the shared AI profile. The open folder's record is never deleted; the
-        photos never are.
+        (stars, hashes and duplicate decisions). The open folder's record
+        cannot be deleted, and the photos are never removed here.
         """
         if self._closed or not isinstance(path, str) or not path:
             return False
@@ -1395,10 +954,6 @@ class LocalFolderController(LibraryController):
             failed = False
             try:
                 removed = forget_folder_record(path)
-                profile = _open_profile()
-                if profile is not None:
-                    with closing(profile):
-                        profile.remove_scope_examples("local", folder_key(path))
             except Exception:
                 # Whatever went wrong is answered: without an answer the folder stays locked.
                 failed = True
@@ -1438,24 +993,6 @@ class LocalFolderController(LibraryController):
         if not self._root or self._closed:
             return
         self._begin_exclusive("folder", "sync_folder", "폴더를 읽는 중…")
-
-    @Slot(bool)
-    def setShareLearning(self, enabled):
-        if self._closed:
-            return
-        enabled = bool(enabled)
-        if enabled == self._share_learning:
-            return
-        if self.filesLocked or self._deletion_busy:
-            self._status = "진행 중인 작업이 끝난 뒤 학습 공유를 바꿀 수 있습니다."
-            self.shareLearningChanged.emit()
-            self.changed.emit()
-            return
-        self._share_learning = enabled
-        rules_snapshot = self._repository.set_share_learning(enabled, self._generation, return_rules=True)
-        self.shareLearningChanged.emit()
-        self._reload_ai_rules(rules_snapshot=rules_snapshot)
-        self.classifyNewPhotos()
 
     def checkXOverlap(self, output_dirs):
         """Whether the open folder and an X save folder (any account's: a path or a list) are one inside the other."""
@@ -1533,7 +1070,7 @@ class LocalFolderController(LibraryController):
             self._loaded_generation = self._generation
 
     def _job_finished(self, action, selection, message):
-        """The folder was read: the list shows what is there now, and new photos are classified."""
+        """Refresh the folder list after a scan or a change to recent folders."""
         if action == "forget_folder":
             path, removed, failed = selection if len(selection) == 3 else (*selection, False)
             self._erasing_folders.discard(os.path.normcase(os.path.normpath(path)))
@@ -1542,7 +1079,6 @@ class LocalFolderController(LibraryController):
             else:
                 self._status = ("최근 폴더에서 빼고 그 폴더의 정리 기록을 지웠습니다." if removed
                                 else "최근 폴더에서 뺐습니다. 지울 정리 기록은 없었습니다.")
-            self._reload_ai_rules()
             self.changed.emit()
             self.folderForgotten.emit(path)
             return True
@@ -1561,11 +1097,7 @@ class LocalFolderController(LibraryController):
                     and (self.model.rowCount() > 0 or (self.model._exhausted and selection.get("found", 0) == 0))):
                 self._status = message
                 self.changed.emit()
-                self.classifyNewPhotos()
                 return True
         self._counts_loaded = False
-        self._user_tags_loaded = False
         self._refresh(reload_authors=True, status=message, keep_place=True)
-        if isinstance(selection, dict):
-            self.classifyNewPhotos()
         return True

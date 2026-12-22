@@ -131,6 +131,27 @@ class GroupingTests(unittest.TestCase):
         return [self.save(f"week{week}.jpg", _schedule(self.template, f"WEEK {week} SCHEDULE", _rows(week)),
                           quality=(85, 90, 95)[week % 3]) for week in range(1, count + 1)]
 
+    def test_a_similar_version_cannot_bridge_a_failed_comparison_with_the_keeper(self):
+        from itertools import permutations
+
+        photos = []
+        for index, level in enumerate((100, 102, 104)):
+            with Image.new("RGB", (128, 128), (level,) * 3) as picture:
+                picture.paste((level + 70,) * 3, (0, 0, 60, 120))
+                photos.append(_item(self.save(f"step{index}.png", picture)))
+        self.assertTrue(_same_picture(photos[0]["path"], photos[1]["path"]))
+        self.assertTrue(_same_picture(photos[1]["path"], photos[2]["path"]))
+        self.assertFalse(_same_picture(photos[0]["path"], photos[2]["path"]))
+        photos[0]["favorite"] = True
+        twin = dict(photos[2], key="twin")
+        for order in permutations(photos):
+            with self.subTest(keys=[entry["key"] for entry in order]):
+                groups = cluster_images([*order, twin], near=True)
+                self.assertEqual(_keys(groups), [["step0", "step1"], ["step2", "twin"]])
+        photos[0]["favorite"] = False
+        photos[1]["favorite"] = True
+        self.assertEqual(_keys(cluster_images(photos, near=True)), [["step0", "step1", "step2"]])
+
     def test_weekly_schedules_on_one_template_are_not_one_photo(self):
         paths = self.weeks()
         # The 32x32 test alone accepts these pairs: without a closer look they would group.
@@ -395,7 +416,7 @@ class LibraryTests(unittest.TestCase):
         rows = self.copies(["200", "201"])
         self.assertEqual({row["tweet_id"]: bool(row.get("_copy_near")) for row in rows}, {"200": False, "201": True})
         summary = _summary(rows)
-        self.assertIn("‘비슷함’ 1장은 그대로 둡니다. ‘비슷함 차례로 비교’로 한 장씩 보낼 수 있습니다.", summary)
+        self.assertIn("‘비슷함’ 1장은 그대로 둡니다. ‘비슷한 사진 비교’로 한 장씩 보낼 수 있습니다.", summary)
         result = self.delete(rows)
         self.assertEqual((result["recycled"], result["protected"]), (1, 1))
         self.assertFalse(self.files["200"].exists())

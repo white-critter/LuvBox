@@ -176,7 +176,7 @@ class StorageHistoryMediaRegressionTests(unittest.TestCase):
             row_after = store.media_record("flat", {"tweet_id": "100", "num": 1, "type": "photo"})
             self.assertEqual(row_after["missing_since"], first_missing)
 
-    def test_storage_valid_roots_case_insensitive_and_merge_keeps_clusters_and_reconciles_ai_feedback(self):
+    def test_storage_valid_roots_case_insensitive_and_merge_keeps_clusters_without_new_hashes(self):
         from luvbox.history import HistoryStore
         from luvbox.storage import _merge_history, _valid_roots, resolve_storage
 
@@ -201,23 +201,10 @@ class StorageHistoryMediaRegressionTests(unittest.TestCase):
             t_store.record_media("flat", {"tweet_id": "10", "num": 1, "type": "photo", "author": {"name": "alice"}}, tp)
             t_store._db.execute("INSERT INTO image_hashes(folder_mode,tweet_id,num,media_type,dhash,file_hash,file_signature,filesize,cluster_id,updated_at) "
                                 "VALUES ('flat','10',1,'photo','0000000000000000','deadbeef','sig',123,7,'2026-01-01T00:00:00')")
-            t_store._db.execute("INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                                "VALUES ('flat','10',1,'photo','인물','ai','2026-01-01T00:00:00')")
             t_store._db.commit()
-            s_store._db.execute("INSERT INTO ai_feedback(folder_mode,tweet_id,num,media_type,category,updated_at) "
-                                "VALUES ('flat','10',1,'photo','동물','2026-02-01T00:00:00')")
-            s_store._db.execute("INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                                "VALUES ('flat','10',1,'photo','동물','ai','2026-02-01T00:00:00')")
-            s_store._db.commit()
             _merge_history(t_store._db, s_store._db)
             cluster = t_store._db.execute("SELECT cluster_id FROM image_hashes WHERE tweet_id='10'").fetchone()[0]
             self.assertEqual(cluster, 7)
-            ai_tags = t_store._db.execute("SELECT tag, source FROM media_tags WHERE tweet_id='10' AND source IN ('ai','confirmed')").fetchall()
-            # Several AI tags per photo: the taught "동물" shows as confirmed, and this PC's own
-            # estimate "인물" stays (an answer about one tag says nothing about another).
-            self.assertEqual(sorted(tuple(r) for r in ai_tags), [("동물", "confirmed"), ("인물", "ai")])
-            self.assertEqual([tuple(row) for row in t_store._db.execute(
-                "SELECT tag, label FROM ai_tag_feedback WHERE tweet_id='10'").fetchall()], [("동물", 1)])
 
     def test_duplicates_identical_dhash_grouping_and_strided_masks(self):
         from luvbox.duplicates import _close_hash_pairs
@@ -228,26 +215,6 @@ class StorageHistoryMediaRegressionTests(unittest.TestCase):
         expected = {(i, j) for i in range(7) for j in range(i + 1, 7)}
         self.assertEqual(count, len(expected))
         self.assertEqual(set(pairs), expected)
-
-    def test_clip_classifier_corrupt_bundled_model_fallback_and_pixel_decode(self):
-        from luvbox import clip_classifier
-
-        bundled = self.root / "bundled" / clip_classifier.MODEL_FILENAME
-        cache_dir = self.root / "cache"
-        bundled.parent.mkdir()
-        cache_dir.mkdir()
-        bundled.write_bytes(b"corrupt")
-        fallback = cache_dir / clip_classifier.MODEL_FILENAME
-        fallback.write_bytes(b"also-invalid")
-        with patch("luvbox.clip_classifier.bundled_model_path", return_value=bundled), \
-                patch("luvbox.clip_classifier.default_cache_dir", return_value=cache_dir):
-            self.assertFalse(clip_classifier.is_model_ready())
-
-        broken = self.root / "broken.jpg"
-        data = _jpeg_bytes((64, 64))
-        broken.write_bytes(data[:len(data) // 3])
-        sig = clip_classifier.encode_skip_signature(broken)
-        self.assertIsNotNone(sig)
 
     def test_preview_and_thumbcache_corrupt_exif_and_prune_index(self):
         from PIL import Image
@@ -388,13 +355,13 @@ class QtControllerRegressionTests(unittest.TestCase):
 
         lib = LibraryController()
         try:
-            ai_signals = []
-            lib.aiCountsChanged.connect(lambda: ai_signals.append(1))
-            lib._ai_counts = [{"category": "동물", "count": 2}]
+            count_signals = []
+            lib.duplicateCountChanged.connect(lambda: count_signals.append(1))
+            lib._duplicate_count = 2
             lib.setLibrary("@Alice", "C:/FakeOut", False)
             gen_first = lib._generation
-            self.assertEqual(lib._ai_counts, [])
-            self.assertGreaterEqual(len(ai_signals), 1)
+            self.assertEqual(lib.duplicateCount, 0)
+            self.assertGreaterEqual(len(count_signals), 1)
             lib.setLibrary("alice", "C:/FakeOut", False)
             self.assertEqual(lib._generation, gen_first)
 
@@ -735,13 +702,12 @@ def qml_scene():
             assert popup.property("x") + popup.property("width") <= host.property("width")
             invoke(popup, "close")
 
-            # 2) previewDialog at 680x480 with 25 hashtags uses previewMetaScroll cleanly.
+            # 2) previewDialog at 680x480 with long text uses previewMetaScroll cleanly.
             controller.library._selected = {
                 "key": "k1", "author": "alice", "body": "긴 본문 " * 40,
                 "source": "https://x.com/alice/status/1", "path": str(photo), "missing": False,
                 "missing_note": "", "preview": QUrl.fromLocalFile(str(photo)).toString(),
                 "media_type": "photo", "public_info": "pic.png",
-                "hashtags": [f"#태그{i:02}" for i in range(25)],
             }
             controller.library.changed.emit()
             window.resize(680, 480)

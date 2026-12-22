@@ -86,7 +86,7 @@ def _qml_scene():
         if item is not None:
             return item
         stack_nodes = [window.property("contentItem")]
-        for root_name in ("galleryDatePickerPopup", "localFolderPreview", "previewDialog", "scheduleDialog", "tagBatchPopup"):
+        for root_name in ("galleryDatePickerPopup", "localFolderPreview", "previewDialog", "scheduleDialog", "savedSearchDialog"):
             dlg = window.findChild(QObject, root_name)
             if dlg is not None:
                 stack_nodes.append(dlg.property("contentItem"))
@@ -200,7 +200,7 @@ def _qml_scene():
             controller.updates.dismiss()
             wait(lambda: not find("updateNotice").property("visible"), "notice dismissed")
 
-            # 3) Gallery click + GridBandSelection drag + FlatField.clearText + BatchTagDialog.
+            # 3) Gallery click + GridBandSelection drag + FlatField.clearText.
             window.setProperty("currentScreen", 1)
             wait(lambda: not controller.library.model.busy and controller.library.model.count == 2, "gallery loaded")
             tiles = every("galleryTile")
@@ -223,34 +223,6 @@ def _qml_scene():
             wait(lambda: controller.library.selectedCount == 2, "band selected 2 tiles")
             QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, t1_mid)
             settle(0.05)
-
-            tag_popup = find("tagBatchPopup")
-            meta = tag_popup.metaObject()
-            chain = []
-            while meta is not None:
-                chain.append(meta.className())
-                meta = meta.superClass()
-            assert any(name.startswith("FlatDialog") for name in chain), chain
-            QMetaObject.invokeMethod(tag_popup, "open")
-            wait(lambda: tag_popup.property("visible"), "tagBatchPopup open")
-            tag_input = find("batchTagInput")
-            tag_input.setProperty("text", "#샘플태그")
-            assert tag_input.property("cleanTag") == "샘플태그"
-            QMetaObject.invokeMethod(tag_input, "clearText")
-            assert tag_input.property("text") == ""
-            tag_input.setProperty("text", "#샘플태그")
-            QMetaObject.invokeMethod(tag_popup, "submitTag")
-            wait(lambda: not tag_popup.property("visible"), "tag submitted")
-            assert "추가했습니다" in controller.library.status
-            QMetaObject.invokeMethod(tag_popup, "open")
-            wait(lambda: tag_popup.property("visible"), "tag dialog opens for the same selection")
-            tag_input.setProperty("text", "#다른태그")
-            with patch.object(HistoryStore, "add_tags_batch", side_effect=OSError("fixture write failed")):
-                QMetaObject.invokeMethod(tag_popup, "submitTag")
-            assert tag_popup.property("visible") and tag_popup.property("notice")
-            assert "추가했습니다" not in tag_popup.property("notice"), "a failed write showed the prior success notice"
-            QTest.keyClick(window, Qt.Key.Key_Escape)
-            wait(lambda: not tag_popup.property("visible"), "tagBatchPopup closed")
 
             search_box = find("searchBox")
             search_box.setProperty("text", "alpha")
@@ -284,8 +256,6 @@ class Regression11214BackendTests(unittest.TestCase):
     def test_file_safety_helpers(self):
         from luvbox import file_safety
 
-        self.assertEqual(file_safety.normalize_tag(" ##Cat\x00\x1f "), "Cat")
-        self.assertEqual(file_safety.normalize_tag(None), "")
         self.assertFalse(file_safety.is_link_stat(None))
         self.assertTrue(file_safety.is_link_stat(SimpleNamespace(st_mode=stat.S_IFREG | 0o644,
                                                                  st_reparse_tag=file_safety.NAME_SURROGATE)))
@@ -299,7 +269,6 @@ class Regression11214BackendTests(unittest.TestCase):
             self.assertIsNone(file_safety.regular_file_stat(root / "missing.jpg"))
 
     def test_history_and_local_store_fixes(self):
-        from luvbox.clip_model import ACTIVE_MODEL_ID, embedding_bytes
         from luvbox.history import HistoryStore
         from luvbox.local_store import LocalFolderStore
         from luvbox.storage import resolve_storage
@@ -314,22 +283,15 @@ class Regression11214BackendTests(unittest.TestCase):
                 with closing(HistoryStore.for_storage(paths)) as store:
                     indexes = {r[0] for r in store._db.execute(
                         "SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
-                    self.assertIn("ai_embeddings_model_len", indexes)
-                    self.assertIn("tweets_hashtags_nonempty", indexes)
-                    self.assertFalse(store.has_embeddings())
+                    self.assertNotIn("ai_embeddings_model_len", indexes)
+                    self.assertNotIn("tweets_hashtags_nonempty", indexes)
                     store.record_media("flat", {"tweet_id": "201", "num": 1, "type": "photo",
                                                 "author": {"name": "alice"}}, img)
-                    vec = b"\x00" * embedding_bytes(ACTIVE_MODEL_ID)
-                    self.assertEqual(store.save_embeddings([("flat", "201", 1, "photo", vec, 0.9)]), 1)
-                    self.assertTrue(store.has_embeddings())
                     self.assertEqual(store.lost_count(), 0)
                     img.unlink()
                     self.assertEqual(store.lost_count(), 1)
                     self.assertEqual(store.authors(), [{"author": "alice", "count": 1}])
                     self.assertEqual(store.ranked_duplicate_groups([]), ({}, set()))
-                    self.assertFalse(store.ai_cleared())
-                    store.clear_ai_tags()
-                    self.assertTrue(store.ai_cleared())
 
                 local_dir = root / "local"
                 local_dir.mkdir()
@@ -338,7 +300,6 @@ class Regression11214BackendTests(unittest.TestCase):
                 lf1.write_bytes(b"same-bytes")
                 lf2.write_bytes(b"same-bytes")
                 with closing(LocalFolderStore(local_dir)) as lstore:
-                    self.assertFalse(lstore.has_embeddings())
                     v_before = lstore._scan_version()
                     lstore.sync_folder(include_subfolders=False)
                     self.assertNotEqual(lstore._scan_version(), v_before)

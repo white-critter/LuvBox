@@ -2,75 +2,56 @@ pragma Singleton
 
 import QtQuick
 
-// The one place for colors, spacing, corner radii and type sizes.
-// Every screen reads these names; a literal color or size in another file is
-// either a picture (canvas strokes, tag tints) or a mistake.
+// One palette shared by the window, popups, previews and controls.
 QtObject {
-    // Surfaces, from the window up to what floats over it. Panels follow the
-    // startup screen: a shade lighter at the top, a hairline, a faint lit edge.
-    readonly property color window: "#0e0e0e"
-    readonly property color windowTop: "#151414"     // the window is a touch lighter at the top
-    readonly property color card: "#171717"          // panels resting on the window (their lower edge)
-    readonly property color cardTop: "#1f1e1e"       // and their upper edge
-    readonly property color well: "#131313"          // behind pictures and lists inside a card
-    readonly property color field: "#1e1e1e"         // inputs and filter chips
-    readonly property color fieldDisabled: "#161616"
-    readonly property color raised: "#272727"        // quiet buttons
-    readonly property color raisedHover: "#333333"
-    readonly property color raisedPressed: "#1f1f1f"
-    readonly property color hover: "#232323"         // rows and ghost buttons under the pointer
-    readonly property color dialog: "#101010"        // dialogs, lower edge
-    readonly property color dialogTop: "#1b1a1a"     // and upper edge
-    readonly property color edgeLight: Qt.rgba(1, 1, 1, 0.07)   // the lit line along a panel's top
-    readonly property color line: "#2a2a2a"
-    readonly property color lineStrong: "#3a3a3a"
-    readonly property color scrim: "#b3141414"       // badges drawn over a picture
-
-    readonly property color text: "#f4f1f1"
-    readonly property color textMuted: "#b9afb1"
-    readonly property color textFaint: "#8a8284"
-    readonly property color textDisabled: "#776b6e"
-
-    readonly property color accent: "#d93645"
-    // The main button is lit from above. Both ends sit a little under the plain
-    // accent so a full-width button does not outshine the page around it.
-    readonly property color accentTop: "#df4352"
-    readonly property color accentBase: "#cd3040"
-    readonly property real mainGlow: 0.10            // strength of the light around the main button
-    readonly property int mainGlowStep: 2            // width of each of its two rings
-    readonly property color glow: "#e23a4c"          // the red light behind the heart on the startup screen
-    readonly property color accentPressed: "#b42332"
-    readonly property color accentDisabled: Qt.rgba(0.851, 0.212, 0.271, 0.35)
-    readonly property color accentSoft: "#2a1519"    // a filter that is on, a chosen tile
-    readonly property color accentSoftHover: "#34191e"
-    readonly property color accentLine: "#7d2b35"
-    readonly property color accentText: "#ffb3ba"
-    readonly property color focus: "#ff8791"         // keyboard focus ring
-    readonly property color error: "#ff8791"
-    readonly property color notice: "#e6bd79"
-    readonly property color good: "#8fd3a0"
-    // The fill behind a small label in one of those three colors.
-    readonly property color errorSoft: "#2f1a1c"
-    readonly property color noticeSoft: "#2d2616"
-    readonly property color goodSoft: "#1c2a21"
-    readonly property color keepFill: "#1f5a34"      // the "keep this one" badge on a duplicate
-    // A link in running text.
-    readonly property color link: "#ff6977"
-
-    // Tags on a picture, by where they come from: the post's hashtags (green),
-    // the AI's categories (blue) and the person's own tags (purple).
-    readonly property color hashtagText: "#8fd3a0"
-    readonly property color hashtagFill: "#1c2520"
-    readonly property color hashtagHover: "#26352c"
-    readonly property color hashtagLine: "#2a4030"
-    readonly property color aiTagText: "#9cd7ff"
-    readonly property color aiTagFill: "#13253a"
-    readonly property color aiTagHover: "#1a3550"
-    readonly property color aiTagLine: "#2b5680"
-    readonly property color userTagText: "#d99fe6"
-    readonly property color userTagFill: "#281c2c"
-    readonly property color userTagHover: "#35243a"
-    readonly property color userTagLine: "#4a2a50"
+    property bool useDark: false
+    readonly property bool dark: useDark
+    readonly property string iconFamily: "Segoe MDL2 Assets"
+    readonly property color window: dark ? "#131923" : "#ffffff"
+    readonly property color windowTop: dark ? "#131923" : "#ffffff"
+    readonly property color sidebar: dark ? "#192231" : "#f0f3f9"
+    readonly property color card: dark ? "#1b2433" : "#ffffff"
+    readonly property color cardTop: dark ? "#1b2433" : "#ffffff"
+    readonly property color well: dark ? "#111822" : "#f4f6fa"
+    readonly property color field: dark ? "#212e41" : "#f0f3f9"
+    readonly property color fieldDisabled: dark ? "#1b2332" : "#f6f8fc"
+    readonly property color raised: dark ? "#243145" : "#f0f3f9"
+    readonly property color raisedHover: dark ? "#303f57" : "#e4eaf4"
+    readonly property color raisedPressed: dark ? "#344762" : "#d6deec"
+    readonly property color hover: dark ? "#29384e" : "#e5ebf5"
+    readonly property color dialog: dark ? "#1b2433" : "#ffffff"
+    readonly property color dialogTop: dark ? "#1b2433" : "#ffffff"
+    readonly property color line: dark ? "#2e3c52" : "#dbe3ef"
+    readonly property color lineStrong: dark ? "#4a5d78" : "#b3bfd4"
+    readonly property color text: dark ? "#f1f5ff" : "#18263e"
+    readonly property color textMuted: dark ? "#b5c3db" : "#53627a"
+    readonly property color textFaint: dark ? "#9dadc5" : "#5e6c85"
+    readonly property color textDisabled: dark ? "#7b8da9" : "#8996ab"
+    readonly property color accent: dark ? "#3967d6" : "#2757c2"
+    readonly property color accentTop: dark ? "#3967d6" : "#2757c2"
+    readonly property color accentBase: dark ? "#3967d6" : "#2757c2"
+    readonly property color glow: dark ? "#588aff" : "#447aff"
+    readonly property color accentPressed: dark ? "#2853b5" : "#183d95"
+    readonly property color accentDisabled: dark ? "#253953" : "#e3eafa"
+    readonly property color accentSoft: dark ? "#273f6d" : "#dce7ff"
+    readonly property color accentSoftHover: dark ? "#305086" : "#d0e0ff"
+    readonly property color accentLine: dark ? "#557fcd" : "#89a9ef"
+    readonly property color accentText: dark ? "#abc8ff" : "#204fd0"
+    readonly property color focus: dark ? "#8db4ff" : "#2757c2"
+    readonly property color error: dark ? "#ff99a8" : "#b32136"
+    readonly property color notice: dark ? "#f3c26c" : "#8b5100"
+    readonly property color good: dark ? "#80dbb4" : "#11613f"
+    readonly property color errorSoft: dark ? "#402630" : "#ffebee"
+    readonly property color noticeSoft: dark ? "#3b3021" : "#fff3de"
+    readonly property color goodSoft: dark ? "#173b34" : "#e0f6ec"
+    readonly property color link: dark ? "#9dbfff" : "#204aba"
+    readonly property color scrim: "#aa101a2b"
+    readonly property color star: "#ffda71"
+    readonly property color keepFill: "#176347"
+    readonly property color alikeFill: "#485771"
+    readonly property color edgeLight: Qt.rgba(1, 1, 1, dark ? 0.04 : 0.0)
+    readonly property real mainGlow: 0.025
+    readonly property int mainGlowStep: 1
 
     // Spacing. Controls in a row sit `gapSmall` apart, blocks `gap` or `gapLarge`.
     readonly property int gapTiny: 4
@@ -90,6 +71,7 @@ QtObject {
 
     // Type sizes in pixels.
     readonly property int fontDisplay: 28    // a big number that is the point of a card
+    readonly property int fontPage: 25
     readonly property int fontTitle: 22      // a screen's title
     readonly property int fontHeading: 18    // a dialog's title, a status headline
     readonly property int fontSection: 15    // a section inside a card or dialog

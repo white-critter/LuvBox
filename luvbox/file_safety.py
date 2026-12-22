@@ -1,4 +1,4 @@
-"""Zero-dependency path-link safety and tag-normalization helpers."""
+"""Zero-dependency path-link safety helpers."""
 
 from __future__ import annotations
 
@@ -51,11 +51,3 @@ def regular_file_stat(path: Path) -> os.stat_result | None:
     if is_link_stat(details) or not stat.S_ISREG(details.st_mode):
         return None
     return details
-
-
-def normalize_tag(value) -> str:
-    """Strip a leading '#', ASCII control characters, and outer whitespace."""
-    if not isinstance(value, str):
-        return ""
-    cleaned = "".join(char for char in value.strip().lstrip("#") if ord(char) >= 32 and ord(char) != 127)
-    return cleaned.strip()

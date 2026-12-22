@@ -4,6 +4,7 @@ The Recycle Bin itself is replaced by a stand-in that moves the file aside, so
 no test file reaches the real Recycle Bin; every check before it is the product's.
 """
 
+from contextlib import closing
 import os
 from pathlib import Path
 import shutil
@@ -79,7 +80,6 @@ class PlainTests(DeletionCase):
         picture(self.folder / "b.jpg", (10, 20, 30))
         with LocalFolderStore(self.folder) as store:
             store.sync_folder(True)
-            store.add_tag(["a.jpg"], "고양이")
 
     def test_a_chosen_file_goes_to_the_bin_and_its_row_is_kept_as_gone(self):
         result, events = self.run_rows([self.row("a.jpg")])
@@ -87,11 +87,11 @@ class PlainTests(DeletionCase):
         self.assertEqual(self.moved, ["a.jpg"])
         self.assertEqual(self.listed(), ["b.jpg"])
         self.assertEqual(events[-1]["type"], "done")
-        # Restored from the bin: it comes back with its tag.
+        # A restored file should appear in the listing again.
         shutil.move(str(self.bin / "a.jpg"), self.folder / "a.jpg")
         with LocalFolderStore(self.folder) as store:
             store.sync_folder(True)
-            self.assertEqual(store.user_tags(), [{"tag": "고양이", "count": 1}])
+        self.assertEqual(self.listed(), ["a.jpg", "b.jpg"])
 
     def test_a_file_that_changed_after_it_was_chosen_stays(self):
         row = self.row("a.jpg")
@@ -154,6 +154,27 @@ class CopyTests(DeletionCase):
         result, _events = self.run_rows([self.copy("copy1.jpg", ["keep.jpg"]), self.copy("copy2.jpg", ["keep.jpg"])])
         self.assertEqual(result["recycled"], 2)
         self.assertTrue((self.folder / "keep.jpg").exists())
+
+    def test_keeper_lookup_stops_after_a_match_or_cancellation(self):
+        from luvbox.deletion import kept_copy
+
+        path = str(self.folder / "copy1.jpg")
+        signature = file_signature(path)
+        keep = str(self.folder / "keep.jpg")
+        missing = str(self.folder / "missing.jpg")
+        with closing(LocalFolderStore(self.folder)) as store:
+            with patch.object(store, "is_media_path", wraps=store.is_media_path) as checked:
+                self.assertEqual(kept_copy(store, path, signature, [keep, missing]), keep)
+                checked.assert_called_once_with(keep)
+            stop = threading.Event()
+
+            def cancel(_path):
+                stop.set()
+                return False
+
+            with patch.object(store, "is_media_path", side_effect=cancel) as checked:
+                self.assertEqual(kept_copy(store, path, signature, [missing, keep], stop=stop), "")
+                checked.assert_called_once_with(missing)
 
     def test_stop_during_copy_comparison_does_not_send_the_copy_to_the_bin(self):
         from luvbox.deletion import _same_content

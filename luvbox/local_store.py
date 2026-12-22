@@ -1,20 +1,19 @@
 """A folder on this PC opened in the "폴더 정리" tab, and what LuvBox knows about it.
 
-Nothing is written into the folder itself. Every list, hash, image feature, tag,
-star and "not duplicates" mark of a folder lives in one SQLite file of the app
+Nothing is written into the folder itself. Every list, hash, star and
+"not duplicates" mark of a folder lives in one SQLite file of the app
 data folder (``local-folders/<folder key>.sqlite3``), independent of the X
 records (``HistoryStore``): a file here is named by its path relative to the
 folder (``rel_path``), never by a tweet.
 
 A scan walks the folder (``os.scandir``, no recursion limit) and keeps what it
-knew of a file whose size and modification time did not change: its hashes, its
-feature and its AI tags. A file that is gone is kept as ``present = 0`` with its
-star and tags, and comes back with them when it is restored. Links, junctions,
+knew of a file whose size and modification time did not change, including its
+hashes. A file that is gone is kept as "present = 0" with its star,
+and comes back with it when restored. Links, junctions,
 the app's own data and a few system folders are never entered; a file that is
 only in the cloud (OneDrive placeholder) is listed but never opened.
 
-Only the standard library (and ``storage``'s folder key) is used here: the
-window lists a folder without loading numpy or onnxruntime.
+Listing a folder does not load the image decoders or the pixel comparison code.
 """
 
 from __future__ import annotations
@@ -28,8 +27,7 @@ import sqlite3
 import stat
 import threading
 
-from .clip_model import ACTIVE_MODEL_ID, embedding_bytes
-from .file_safety import is_link_stat, is_reparse_or_link, normalize_tag as _safe_normalize_tag
+from .file_safety import is_link_stat, is_reparse_or_link
 from .settings import app_directory
 from .user_errors import UserFacingError
 
@@ -37,7 +35,6 @@ PHOTO_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 GIF_SUFFIXES = frozenset({".gif"})
 SUFFIXES = PHOTO_SUFFIXES | GIF_SUFFIXES
 SKIPPED_FOLDERS = frozenset({".git", ".luvbox", ".xlikesaver", "$recycle.bin", "system volume information"})
-TAG_LIMIT = 50
 ORDERS = {
     "modified": "f.mtime_ns DESC, f.rel_path ASC",
     "name": "f.filename COLLATE NOCASE ASC, f.rel_path ASC",
@@ -61,7 +58,6 @@ _SCAN_ATTEMPTS = 3
 _WRITE_LOCK = threading.RLock()
 _WRITE_LOCKS_GUARD = threading.Lock()
 _WRITE_LOCKS: dict[str, threading.RLock] = {}
-_LABEL_CHUNK = 400
 
 
 def _write_lock_for(path: Path) -> threading.RLock:
@@ -80,10 +76,6 @@ class LocalFolderError(UserFacingError, RuntimeError):
 
 def _now() -> str:
     return datetime.now(_KOREA).isoformat(timespec="microseconds")
-
-
-def normalize_tag(tag) -> str:
-    return _safe_normalize_tag(tag)
 
 
 def _is_link(details) -> bool:
@@ -465,12 +457,6 @@ class LocalFolderStore:
         return found
 
     @staticmethod
-    def _invalidate_file_analysis(db, rel: str) -> None:
-        db.execute("DELETE FROM local_ai_embeddings WHERE rel_path=?", (rel,))
-        db.execute("DELETE FROM local_unreadable WHERE rel_path=?", (rel,))
-        db.execute("DELETE FROM local_tags WHERE rel_path=? AND source='ai'", (rel,))
-
-    @staticmethod
     def _bump_scan_seq(db) -> None:
         row = db.execute("SELECT value FROM local_meta WHERE key='folder_scan_seq'").fetchone()
         try:
@@ -494,7 +480,7 @@ class LocalFolderStore:
         )
 
     def _scan_version(self) -> tuple[str, tuple[tuple[str, str], ...]]:
-        """Version stamp for structural folder state; ignores unrelated favorite/tag edits."""
+        """Version stamp for structural folder state; ignores unrelated favorite edits."""
         try:
             with self._tx_lock:
                 seq = self._meta_with(self._db, "folder_scan_seq", "0")
@@ -502,7 +488,7 @@ class LocalFolderStore:
                     (row[0], row[1])
                     for row in self._db.execute(
                         "SELECT key, value FROM local_meta "
-                        "WHERE key NOT IN ('folder_scan_seq', 'ai_cleared') ORDER BY key"
+                        "WHERE key != 'folder_scan_seq' ORDER BY key"
                     )
                 )
                 return seq, meta
@@ -538,7 +524,7 @@ class LocalFolderStore:
         cloud_offloaded = False
         with closing(db.execute("SELECT rel_path, filesize, mtime_ns, present, cloud FROM local_files")) as rows:
             known = {row["rel_path"]: row for row in _scan_entries(rows, check_cancel)}
-        # A case-only rename keeps the file's star, tags, feedback, features and marks.
+        # A case-only rename keeps the file's star and duplicate decisions.
         by_case = {}
         for rel in _scan_entries(known, check_cancel):
             by_case.setdefault(os.path.normcase(rel), []).append(rel)
@@ -558,7 +544,6 @@ class LocalFolderStore:
                 known[rel] = known.pop(old)
         inserts = []
         content_updates = []
-        changed_rels = []
         presence_updates = []
         cloud_offload_updates = []
         for rel, (size, mtime, cloud, kind, name) in _scan_entries(found.items(), check_cancel):
@@ -572,7 +557,6 @@ class LocalFolderStore:
             if contents_changed:
                 # The bytes may differ: what was computed from them is computed again.
                 content_updates.append((size, mtime, int(cloud), now, rel))
-                changed_rels.append(rel)
                 changed += 1
             elif not old["present"] or cloud_changed:
                 if cloud and not old["cloud"]:
@@ -598,8 +582,6 @@ class LocalFolderStore:
                 db,
                 "UPDATE local_files SET filesize=?, mtime_ns=?, cloud=?, present=1, file_hash='', dhash='', "
                 "file_signature='', cluster_id=0, updated_at=? WHERE rel_path=?", content_updates, check_cancel)
-            for rel in _scan_entries(changed_rels, check_cancel):
-                self._invalidate_file_analysis(db, rel)
         if presence_updates:
             _executemany_chunked(
                 db,
@@ -630,8 +612,6 @@ class LocalFolderStore:
         for rel, old in _scan_entries(renamed.items(), check_cancel):
             db.execute("UPDATE local_files SET rel_path=?, filename=? WHERE rel_path=?",
                        (rel, rel.rsplit("/", 1)[-1], old))
-            for table in ("local_tags", "local_ai_embeddings", "local_ai_feedback", "local_unreadable"):
-                db.execute(f"UPDATE {table} SET rel_path=? WHERE rel_path=?", (rel, old))
         name = {old: rel for rel, old in renamed.items()}
         sets = [frozenset(name.get(member, member) for member in group) for group in self._distinct_sets()]
         marks = [(frozenset(name.get(member, member) for member in photos),
@@ -653,8 +633,7 @@ class LocalFolderStore:
             return removed
 
     # -- listing ----------------------------------------------------------------------------
-    def _filter(self, *, query="", favorite_only=False, user_tag="", ai_category="", duplicate_only=False,
-                media_type="all"):
+    def _filter(self, *, query="", favorite_only=False, duplicate_only=False, media_type="all"):
         clauses, params = ["f.present=1"], []
         if media_type in ("photo", "animated_gif"):
             clauses.append("f.media_type=?")
@@ -665,27 +644,6 @@ class LocalFolderStore:
             params.append("%" + escaped + "%")
         if favorite_only:
             clauses.append("f.favorite=1")
-        if user_tag:
-            tag = normalize_tag(user_tag)
-            if (not duplicate_only and tag and self._read(
-                    "SELECT COUNT(*) AS n FROM (SELECT 1 FROM local_tags WHERE source='user' AND tag=? LIMIT 1001)",
-                    (tag,))[0]["n"] <= 1000):
-                clauses.append("f.rel_path IN (SELECT rel_path FROM local_tags WHERE source='user' AND tag=?)")
-            else:
-                clauses.append("EXISTS (SELECT 1 FROM local_tags t WHERE t.rel_path=f.rel_path AND t.source='user' "
-                               "AND t.tag=?)")
-            params.append(tag)
-        if ai_category:
-            tag = normalize_tag(ai_category)
-            if (not duplicate_only and tag and self._read(
-                    "SELECT COUNT(*) AS n FROM (SELECT 1 FROM local_tags WHERE source IN ('ai','confirmed','user') "
-                    "AND tag=? LIMIT 1001)", (tag,))[0]["n"] <= 1000):
-                clauses.append("f.rel_path IN (SELECT rel_path FROM local_tags "
-                               "WHERE source IN ('ai','confirmed','user') AND tag=?)")
-            else:
-                clauses.append("EXISTS (SELECT 1 FROM local_tags t WHERE t.rel_path=f.rel_path AND t.tag=? "
-                               "AND t.source IN ('ai','confirmed','user'))")
-            params.append(tag)
         if duplicate_only:
             clauses.append(f"f.cluster_id>0 AND f.cluster_id IN ({_DUPLICATE_GROUPS})")
         return " WHERE " + " AND ".join(clauses), params
@@ -829,7 +787,7 @@ class LocalFolderStore:
         return self._read(
             f"SELECT * FROM (SELECT g.* FROM ({ranked}) AS g WHERE g.rowid IN ({shown}) "
             "ORDER BY g.cluster_id, g.cluster_rank LIMIT 1000000) "
-            "WHERE file_hash<>'' AND hash_rank>1 ORDER BY cluster_id, cluster_rank", params,
+            "WHERE file_hash<>'' AND hash_rank>1 AND favorite=0 ORDER BY cluster_id, cluster_rank", params,
         )
 
     def duplicate_copy_rel_paths(self) -> list[str]:
@@ -890,397 +848,6 @@ class LocalFolderStore:
             db.execute("UPDATE local_files SET favorite=? WHERE rowid=?", (value, int(rowid)))
         return bool(value)
 
-    # -- tags -------------------------------------------------------------------------------
-    def item_tags(self, rel_path) -> list[dict]:
-        return [{"tag": row["tag"], "source": row["source"]} for row in self._read(
-            "SELECT tag, source FROM local_tags WHERE rel_path=? AND tag!='' ORDER BY created_at ASC", (rel_path,))]
-
-    def ai_tags_of(self, rel_path) -> list[dict]:
-        return [{"tag": row["tag"], "source": row["source"], "confirmed": row["source"] == "confirmed"}
-                for row in self._read("SELECT tag, source FROM local_tags WHERE rel_path=? AND tag!='' "
-                                      "AND source IN ('ai','confirmed') ORDER BY source='ai', created_at ASC, tag ASC",
-                                      (rel_path,))]
-
-    def user_tags(self, limit=200) -> list[dict]:
-        return [{"tag": row["tag"], "count": int(row["n"])} for row in self._read(
-            "SELECT t.tag AS tag, COUNT(*) AS n FROM local_tags t JOIN local_files f ON f.rel_path=t.rel_path "
-            "WHERE t.source='user' AND t.tag!='' AND f.present=1 GROUP BY t.tag ORDER BY n DESC, t.tag ASC LIMIT ?",
-            (int(limit),))]
-
-    def add_tag(self, rel_paths, tag) -> int:
-        clean = normalize_tag(tag)
-        rels = [rel for rel in rel_paths if isinstance(rel, str)]
-        if not clean or len(clean) > TAG_LIMIT or not rels:
-            return 0
-        now = _now()
-        with self._write() as db:
-            for rel in rels:
-                # Typing the tag the AI gave keeps the photo counted as looked at: without the
-                # empty AI row the next run would put the AI's guess straight back once the
-                # person took the tag away again (as HistoryStore._keep_looked_at).
-                if (db.execute("SELECT 1 FROM local_tags WHERE rel_path=? AND tag=? AND source='ai'",
-                               (rel, clean)).fetchone() is not None
-                        and db.execute("SELECT 1 FROM local_tags WHERE rel_path=? AND source='ai' "
-                                       "AND tag NOT IN ('', ?) LIMIT 1", (rel, clean)).fetchone() is None):
-                    db.execute("INSERT INTO local_tags(rel_path, tag, source, created_at) VALUES (?,'','ai',?) "
-                               "ON CONFLICT(rel_path, tag) DO UPDATE SET source='ai'", (rel, now))
-                db.execute("INSERT INTO local_tags(rel_path, tag, source, created_at) VALUES (?,?,'user',?) "
-                           "ON CONFLICT(rel_path, tag) DO UPDATE SET source='user'", (rel, clean, now))
-                # A tag the person puts on a photo outweighs an earlier "not this".
-                db.execute("DELETE FROM local_ai_feedback WHERE rel_path=? AND tag=? AND label<0", (rel, clean))
-        return len(rels)
-
-    def remove_tag_result(self, rel_path, tag) -> tuple[str, bool]:
-        """Take a tag away; returns ``(source, confirmed_restored)``."""
-        clean = normalize_tag(tag)
-        if not clean:
-            return "", False
-        confirmed_restored = False
-        with self._write() as db:
-            row = db.execute("SELECT source FROM local_tags WHERE rel_path=? AND tag=?", (rel_path, clean)).fetchone()
-            if row is None:
-                return "", False
-            source = row["source"]
-            if source in ("ai", "confirmed"):
-                self._apply_feedback(db, [rel_path], clean, -1, _now())
-                return source, False
-            db.execute("DELETE FROM local_tags WHERE rel_path=? AND tag=?", (rel_path, clean))
-            taught = db.execute("SELECT label FROM local_ai_feedback WHERE rel_path=? AND tag=?",
-                                (rel_path, clean)).fetchone()
-            if taught is not None and taught["label"] > 0:
-                db.execute("INSERT INTO local_tags(rel_path, tag, source, created_at) VALUES (?,?,'confirmed',?) "
-                           "ON CONFLICT DO NOTHING", (rel_path, clean, _now()))
-                confirmed_restored = True
-        return source, confirmed_restored
-
-    def remove_tag(self, rel_path, tag) -> str:
-        """Take a tag away; returns the source it had ('' when there was none).
-
-        An AI tag taken away is a "not this" for that tag, remembered and learned
-        from. A tag the person typed simply goes (it may have been a typo).
-        """
-        return self.remove_tag_result(rel_path, tag)[0]
-
-    @staticmethod
-    def _apply_feedback(db, rels, tag, label, stamp):
-        for rel in rels:
-            db.execute("INSERT INTO local_ai_feedback(rel_path, tag, label, updated_at) VALUES (?,?,?,?) "
-                       "ON CONFLICT(rel_path, tag) DO UPDATE SET label=excluded.label, updated_at=excluded.updated_at",
-                       (rel, tag, label, stamp))
-            if label > 0:
-                db.execute("INSERT INTO local_tags(rel_path, tag, source, created_at) VALUES (?,?,'confirmed',?) "
-                           "ON CONFLICT(rel_path, tag) DO UPDATE SET "
-                           "source=CASE WHEN local_tags.source='user' THEN 'user' ELSE 'confirmed' END",
-                           (rel, tag, stamp))
-                continue
-            db.execute("DELETE FROM local_tags WHERE rel_path=? AND tag=? AND source IN ('ai','confirmed')", (rel, tag))
-            if db.execute("SELECT 1 FROM local_tags WHERE rel_path=? AND source='ai' AND tag!='' LIMIT 1",
-                          (rel,)).fetchone() is None:
-                db.execute("INSERT INTO local_tags(rel_path, tag, source, created_at) VALUES (?,'','ai',?) "
-                           "ON CONFLICT(rel_path, tag) DO UPDATE SET source='ai'", (rel, stamp))
-
-    def set_tag_feedback(self, rel_paths, tag, positive) -> int:
-        clean = normalize_tag(tag)
-        rels = [rel for rel in rel_paths if isinstance(rel, str)]
-        if not clean or len(clean) > TAG_LIMIT or not rels:
-            return 0
-        with self._write() as db:
-            self._apply_feedback(db, rels, clean, 1 if positive else -1, _now())
-            db.execute("DELETE FROM local_meta WHERE key='ai_cleared'")
-        return len(rels)
-
-    def refuse_ai_tags(self, rel_paths, active_tags=None) -> int:
-        rels = [rel for rel in rel_paths if isinstance(rel, str)]
-        if not rels:
-            return 0
-        active = ({tag for tag in (normalize_tag(item) for item in active_tags) if tag}
-                  if active_tags is not None else None)
-        stamp = _now()
-        seen_rels = set()
-        with self._write() as db:
-            for rel in rels:
-                if rel in seen_rels:
-                    continue
-                seen_rels.add(rel)
-                shown = sorted({row["tag"] for row in db.execute(
-                    "SELECT tag FROM local_tags WHERE rel_path=? AND source IN ('ai','confirmed') AND tag!=''", (rel,))
-                    if active is None or row["tag"] in active})
-                if shown:
-                    for tag in shown:
-                        self._apply_feedback(db, [rel], tag, -1, stamp)
-                else:
-                    db.execute("INSERT INTO local_tags(rel_path, tag, source, created_at) VALUES (?,'','ai',?) "
-                               "ON CONFLICT(rel_path, tag) DO UPDATE SET source='ai'", (rel, stamp))
-            db.execute("DELETE FROM local_meta WHERE key='ai_cleared'")
-        return len(rels)
-
-    def tag_feedback(self, rel_paths=None) -> dict[str, dict[str, int]]:
-        found: dict[str, dict[str, int]] = {}
-        if rel_paths is None:
-            rows = self._read("SELECT rel_path, tag, label FROM local_ai_feedback")
-        else:
-            rows = []
-            rels = list(rel_paths)
-            for start in range(0, len(rels), 400):
-                chunk = rels[start:start + 400]
-                marks = ",".join("?" for _ in chunk)
-                rows += self._read(f"SELECT rel_path, tag, label FROM local_ai_feedback WHERE rel_path IN ({marks})",
-                                   chunk)
-        for row in rows:
-            found.setdefault(row["rel_path"], {})[row["tag"]] = 1 if row["label"] > 0 else -1
-        return found
-
-    def clear_ai_tags(self) -> int:
-        with self._write() as db:
-            count = db.execute("SELECT COUNT(*) FROM local_tags WHERE source='ai' AND tag!=''").fetchone()[0]
-            db.execute("DELETE FROM local_tags WHERE source='ai'")
-            db.execute("DELETE FROM local_meta WHERE key IN ('ai_scored_rules_version','ai_scored_model_id')")
-            db.execute("INSERT OR REPLACE INTO local_meta(key, value) VALUES ('ai_cleared', '1')")
-        return int(count)
-
-    def ai_cleared(self) -> bool:
-        return self.meta("ai_cleared") == "1"
-
-    def ai_tag_counts(self, tags) -> dict[str, int]:
-        names = [tag for tag in dict.fromkeys(normalize_tag(tag) for tag in tags) if tag and len(tag) <= TAG_LIMIT]
-        if not names:
-            return {}
-        marks = ",".join("?" for _ in names)
-        return {row["tag"]: int(row["n"]) for row in self._read(
-            "SELECT t.tag AS tag, COUNT(*) AS n FROM local_tags t CROSS JOIN local_files f "
-            f"ON f.rel_path=t.rel_path WHERE t.source IN ('ai','confirmed','user') AND t.tag IN ({marks}) "
-            "AND f.present=1 GROUP BY t.tag", names)}
-
-    # -- AI features (the same interface the X catalog offers the shared pipeline) -----------
-    @staticmethod
-    def row_identity(row) -> str:
-        return row["rel_path"]
-
-    def photos_without_embeddings(self, model_id=ACTIVE_MODEL_ID) -> list[dict]:
-        return self._read(
-            "SELECT rowid AS rowid, rel_path, filename, filesize, mtime_ns FROM local_files f "
-            "WHERE f.present=1 AND f.cloud=0 AND f.media_type='photo' AND NOT EXISTS (SELECT 1 FROM local_ai_embeddings "
-            "e WHERE e.rel_path=f.rel_path AND e.model_id=? AND LENGTH(e.embedding)=?) ORDER BY f.rowid",
-            (model_id, embedding_bytes(model_id)))
-
-    def _embedding_sql(self, unlabeled: bool, *, rowid_order: bool = False) -> str:
-        tags = ("AND NOT EXISTS (SELECT 1 FROM local_tags t WHERE t.rel_path=e.rel_path AND t.source='ai') "
-                if unlabeled else "")
-        present = "+f.present=1" if rowid_order else "f.present=1"
-        if rowid_order:
-            return ("FROM local_files f CROSS JOIN local_ai_embeddings e ON e.rel_path=f.rel_path WHERE e.model_id=? "
-                    f"AND LENGTH(e.embedding)=? AND {present} AND f.media_type='photo' " + tags)
-        return ("FROM local_ai_embeddings e JOIN local_files f ON f.rel_path=e.rel_path WHERE e.model_id=? "
-                f"AND LENGTH(e.embedding)=? AND {present} AND f.media_type='photo' " + tags)
-
-    def has_embeddings(self, model_id=ACTIVE_MODEL_ID, *, unlabeled=False) -> bool:
-        return bool(self._read("SELECT 1 " + self._embedding_sql(unlabeled) + " LIMIT 1",
-                               (model_id, embedding_bytes(model_id))))
-
-    def count_embeddings(self, model_id=ACTIVE_MODEL_ID, *, unlabeled=False) -> int:
-        return int(self._read("SELECT COUNT(*) AS n " + self._embedding_sql(unlabeled),
-                              (model_id, embedding_bytes(model_id)))[0]["n"])
-
-    def iter_embeddings(self, model_id=ACTIVE_MODEL_ID, batch=512, *, unlabeled=False):
-        last = 0
-        sql = ("SELECT f.rowid AS rowid, e.rel_path AS rel_path, e.embedding AS embedding " +
-               self._embedding_sql(unlabeled, rowid_order=True) + " AND f.rowid>? ORDER BY f.rowid LIMIT ?")
-        while True:
-            rows = self._read(sql, (model_id, embedding_bytes(model_id), last, max(1, min(int(batch), 1000))))
-            if not rows:
-                return
-            last = int(rows[-1]["rowid"])
-            yield rows
-
-    def embeddings_for(self, rel_paths, model_id=ACTIVE_MODEL_ID) -> dict[str, bytes]:
-        rels = list(rel_paths)
-        found = {}
-        for start in range(0, len(rels), 400):
-            chunk = rels[start:start + 400]
-            marks = ",".join("?" for _ in chunk)
-            for row in self._read(f"SELECT rel_path, embedding FROM local_ai_embeddings WHERE model_id=? "
-                                  f"AND LENGTH(embedding)=? AND rel_path IN ({marks})",
-                                  (model_id, embedding_bytes(model_id), *chunk)):
-                found[row["rel_path"]] = bytes(row["embedding"])
-        return found
-
-    def save_embeddings(self, rows, model_id=ACTIVE_MODEL_ID) -> int:
-        """rows are (rel_path, feature bytes, confidence)."""
-        size = embedding_bytes(model_id)
-        stored = [(rel, bytes(blob), confidence if isinstance(confidence, (int, float)) else None)
-                  for rel, blob, confidence in rows if isinstance(blob, (bytes, bytearray)) and len(blob) == size]
-        if not stored:
-            return 0
-        now = _now()
-        with self._write() as db:
-            db.executemany("INSERT INTO local_ai_embeddings(rel_path, model_id, embedding, confidence, updated_at) "
-                           "VALUES (?,?,?,?,?) ON CONFLICT(rel_path) DO UPDATE SET model_id=excluded.model_id, "
-                           "embedding=excluded.embedding, confidence=excluded.confidence, updated_at=excluded.updated_at",
-                           [(rel, model_id, blob, confidence, now) for rel, blob, confidence in stored])
-        return len(stored)
-
-    def unreadable_signatures(self) -> dict[str, tuple[int, int]]:
-        return {row["rel_path"]: (int(row["filesize"]), int(row["mtime_ns"]))
-                for row in self._read("SELECT rel_path, filesize, mtime_ns FROM local_unreadable")}
-
-    def remember_unreadable(self, rows) -> int:
-        stored = [(rel, int(size), int(mtime), _now()) for rel, size, mtime in rows]
-        if not stored:
-            return 0
-        with self._write() as db:
-            db.executemany("INSERT INTO local_unreadable(rel_path, filesize, mtime_ns, updated_at) VALUES (?,?,?,?) "
-                           "ON CONFLICT(rel_path) DO UPDATE SET filesize=excluded.filesize, mtime_ns=excluded.mtime_ns, "
-                           "updated_at=excluded.updated_at", stored)
-        return len(stored)
-
-    def forget_unreadable(self, rel_paths) -> int:
-        rels = list(rel_paths)
-        if not rels:
-            return 0
-        with self._write() as db:
-            return sum(db.execute("DELETE FROM local_unreadable WHERE rel_path=?", (rel,)).rowcount for rel in rels)
-
-    def replace_ai_tags(self, rows) -> tuple[int, int]:
-        """rows are (rel_path, tags). As ``HistoryStore.replace_ai_tags``: never over the person's decisions."""
-        wanted = {}
-        for rel, tags in rows:
-            clean = []
-            for tag in tags or ():
-                tag = normalize_tag(tag)
-                if tag and len(tag) <= TAG_LIMIT and tag not in clean:
-                    clean.append(tag)
-            wanted[rel] = clean
-        changed = tagged = 0
-        rels = list(wanted)
-        for start in range(0, len(rels), _LABEL_CHUNK):
-            chunk = rels[start:start + _LABEL_CHUNK]
-            marks = ",".join("?" for _ in chunk)
-            stamp = _now()
-            if not self._ai_tag_chunk_updates(self._db, chunk, wanted, marks, read_only=True):
-                continue
-            with self._write() as db:
-                updates = self._ai_tag_chunk_updates(db, chunk, wanted, marks, read_only=False)
-                for rel, final in updates:
-                    db.execute("DELETE FROM local_tags WHERE rel_path=? AND source='ai'", (rel,))
-                    for tag in sorted(final):
-                        db.execute("INSERT INTO local_tags(rel_path, tag, source, created_at) VALUES (?,?,'ai',?) "
-                                   "ON CONFLICT(rel_path, tag) DO UPDATE SET source='ai' WHERE local_tags.tag=''",
-                                   (rel, tag, stamp))
-                    changed += 1
-                    tagged += final != {""}
-                if any(final != {""} for _rel, final in updates):
-                    db.execute("DELETE FROM local_meta WHERE key='ai_cleared'")
-        return changed, tagged
-
-    def _ai_tag_chunk_updates(self, db, chunk, wanted, marks, *, read_only: bool) -> list[tuple[str, set]]:
-        decided: dict[str, set] = {}
-        current: dict[str, set] = {}
-        if read_only:
-            fb_rows, tag_rows = self._read_snapshot([
-                (f"SELECT rel_path, tag FROM local_ai_feedback WHERE rel_path IN ({marks})", chunk),
-                (f"SELECT rel_path, tag, source FROM local_tags WHERE rel_path IN ({marks})", chunk),
-            ])
-        else:
-            fb_rows = db.execute(f"SELECT rel_path, tag FROM local_ai_feedback WHERE rel_path IN ({marks})", chunk)
-            tag_rows = db.execute(f"SELECT rel_path, tag, source FROM local_tags WHERE rel_path IN ({marks})", chunk)
-        for row in fb_rows:
-            decided.setdefault(row["rel_path"], set()).add(row["tag"])
-        for row in tag_rows:
-            if row["source"] == "ai":
-                current.setdefault(row["rel_path"], set()).add(row["tag"])
-            elif row["tag"]:
-                decided.setdefault(row["rel_path"], set()).add(row["tag"])
-        updates = []
-        for rel in chunk:
-            final = {tag for tag in wanted[rel] if tag not in decided.get(rel, set())} or {""}
-            if current.get(rel) != final:
-                updates.append((rel, final))
-        return updates
-
-    def store_ai_tags(self, pairs) -> tuple[int, int]:
-        return self.replace_ai_tags(pairs)
-
-    def save_features(self, triples) -> int:
-        """triples are (rel_path, feature bytes, confidence): the shared pipeline's form."""
-        return self.save_embeddings(triples)
-
-    @staticmethod
-    def feature_row(ident, blob) -> dict:
-        return {"rel_path": ident, "embedding": blob}
-
-    def remember_unreadable_idents(self, triples) -> int:
-        return self.remember_unreadable(triples)
-
-    def ai_examples(self, tags, model_id=ACTIVE_MODEL_ID) -> list[tuple]:
-        """(rel_path, tag, label, feature): answers, and the person's own tags (a "yes").
-
-        A photo sent to the Recycle Bin (or gone from the folder) keeps teaching with the
-        feature it had: clearing a copy is no wrong answer. A photo whose bytes changed
-        lost its feature (sync_folder) and with it its examples.
-        """
-        names = [tag for tag in dict.fromkeys(normalize_tag(tag) for tag in tags) if tag and len(tag) <= TAG_LIMIT]
-        if not names:
-            return []
-        marks = ",".join("?" for _ in names)
-        size = embedding_bytes(model_id)
-        found = {}
-        for row in self._read(
-                "SELECT a.rel_path AS rel_path, a.tag AS tag, a.label AS label, e.embedding AS embedding "
-                "FROM local_ai_feedback a JOIN local_files f ON f.rel_path=a.rel_path JOIN local_ai_embeddings e "
-                f"ON e.rel_path=a.rel_path WHERE e.model_id=? AND LENGTH(e.embedding)=? "
-                f"AND a.tag IN ({marks})", (model_id, size, *names)):
-            found[(row["rel_path"], row["tag"])] = (row["rel_path"], row["tag"], 1 if row["label"] > 0 else -1,
-                                                    bytes(row["embedding"]))
-        for row in self._read(
-                "SELECT t.rel_path AS rel_path, t.tag AS tag, e.embedding AS embedding FROM local_tags t "
-                "JOIN local_files f ON f.rel_path=t.rel_path JOIN local_ai_embeddings e ON e.rel_path=t.rel_path "
-                f"WHERE t.source='user' AND e.model_id=? AND LENGTH(e.embedding)=? AND t.tag IN ({marks})",
-                (model_id, size, *names)):
-            found[(row["rel_path"], row["tag"])] = (row["rel_path"], row["tag"], 1, bytes(row["embedding"]))
-        return list(found.values())
-
-    def taught_identities(self, tags) -> set:
-        names = [tag for tag in dict.fromkeys(normalize_tag(tag) for tag in tags) if tag]
-        found = {row["rel_path"] for row in self._read("SELECT DISTINCT rel_path FROM local_ai_feedback")}
-        if names:
-            marks = ",".join("?" for _ in names)
-            found.update(row["rel_path"] for row in self._read(
-                f"SELECT DISTINCT rel_path FROM local_tags WHERE source='user' AND tag IN ({marks})", names))
-        return found
-
-    def background_embeddings(self, tag, limit, model_id=ACTIVE_MODEL_ID) -> list[bytes]:
-        clean = normalize_tag(tag)
-        wanted = int(limit)
-        if not clean or wanted <= 0:
-            return []
-        total = self.count_embeddings(model_id)
-        if not total:
-            return []
-        base = ("SELECT e.embedding AS embedding " + self._embedding_sql(False, rowid_order=True) +
-                "AND NOT EXISTS (SELECT 1 FROM local_tags t WHERE t.rel_path=e.rel_path AND t.tag=? "
-                "AND t.source IN ('ai','confirmed','user')) "
-                "AND NOT EXISTS (SELECT 1 FROM local_ai_feedback fb WHERE fb.rel_path=e.rel_path AND fb.tag=?) ")
-        base_params = (model_id, embedding_bytes(model_id), clean, clean)
-        step = max(1, total // max(1, wanted))
-        rows = self._read(base + "AND (f.rowid % ?)=0 ORDER BY f.rowid LIMIT ?", (*base_params, step, wanted))
-        if step > 1 and len(rows) < wanted:
-            rows.extend(self._read(
-                base + "AND (f.rowid % ?)!=0 ORDER BY f.rowid LIMIT ?",
-                (*base_params, step, wanted - len(rows)),
-            ))
-        return [bytes(row["embedding"]) for row in rows]
-
-    def ai_scored_state(self) -> tuple[str, str]:
-        return self.meta("ai_scored_rules_version"), self.meta("ai_scored_model_id")
-
-    def set_ai_scored_state(self, rules_version, model_id) -> None:
-        with self._write() as db:
-            db.execute("INSERT OR REPLACE INTO local_meta(key, value) VALUES ('ai_scored_rules_version', ?)",
-                       (str(int(rules_version)),))
-            db.execute("INSERT OR REPLACE INTO local_meta(key, value) VALUES ('ai_scored_model_id', ?)",
-                       (str(model_id),))
-            db.execute("DELETE FROM local_meta WHERE key='ai_cleared'")
-
     # -- duplicates -------------------------------------------------------------------------
     def photos_to_hash(self, *, near=False) -> list[dict]:
         """Present local photos missing a hash needed by this scan."""
@@ -1291,7 +858,7 @@ class LocalFolderStore:
 
             missing = f"({missing} OR file_signature GLOB ?)"
             parameters = ("*" + DEFERRED_DHASH_SUFFIX,)
-        return self._read("SELECT rowid AS rowid, rel_path, filesize, mtime_ns, file_hash FROM local_files "
+        return self._read("SELECT rowid AS rowid, rel_path, filesize, mtime_ns, file_hash, favorite FROM local_files "
                           f"WHERE present=1 AND cloud=0 AND media_type='photo' AND {missing}", parameters)
 
     def save_hashes(self, rows) -> int:
@@ -1318,7 +885,6 @@ class LocalFolderStore:
                     (size, mtime, stamp, rel, size, mtime, file_hash))
                 if updated.rowcount:
                     changed = True
-                    self._invalidate_file_analysis(db, rel)
             if changed:
                 self._prune_singleton_clusters(db)
                 self._bump_scan_seq(db)
@@ -1328,7 +894,7 @@ class LocalFolderStore:
         return len(plain) + len(sized)
 
     def hashed_photos(self) -> list[dict]:
-        return self._read("SELECT rowid AS rowid, rel_path, filesize, file_hash, dhash, file_signature, favorite "
+        return self._read("SELECT rowid AS rowid, rel_path, filesize, mtime_ns, file_hash, dhash, file_signature, favorite "
                           "FROM local_files WHERE present=1 AND cloud=0 AND media_type='photo' AND file_hash!=''")
 
     def duplicate_rule(self) -> str:
@@ -1584,14 +1150,4 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS local_files_present_size ON local_files(present, filesize DESC, rel_path ASC)",
     "CREATE INDEX IF NOT EXISTS local_files_present_fav ON local_files(rel_path) WHERE present=1 AND favorite=1",
     "CREATE INDEX IF NOT EXISTS local_files_hash ON local_files(file_hash)",
-    "CREATE TABLE IF NOT EXISTS local_tags (rel_path TEXT NOT NULL, tag TEXT NOT NULL, "
-    " source TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL, PRIMARY KEY(rel_path, tag))",
-    "CREATE INDEX IF NOT EXISTS local_tags_source_tag ON local_tags(source, tag)",
-    "CREATE TABLE IF NOT EXISTS local_ai_embeddings (rel_path TEXT PRIMARY KEY, model_id TEXT NOT NULL,"
-    " embedding BLOB NOT NULL, confidence REAL, updated_at TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS local_ai_embeddings_model_len ON local_ai_embeddings(model_id, LENGTH(embedding), rel_path)",
-    "CREATE TABLE IF NOT EXISTS local_ai_feedback (rel_path TEXT NOT NULL, tag TEXT NOT NULL, label INTEGER NOT NULL,"
-    " updated_at TEXT NOT NULL, PRIMARY KEY(rel_path, tag))",
-    "CREATE TABLE IF NOT EXISTS local_unreadable (rel_path TEXT PRIMARY KEY, filesize INTEGER NOT NULL,"
-    " mtime_ns INTEGER NOT NULL, updated_at TEXT NOT NULL)",
 )

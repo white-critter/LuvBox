@@ -1,6 +1,6 @@
 """Several '비슷함' photos are compared one after another, in one window.
 
-'비슷함 차례로 비교' in the duplicate view, or several '비슷함' photos picked and
+'비슷한 사진 비교' in the duplicate view, or several '비슷함' photos picked and
 sent with '휴지통으로', opens the comparison for the first: the photo its group
 keeps on the left, this photo on the right, and where in the round it is
 ("1/4"). '이 사진 휴지통으로' sends this one photo, '남기고 다음' leaves it; either
@@ -251,7 +251,7 @@ def scene(shots=None):
         assert sorted(order) == ["1003", "503", "803", "903"], order
         assert library.alikeCount == 4
         wait(lambda: compare_all.property("visible") and compare_all.property("enabled"), "the button offered")
-        assert compare_all.property("text") == "비슷함 차례로 비교"
+        assert compare_all.property("text") == "비슷한 사진 비교"
         small = [files[int(number)] for number in order]
         big = [files[int(number) - 2] for number in order]
         shot("1-cards")

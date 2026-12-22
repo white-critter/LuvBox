@@ -11,7 +11,7 @@ import threading
 import uuid
 
 from PySide6.QtCore import QObject, Property, QPoint, QRectF, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon, QPalette
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon
 
 from . import __version__, settings
 from .app_settings import SettingsRepository, default_settings
@@ -38,12 +38,12 @@ _CHOICES = {
     "gif_size": {"original", "720", "480"},
 }
 _BOOLEANS = {"include_videos", "include_gifs", "separate_accounts", "confirm_each", "detailed_progress",
-             "auto_classify", "update_check"}
+             "dark_mode", "update_check"}
 _PUBLIC_PREFERENCES = {*_CHOICES, *_BOOLEANS, "max_video_mb", "gallery_density"}
 # Screen-only choices: they change nothing a save reads, so a running save does not lock them.
-_VIEW_PREFERENCES = {"confirm_each", "detailed_progress", "gallery_density", "auto_classify", "update_check"}
+_VIEW_PREFERENCES = {"confirm_each", "detailed_progress", "gallery_density", "dark_mode", "update_check"}
 _NON_SAVE_PREFERENCES = _VIEW_PREFERENCES | {
-    "local_folder_last", "local_folder_recent", "local_folder_subfolders", "local_folder_share_learning"
+    "local_folder_last", "local_folder_recent", "local_folder_subfolders"
 }
 _SETTINGS_ERROR = "설정을 저장하지 못했습니다. 설정 파일과 저장 권한을 확인해 주세요."
 # The settings file could not be read, so the window opened with the first settings (the file is
@@ -104,9 +104,8 @@ class ApplicationController(QObject):
         recent = self._preferences.get("local_folder_recent")
         self._preferences["local_folder_recent"] = (
             [item for item in recent if isinstance(item, str) and item][:10] if isinstance(recent, list) else [])
-        for name in ("local_folder_subfolders", "local_folder_share_learning"):
-            if type(self._preferences.get(name)) is not bool:
-                self._preferences[name] = defaults[name]
+        if type(self._preferences.get("local_folder_subfolders")) is not bool:
+            self._preferences["local_folder_subfolders"] = defaults["local_folder_subfolders"]
         self._account = str(self._preferences.get("account") or "")
         self._output = str(self._preferences.get("output_dir") or defaults["output_dir"])
         locations = self._preferences.get("record_locations", {})
@@ -151,16 +150,11 @@ class ApplicationController(QObject):
         self._download = DownloadController(self)
         self._download.setDetailsEnabled(self._preferences["detailed_progress"])
         self._library = LibraryController(self)
-        # Newly saved photos get their AI category without being asked, unless switched off.
-        self._library.setAutoClassify(self._preferences.get("auto_classify") is not False)
         self._management = ManagementController(self._library, self)
-        # The 폴더 정리 tab: a folder of this PC, with the gallery's tools and the same AI tags.
         self._local_folder = LocalFolderController(self)
-        self._local_folder.setAutoClassify(self._preferences.get("auto_classify") is not False)
         self._local_folder.restore_preferences(self._preferences["local_folder_last"],
                                                self._preferences["local_folder_recent"],
-                                               self._preferences["local_folder_subfolders"],
-                                               self._preferences["local_folder_share_learning"])
+                                               self._preferences["local_folder_subfolders"])
         self._local_management = LocalManagementController(self._local_folder, self)
         self._records = RecordsController(self)
         self._records.setVideoLimit(self._preferences["max_video_mb"])
@@ -176,11 +170,7 @@ class ApplicationController(QObject):
         self._local_management.libraryChanged.connect(self._local_library_changed)
         self._local_folder.overlapChanged.connect(self._state_changed)
         self._local_folder.stateChanged.connect(self._flush_local_refresh)
-        # An AI tag added, switched or taught in one tab is the other tab's too (one shared profile).
-        self._library.aiProfileChanged.connect(self._local_folder.reloadAiProfile)
-        self._local_folder.aiProfileChanged.connect(self._library.reloadAiProfile)
-        for signal in (self._local_folder.folderChanged, self._local_folder.recentFoldersChanged,
-                       self._local_folder.shareLearningChanged):
+        for signal in (self._local_folder.folderChanged, self._local_folder.recentFoldersChanged):
             signal.connect(self._remember_local_folder)
         self._local_folder.folderForgotten.connect(self._forget_local_folder)
         self._records.retryRequested.connect(self.retryUnsaved)
@@ -611,9 +601,6 @@ class ApplicationController(QObject):
                     self._download.setReviewEnabled(bool(value))
                 if name == "detailed_progress":
                     self._download.setDetailsEnabled(bool(value))
-                if name == "auto_classify":
-                    self._library.setAutoClassify(value is not False)
-                    self._local_folder.setAutoClassify(value is not False)
                 if name == "update_check":
                     self._updates.set_auto_check(value)
                 if name == "max_video_mb":
@@ -717,9 +704,6 @@ class ApplicationController(QObject):
             self._download.setReviewEnabled(value)
         if name == "detailed_progress":
             self._download.setDetailsEnabled(value)
-        if name == "auto_classify":
-            self._library.setAutoClassify(value)
-            self._local_folder.setAutoClassify(value)
         if name == "update_check":
             self._updates.set_auto_check(value)
         if name == "separate_accounts":
@@ -845,7 +829,6 @@ class ApplicationController(QObject):
         if type(saved) is not int or saved <= 0:
             self._records.refresh()                 # run history, lost and unsaved counts
             return
-        self._library.classifyNewPhotos()           # what the run left, when the model is here
         self._refresh_overlapping_local()
         if self._gallery_visible:
             # Not reloaded under the person's eyes: the refresh button offers the new photos.
@@ -912,8 +895,7 @@ class ApplicationController(QObject):
             return
         local = self._local_folder
         changes = {"local_folder_recent": list(local.recentFolders),
-                   "local_folder_subfolders": bool(local.includeSubfolders),
-                   "local_folder_share_learning": bool(local.shareLearning)}
+                   "local_folder_subfolders": bool(local.includeSubfolders)}
         if local.folderPath:
             changes["local_folder_last"] = local.folderPath
         changes = {name: value for name, value in changes.items() if self._preferences.get(name) != value}
@@ -1215,8 +1197,6 @@ class ApplicationController(QObject):
             if value.get("migrated"):
                 self._library.refresh()
                 self._records.refresh()
-                self._library.reloadAiProfile()
-                self._local_folder.reloadAiProfile()
         elif kind == "repair":
             self._repairing = False
             self._download.markRepaired()
@@ -1230,8 +1210,6 @@ class ApplicationController(QObject):
                 self._message += " " + " ".join(warnings)
             self._library.refresh()
             self._records.refresh()
-            self._library.reloadAiProfile()
-            self._library.classifyNewPhotos()
         elif kind == "review":
             if (self._download.running and not self._download.stopping
                     and value.get("job_id") == self._download.jobId):
@@ -1270,7 +1248,6 @@ class ApplicationController(QObject):
             outcome.update(status=status, code=event.get("code"), **self._download.outcome_counts())
             self._record_manual_outcome(outcome)
             if self._download.savedCount and not self._closing:
-                self._library.classifyNewPhotos()       # what this save brought, when the model is here
                 self._refresh_overlapping_local()
             if not self._gallery_visible and not self._closing:
                 self.refreshGallery()
@@ -1545,34 +1522,8 @@ def launch(*, startup_probe=None):
         instance = InstanceGuard()
         if not instance.claim():
             return 0
-    palette = QPalette()
-    for role, color in {
-        QPalette.ColorRole.Window: "#101010",
-        QPalette.ColorRole.WindowText: "#f4f1f1",
-        QPalette.ColorRole.Base: "#121212",
-        QPalette.ColorRole.AlternateBase: "#191919",
-        QPalette.ColorRole.ToolTipBase: "#191919",
-        QPalette.ColorRole.ToolTipText: "#f4f1f1",
-        QPalette.ColorRole.Text: "#f4f1f1",
-        QPalette.ColorRole.Button: "#252525",
-        QPalette.ColorRole.ButtonText: "#f4f1f1",
-        QPalette.ColorRole.BrightText: "#ff8791",
-        QPalette.ColorRole.Highlight: "#d93645",
-        QPalette.ColorRole.HighlightedText: "#ffffff",
-        QPalette.ColorRole.Link: "#d93645",
-        QPalette.ColorRole.LinkVisited: "#d93645",
-        QPalette.ColorRole.Light: "#353535",
-        QPalette.ColorRole.Midlight: "#252525",
-        QPalette.ColorRole.Mid: "#353535",
-        QPalette.ColorRole.Dark: "#101010",
-        QPalette.ColorRole.Shadow: "#000000",
-        QPalette.ColorRole.PlaceholderText: "#b9afb1",
-    }.items():
-        palette.setColor(role, QColor(color))
-    for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text,
-                 QPalette.ColorRole.ButtonText, QPalette.ColorRole.PlaceholderText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#b9afb1"))
-    application.setPalette(palette)
+    # MainWindow binds its palette to the selected theme. Native startup
+    # errors displayed before that window exists use the Windows palette.
     application.setApplicationName("LuvBox")
     application.setApplicationVersion(__version__)
     application.setOrganizationName("LuvBox")

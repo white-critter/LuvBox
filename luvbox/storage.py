@@ -487,7 +487,10 @@ def publish_snapshot(paths: StoragePaths) -> int:
                 raise MigrationError(_MIGRATION_HELP)
             temporary = snapshot / (".snapshot-" + uuid.uuid4().hex + ".sqlite3")
             try:
-                _backup_database(source, temporary)
+                if name == _HISTORY_DB:
+                    _snapshot_history(source, temporary)
+                else:
+                    _backup_database(source, temporary)
                 published = _file_state(temporary)
                 _replace_snapshot(temporary, checked, name, state.get(name))
             finally:
@@ -719,6 +722,41 @@ def _sanitize_shared_history(path: Path) -> None:
                 raise MigrationError(_MIGRATION_HELP)
 
 
+_RETIRED_ANNOTATIONS = frozenset({
+    "media_tags", "ai_embeddings", "ai_feedback", "ai_tag_feedback", "ai_unreadable",
+})
+
+
+def _snapshot_history(source: Path, destination: Path) -> None:
+    """Keep retired user data in its original catalog, out of the synced folder.
+
+    Never stage old annotations in the shared directory, even briefly. Compact the
+    private copy into the new file to avoid copying deleted pages or large caches.
+    """
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        legacy = bool(_RETIRED_ANNOTATIONS & _tables(db)) or "hashtags" in _columns(db, "tweets")
+    if not legacy:
+        _backup_database(source, destination)
+        return
+    with tempfile.TemporaryDirectory(prefix="luvbox-private-") as folder:
+        private = Path(folder) / "snapshot.sqlite3"
+        _backup_database(source, private)
+        _sanitize_shared_history(private)
+        with closing(sqlite3.connect(private, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                _upgrade_post_text(db)
+                for table in _RETIRED_ANNOTATIONS & _tables(db):
+                    db.execute(f'DROP TABLE "{table}"')
+            db.execute("VACUUM INTO ?", (str(destination),))
+    with closing(sqlite3.connect(destination, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA journal_mode=DELETE")
+        _integrity(db)
+
+
 def _archive_only_catalog(files: dict[str, Path], paths: StoragePaths, parent: Path):
     """Recover file locations for installations that predate the media catalog."""
     if _HISTORY_DB in files or not any("archive" in name for name in files):
@@ -754,8 +792,7 @@ def _columns(db: sqlite3.Connection, table: str) -> list[str]:
 
 
 _HISTORY_MERGE_TABLES = frozenset({
-    "media", "runs", "likes", "tweets", "favorites", "media_tags", "image_hashes",
-    "ai_embeddings", "ai_feedback", "ai_unreadable", "missing_choices",
+    "media", "runs", "likes", "favorites", "image_hashes", "missing_choices",
     "deletion_items", "catalog_meta",
 })
 _COLUMN_TYPES = frozenset({"", "TEXT", "INTEGER", "REAL", "BLOB", "NUMERIC"})
@@ -926,118 +963,6 @@ def _merge_media(previous: dict, incoming: dict, *, allowed_roots=None) -> dict:
     return result
 
 
-_TAG_FEEDBACK_SQL = (
-    "CREATE TABLE IF NOT EXISTS ai_tag_feedback (folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, "
-    "num INTEGER NOT NULL, media_type TEXT NOT NULL, tag TEXT NOT NULL, label INTEGER NOT NULL, "
-    "updated_at TEXT NOT NULL, PRIMARY KEY(folder_mode, tweet_id, num, media_type, tag))",
-    "CREATE INDEX IF NOT EXISTS ai_tag_feedback_tag ON ai_tag_feedback(tag, label)",
-)
-_UPSERT_TAG_FEEDBACK = (
-    "INSERT INTO ai_tag_feedback(folder_mode,tweet_id,num,media_type,tag,label,updated_at) VALUES (?,?,?,?,?,?,?) "
-    "ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) DO UPDATE SET label=excluded.label,"
-    "updated_at=excluded.updated_at WHERE excluded.updated_at>ai_tag_feedback.updated_at")
-
-
-def _feedback_tag(tag) -> str:
-    """A stored tag as the catalog keeps it, or "" when it cannot be one."""
-    if not isinstance(tag, str) or not tag or len(tag) > 50 or tag != tag.strip() or tag.startswith("#"):
-        return ""
-    return "" if any(ord(char) < 32 or ord(char) == 127 for char in tag) else tag
-
-
-def _feedback_to_tag_feedback(db: sqlite3.Connection, rows) -> int:
-    """Turn single-label answers (``ai_feedback``) into answers per AI tag.
-
-    A category becomes "+1 for that tag". "None of these" (an empty category)
-    becomes "not this" for each of the five default tags, which were the only
-    choices then. A later answer about the same photo and tag wins. ``rows``
-    are (folder_mode, tweet_id, num, media_type, category, updated_at).
-    """
-    from .clip_model import DEFAULT_CATEGORIES
-
-    for statement in _TAG_FEEDBACK_SQL:
-        db.execute(statement)
-    typed_known = "media_tags" in _tables(db) and "source" in _columns(db, "media_tags")
-
-    def typed(identity, tag):
-        # A tag the person typed on the photo outweighs an earlier "not this" (HistoryStore.add_tag
-        # clears it): an old answer merged or rebuilt later must not bring that refusal back.
-        return typed_known and db.execute(
-            "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND tag=? "
-            "AND source='user' LIMIT 1", (*identity, tag)).fetchone() is not None
-
-    written = 0
-    for row in rows:
-        folder_mode, tweet_id, num, media_type, category, updated_at = tuple(row)[:6]
-        if not isinstance(tweet_id, str) or not isinstance(updated_at, str):
-            continue
-        if category:
-            tag = _feedback_tag(category)
-            answers = [(tag, 1)] if tag else []
-        else:
-            answers = [(name, -1) for name in DEFAULT_CATEGORIES]
-        for tag, label in answers:
-            if label < 0 and typed((folder_mode, tweet_id, num, media_type), tag):
-                continue
-            written += db.execute(_UPSERT_TAG_FEEDBACK,
-                                  (folder_mode, tweet_id, num, media_type, tag, label, updated_at)).rowcount
-    return written
-
-
-def _reconcile_tag_feedback(db: sqlite3.Connection) -> None:
-    """Keep media_tags and ai_tag_feedback consistent after merging or applying moved-folder edits."""
-    tables = _tables(db)
-    if "media_tags" not in tables:
-        return
-    if "source" not in _columns(db, "media_tags"):
-        db.execute("ALTER TABLE media_tags ADD COLUMN source TEXT NOT NULL DEFAULT 'user'")
-    if "ai_tag_feedback" in tables:
-        db.execute(
-            "DELETE FROM ai_tag_feedback WHERE label=-1 AND EXISTS ("
-            "SELECT 1 FROM media_tags mt WHERE mt.folder_mode=ai_tag_feedback.folder_mode "
-            "AND mt.tweet_id=ai_tag_feedback.tweet_id AND mt.num=ai_tag_feedback.num "
-            "AND mt.media_type=ai_tag_feedback.media_type AND mt.tag=ai_tag_feedback.tag "
-            "AND mt.source='user')"
-        )
-        # Several AI tags per photo. An answer about one tag decides only that tag:
-        # "yes" shows it as confirmed (a typed tag stays the person's), "not this" removes it.
-        for row in _rows(db, "ai_tag_feedback"):
-            identity = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-            if row["label"] == 1:
-                db.execute(
-                    "INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                    "VALUES (?,?,?,?,?,'confirmed',?) ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) "
-                    "DO UPDATE SET source=CASE WHEN media_tags.source='user' THEN 'user' ELSE 'confirmed' END",
-                    (*identity, row["tag"], row.get("updated_at") or ""),
-                )
-            else:
-                db.execute(
-                    "DELETE FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND tag=? AND source IN ('ai','confirmed')",
-                    (*identity, row["tag"]),
-                )
-                has_ai = db.execute(
-                    "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND source='ai' LIMIT 1",
-                    identity,
-                ).fetchone()
-                if has_ai is None:
-                    db.execute(
-                        "INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                        "VALUES (?,?,?,?,'','ai',?) ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) DO NOTHING",
-                        (*identity, row.get("updated_at") or ""),
-                    )
-    # The empty AI row only says "looked at, no AI tag" (1.11.9 stored "none of these" as a
-    # confirmed one): it is an AI row, and it goes where a real AI tag is.
-    db.execute("UPDATE media_tags SET source='ai' WHERE tag='' AND source='confirmed'")
-    db.execute(
-        "DELETE FROM media_tags WHERE source='ai' AND tag='' AND EXISTS (SELECT 1 FROM media_tags AS other "
-        "WHERE other.folder_mode=media_tags.folder_mode AND other.tweet_id=media_tags.tweet_id "
-        "AND other.num=media_tags.num AND other.media_type=media_tags.media_type "
-        "AND other.source='ai' AND other.tag!='')"
-    )
-
-
 def _parse_distinct_members(items) -> frozenset[tuple[str, str, int, str]]:
     found = set()
     for item in items if isinstance(items, list) else ():
@@ -1094,6 +1019,18 @@ def _merge_distinct_photo_marks(existing_raw: str | None, incoming_raw: str | No
          for photos, group in merged],
         ensure_ascii=False,
     )
+
+
+def _upgrade_post_text(db: sqlite3.Connection) -> None:
+    """Drop only the redundant derived column from a writable old catalog."""
+    if "hashtags" not in _columns(db, "tweets"):
+        return
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    # A second writer can finish the upgrade while we wait for the lock.
+    if "hashtags" in _columns(db, "tweets"):
+        db.execute("DROP INDEX IF EXISTS tweets_hashtags_nonempty")
+        db.execute("ALTER TABLE tweets DROP COLUMN hashtags")
 
 
 def _merge_history(target: sqlite3.Connection, source: sqlite3.Connection, *, allowed_roots=None) -> None:
@@ -1172,35 +1109,21 @@ def _merge_history(target: sqlite3.Connection, source: sqlite3.Connection, *, al
             target.execute("INSERT OR IGNORE INTO likes(tweet_id,like_key,liked_after,liked_before) VALUES (?,?,?,?)",
                            (row["tweet_id"], row["like_key"], row["liked_after"], row["liked_before"]))
     if "tweets" in source_tables:
-        _prepare_table(target, source, "tweets")
-        if "hashtags" not in _columns(target, "tweets"):
-            target.execute("ALTER TABLE tweets ADD COLUMN hashtags TEXT NOT NULL DEFAULT ''")
-        for row in _rows(source, "tweets"):
-            # The same post can be refreshed on either PC. Preserve newer
-            # text and hashtags together; a stale snapshot must not undo it.
-            hashtags = row.get("hashtags") or ""
-            target.execute("INSERT INTO tweets(tweet_id,content,hashtags,updated_at) VALUES (?,?,?,?) "
-                           "ON CONFLICT(tweet_id) DO UPDATE SET content=excluded.content,"
-                           "hashtags=CASE WHEN excluded.hashtags!='' THEN excluded.hashtags ELSE tweets.hashtags END,"
-                           "updated_at=excluded.updated_at WHERE excluded.updated_at>tweets.updated_at",
-                           (row["tweet_id"], row["content"], hashtags, row["updated_at"]))
+        # Import only the original text, including from older shared catalogs.
+        target.execute("CREATE TABLE IF NOT EXISTS tweets (tweet_id TEXT PRIMARY KEY, "
+                       "content TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)")
+        _upgrade_post_text(target)
+        target.executemany(
+            "INSERT INTO tweets(tweet_id,content,updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(tweet_id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at "
+            "WHERE excluded.content!='' AND (tweets.content='' OR excluded.updated_at>tweets.updated_at)",
+            source.execute("SELECT tweet_id,content,updated_at FROM tweets"))
     if "favorites" in source_tables:
         _prepare_table(target, source, "favorites")
         for row in _rows(source, "favorites"):
             target.execute(
                 "INSERT OR IGNORE INTO favorites(folder_mode,tweet_id,num,media_type,created_at) VALUES (?,?,?,?,?)",
                 (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"], row.get("created_at") or ""))
-    if "media_tags" in source_tables:
-        _prepare_table(target, source, "media_tags")
-        if "source" not in _columns(target, "media_tags"):
-            target.execute("ALTER TABLE media_tags ADD COLUMN source TEXT NOT NULL DEFAULT 'user'")
-        for row in _rows(source, "media_tags"):
-            target.execute(
-                "INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) DO UPDATE SET "
-                "source=CASE WHEN excluded.source='user' THEN 'user' ELSE media_tags.source END",
-                (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"], row["tag"],
-                 row.get("source") or "user", row.get("created_at") or ""))
     if "image_hashes" in source_tables:
         _prepare_table(target, source, "image_hashes")
         incoming_hashes = _rows(source, "image_hashes")
@@ -1239,81 +1162,6 @@ def _merge_history(target: sqlite3.Connection, source: sqlite3.Connection, *, al
                              row.get("updated_at") or ""))
         finally:
             incoming_hashes.close()
-    if "ai_embeddings" in source_tables:
-        from .clip_model import ACTIVE_MODEL_ID, LEGACY_MODEL_ID, embedding_bytes
-
-        _prepare_table(target, source, "ai_embeddings")
-        if "model_id" not in _columns(target, "ai_embeddings"):
-            target.execute("ALTER TABLE ai_embeddings ADD COLUMN model_id TEXT NOT NULL DEFAULT "
-                           f"'{LEGACY_MODEL_ID}'")
-        for row in _rows(source, "ai_embeddings"):
-            blob = row.get("embedding")
-            if isinstance(blob, memoryview):
-                blob = blob.tobytes()
-            # A snapshot from before the SigLIP 2 switch has no model column: its features are CLIP's.
-            model_id = row.get("model_id") or LEGACY_MODEL_ID
-            size = embedding_bytes(model_id)
-            if not size or not isinstance(blob, (bytes, bytearray)) or len(blob) != size:
-                continue
-            # A feature of the current model is never replaced by an old model's, however recent;
-            # within one model the newer one wins.
-            target.execute(
-                "INSERT INTO ai_embeddings(folder_mode,tweet_id,num,media_type,embedding,confidence,updated_at,model_id) "
-                "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(folder_mode,tweet_id,num,media_type) DO UPDATE SET "
-                "embedding=excluded.embedding,confidence=excluded.confidence,updated_at=excluded.updated_at,"
-                "model_id=excluded.model_id "
-                "WHERE (excluded.model_id=ai_embeddings.model_id AND excluded.updated_at>ai_embeddings.updated_at) "
-                "OR (excluded.model_id=? AND ai_embeddings.model_id!=?)",
-                (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"], bytes(blob),
-                 row.get("confidence"), row.get("updated_at") or "", model_id, ACTIVE_MODEL_ID, ACTIVE_MODEL_ID),
-            )
-    if "ai_feedback" in source_tables:
-        _prepare_table(target, source, "ai_feedback")
-        incoming_feedback = []
-        for row in _rows(source, "ai_feedback"):
-            target.execute(
-                "INSERT INTO ai_feedback(folder_mode,tweet_id,num,media_type,category,updated_at) "
-                "VALUES (?,?,?,?,?,?) ON CONFLICT(folder_mode,tweet_id,num,media_type) DO UPDATE SET "
-                "category=excluded.category,updated_at=excluded.updated_at "
-                "WHERE excluded.updated_at>ai_feedback.updated_at",
-                (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"],
-                 row.get("category") or "", row.get("updated_at") or ""),
-            )
-            incoming_feedback.append((row["folder_mode"], row["tweet_id"], row["num"], row["media_type"],
-                                      row.get("category") or "", row.get("updated_at") or ""))
-        # A PC still on single-label teaching writes only ai_feedback: its answers count per tag here.
-        _feedback_to_tag_feedback(target, incoming_feedback)
-    if "ai_tag_feedback" in source_tables:
-        for statement in _TAG_FEEDBACK_SQL:
-            target.execute(statement)
-        target_tables = _tables(target)
-        typed_check = "media_tags" in target_tables and "source" in _columns(target, "media_tags")
-        for row in _rows(source, "ai_tag_feedback"):
-            tag = _feedback_tag(row.get("tag"))
-            if not tag or row.get("label") not in (1, -1) or not isinstance(row.get("updated_at"), str):
-                continue
-            if int(row["label"]) < 0 and typed_check and target.execute(
-                    "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                    "AND tag=? AND source='user' LIMIT 1",
-                    (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"], tag)).fetchone() is not None:
-                continue
-            target.execute(_UPSERT_TAG_FEEDBACK, (row["folder_mode"], row["tweet_id"], row["num"],
-                                                  row["media_type"], tag, row["label"], row["updated_at"]))
-    target_tables = _tables(target)
-    if (("media_tags" in source_tables or "ai_feedback" in source_tables or "ai_tag_feedback" in source_tables)
-            and "media_tags" in target_tables):
-        _reconcile_tag_feedback(target)
-    if "ai_unreadable" in source_tables:
-        _prepare_table(target, source, "ai_unreadable")
-        for row in _rows(source, "ai_unreadable"):
-            target.execute(
-                "INSERT INTO ai_unreadable(folder_mode,tweet_id,num,media_type,filesize,mtime_ns,updated_at) "
-                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(folder_mode,tweet_id,num,media_type) DO UPDATE SET "
-                "filesize=excluded.filesize,mtime_ns=excluded.mtime_ns,updated_at=excluded.updated_at "
-                "WHERE excluded.updated_at>ai_unreadable.updated_at",
-                (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"],
-                 row.get("filesize") or 0, row.get("mtime_ns") or 0, row.get("updated_at") or ""),
-            )
     if "missing_choices" in source_tables:
         # Keep or download again: the later choice wins across PCs.
         _prepare_table(target, source, "missing_choices")
@@ -1438,37 +1286,10 @@ def initialize_storage(paths: StoragePaths) -> None:
 _MEDIA_MARK_ID = ("folder_mode", "tweet_id", "num", "media_type")
 _MOVED_MARK_KEYS = {
     "favorites": _MEDIA_MARK_ID,
-    "media_tags": (*_MEDIA_MARK_ID, "tag"),
-    "ai_tag_feedback": (*_MEDIA_MARK_ID, "tag"),
 }
 _MOVED_MARK_COLUMNS = {
     "favorites": (*_MOVED_MARK_KEYS["favorites"], "created_at"),
-    "media_tags": (*_MOVED_MARK_KEYS["media_tags"], "source", "created_at"),
-    "ai_tag_feedback": (*_MOVED_MARK_KEYS["ai_tag_feedback"], "label", "updated_at"),
 }
-
-
-def _rekey_ai_profile_scope(source: StoragePaths, destination: StoragePaths) -> None:
-    try:
-        from .ai_profile import AiProfileError, AiProfileStore, output_key, profile_path
-
-        if not profile_path().is_file():
-            return
-        old_key = output_key(source.output_dir)
-        new_key = output_key(destination.output_dir)
-        if old_key == new_key:
-            return
-        account = destination.account
-        with closing(AiProfileStore()) as profile:
-            profile.rekey_scope(
-                "x",
-                f"{old_key}/{account}",
-                f"{new_key}/{account}",
-                f"x:{old_key}:{account}:",
-                f"x:{new_key}:{account}:",
-            )
-    except (AiProfileError, OSError, sqlite3.Error):
-        pass
 
 
 def _moved_snapshot_edits(database: Path, snapshot: Path | None) -> dict | None:
@@ -1492,45 +1313,25 @@ def _moved_snapshot_edits(database: Path, snapshot: Path | None) -> dict | None:
             current = f'SELECT * FROM main."{table}"'
             columns = _columns(db, table)
             if table not in baseline_tables:
-                if table == "ai_tag_feedback":
-                    if tuple(columns) != _MOVED_MARK_COLUMNS[table]:
-                        return None
-                    inserts = db.execute(current).fetchall()
-                    if inserts:
-                        edits[table] = ([], inserts)
-                    continue
                 if db.execute(current + " LIMIT 1").fetchone() is not None:
                     return None
                 continue
             baseline_columns = [row[1] for row in db.execute(f'PRAGMA baseline.table_info("{table}")')]
-            if columns != baseline_columns:
-                if table == "ai_embeddings" and columns == [*baseline_columns, "model_id"]:
-                    from .clip_model import LEGACY_MODEL_ID
-                    mismatch = db.execute(
-                        'SELECT 1 FROM main."ai_embeddings" WHERE model_id != ? LIMIT 1',
-                        (LEGACY_MODEL_ID,),
-                    ).fetchone()
-                    if mismatch is not None:
-                        return None
-                    cols_sql = ",".join(f'"{col}"' for col in baseline_columns)
-                    before = f'SELECT {cols_sql} FROM baseline."{table}"'
-                    current_shared = f'SELECT {cols_sql} FROM main."{table}"'
-                    removed, added = before + " EXCEPT " + current_shared, current_shared + " EXCEPT " + before
-                    if any(db.execute(d + " LIMIT 1").fetchone() is not None for d in (removed, added)):
-                        return None
-                    continue
-                return None
             before = f'SELECT * FROM baseline."{table}"'
+            if columns != baseline_columns:
+                # An upgrade removes one redundant column. Compare the post text
+                # and timestamps, so that a real edit still stops adoption.
+                if (table != "tweets" or columns != ["tweet_id", "content", "updated_at"]
+                        or baseline_columns not in (["tweet_id", "content", "hashtags", "updated_at"],
+                                                    ["tweet_id", "content", "updated_at", "hashtags"])):
+                    return None
+                before = "SELECT tweet_id,content,updated_at FROM baseline.tweets"
             if table == "catalog_meta":
-                # Opening a traveling copy strips former-root approvals; PC-local AI state stays per PC.
+                # Opening a traveling copy strips former-root approvals; ignore retired settings too.
                 meta_filter = (" WHERE key NOT IN ('allowed_media_roots','ai_feedback_migrated_v2',"
                                "'ai_scored_rules_version','ai_scored_model_id')")
                 before += meta_filter
                 current += meta_filter
-            elif table == "media_tags":
-                tag_filter = " WHERE source != 'ai'"
-                before += tag_filter
-                current += tag_filter
             removed, added = before + " EXCEPT " + current, current + " EXCEPT " + before
             if table in _MOVED_MARK_COLUMNS:
                 if tuple(columns) != _MOVED_MARK_COLUMNS[table]:
@@ -1538,29 +1339,13 @@ def _moved_snapshot_edits(database: Path, snapshot: Path | None) -> dict | None:
                 key_count = len(_MOVED_MARK_KEYS[table])
                 inserts = db.execute(added).fetchall()
                 inserted_keys = {tuple(row[:key_count]) for row in inserts}
-                if table == "media_tags":
-                    source_index = columns.index("source")
-                    deletes = [
-                        (*row[:key_count], row[source_index])
-                        for row in db.execute(removed)
-                        if tuple(row[:key_count]) not in inserted_keys
-                    ]
-                else:
-                    deletes = [
-                        tuple(row[:key_count])
-                        for row in db.execute(removed)
-                        if tuple(row[:key_count]) not in inserted_keys
-                    ]
+                deletes = [
+                    tuple(row[:key_count])
+                    for row in db.execute(removed)
+                    if tuple(row[:key_count]) not in inserted_keys
+                ]
                 if deletes or inserts:
                     edits[table] = (deletes, inserts)
-            elif table == "ai_feedback":
-                if db.execute(added + " LIMIT 1").fetchone() is not None:
-                    return None
-                if tuple(columns[:5]) != (*_MEDIA_MARK_ID, "category"):
-                    return None
-                deletes = [tuple(row[:5]) for row in db.execute(removed)]
-                if deletes:
-                    edits[table] = (deletes, [])
             elif any(db.execute(difference + " LIMIT 1").fetchone() is not None for difference in (removed, added)):
                 return None
         return edits
@@ -1596,75 +1381,15 @@ def _moved_destination_edits(source: StoragePaths, destination: StoragePaths) ->
 def _apply_moved_mark_edits(database: Path, edits: dict) -> None:
     """Apply destination choices while carrying forward the original catalog's edits."""
     with closing(sqlite3.connect(database, timeout=1)) as db, db:
-        if "ai_tag_feedback" in edits:
-            for statement in _TAG_FEEDBACK_SQL:
-                db.execute(statement)
-        tables = _tables(db)
         for table, (deletes, inserts) in edits.items():
-            if table == "ai_feedback":
-                if deletes and "ai_feedback" in tables:
-                    db.executemany(
-                        "DELETE FROM ai_feedback WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                        "AND category=?",
-                        deletes,
-                    )
-                continue
             if deletes:
                 predicate = " AND ".join(key + "=?" for key in _MOVED_MARK_KEYS[table])
-                if table == "media_tags":
-                    key_count = len(_MOVED_MARK_KEYS[table])
-                    typed_deletes = [row for row in deletes if len(row) > key_count]
-                    plain_deletes = [row for row in deletes if len(row) == key_count]
-                    if typed_deletes:
-                        db.executemany(f"DELETE FROM {table} WHERE {predicate} AND source=?", typed_deletes)
-                    if plain_deletes:
-                        db.executemany(f"DELETE FROM {table} WHERE {predicate} AND source != 'ai'", plain_deletes)
-                else:
-                    db.executemany(f"DELETE FROM {table} WHERE {predicate}", deletes)
+                db.executemany(f"DELETE FROM {table} WHERE {predicate}", deletes)
             if inserts:
                 columns = _MOVED_MARK_COLUMNS[table]
                 names = ",".join(columns)
                 parameters = ",".join("?" for _ in columns)
-                if table == "ai_tag_feedback":
-                    db.executemany(
-                        f"INSERT INTO {table} ({names}) VALUES ({parameters}) "
-                        "ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO UPDATE SET "
-                        "label=excluded.label, updated_at=excluded.updated_at "
-                        "WHERE excluded.updated_at >= ai_tag_feedback.updated_at",
-                        inserts,
-                    )
-                elif table == "media_tags":
-                    db.executemany(
-                        f"INSERT INTO {table} ({names}) VALUES ({parameters}) "
-                        "ON CONFLICT(folder_mode, tweet_id, num, media_type, tag) DO UPDATE SET "
-                        "source=CASE WHEN media_tags.source='user' OR excluded.source='user' "
-                        "THEN 'user' ELSE excluded.source END, "
-                        "created_at=CASE WHEN media_tags.source='user' AND excluded.source!='user' "
-                        "THEN media_tags.created_at ELSE excluded.created_at END",
-                        inserts,
-                    )
-                else:
-                    db.executemany(f"INSERT OR REPLACE INTO {table} ({names}) VALUES ({parameters})", inserts)
-        if "media_tags" in edits or "ai_tag_feedback" in edits:
-            _reconcile_tag_feedback(db)
-            refusals = [row for row in edits.get("ai_tag_feedback", ([], []))[1] if len(row) >= 7 and row[5] < 0]
-            if refusals:
-                seen_idents = set()
-                for row in refusals:
-                    ident = tuple(row[:4])
-                    if ident in seen_idents:
-                        continue
-                    seen_idents.add(ident)
-                    if db.execute(
-                        "SELECT 1 FROM media_tags WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
-                        "AND source='ai' LIMIT 1",
-                        ident,
-                    ).fetchone() is None:
-                        db.execute(
-                            "INSERT OR IGNORE INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                            "VALUES (?,?,?,?,'','ai',?)",
-                            (*ident, row[6] or ""),
-                        )
+                db.executemany(f"INSERT OR REPLACE INTO {table} ({names}) VALUES ({parameters})", inserts)
 
 
 def adopt_moved_folder(source: StoragePaths, destination: StoragePaths) -> int:
@@ -1673,12 +1398,12 @@ def adopt_moved_folder(source: StoragePaths, destination: StoragePaths) -> int:
     The old place is gone, so ``migrate_records`` cannot run. Until 1.10.7 the
     new place simply started from the records copy inside the folder. Its file
     records still named the old place, so every photo showed as "파일 없음"
-    and no save reconnected them, and favourites, tags and "not duplicates"
+    and no save reconnected them, and favourites and "not duplicates"
     marks made after the last save stayed behind in this PC's records of the
     old place.
 
     An empty destination or a copy of the original folder's snapshot starts
-    with the original local records and keeps favorite and tag edits made at
+    with the original local records and keeps favorite edits made at
     the new location. Independent records at the new location stay there.
     The copy inside the folder that this PC wrote itself is remembered as seen,
     so that older copy is not merged back over them (another PC's copy is
@@ -1729,7 +1454,6 @@ def adopt_moved_folder(source: StoragePaths, destination: StoragePaths) -> int:
                 _write_snapshot_state(destination, seen)
         with closing(HistoryStore.for_storage(destination, protected=True)) as store:
             moved = store.adopt_moved_root(source.output_dir)
-        _rekey_ai_profile_scope(source, destination)
         try:
             publish_snapshot(destination)
         except (MigrationError, OSError, sqlite3.Error, ValueError):
@@ -1836,7 +1560,6 @@ def migrate_records(source: StoragePaths, destination: StoragePaths) -> Migratio
         databases = sum((stage / name).is_file() for name in _DATABASES)
         _publish_records(destination, stage)
         stage = None
-        _rekey_ai_profile_scope(source, destination)
         try:
             publish_snapshot(destination)
         except (MigrationError, OSError, sqlite3.Error, ValueError):

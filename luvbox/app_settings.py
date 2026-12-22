@@ -47,15 +47,50 @@ def default_settings() -> dict:
         # Look for a newer release once a day at start; when that was last done (UTC, ISO 8601);
         # and the newer release it found: {"version", "notes", "installable", "size"} or empty.
         "update_check": True, "update_checked_at": "", "update_found": {},
-        # Give newly saved photos their AI category without being asked. It needs the model that the
-        # first classification downloads; nothing is fetched for it.
-        "auto_classify": True,
+        "dark_mode": False,
         # The 폴더 정리 tab: the folder opened last (opened again only when the tab is shown), the
-        # folders opened recently (newest first, at most ten), whether subfolders are read, and
-        # whether what is taught there teaches the AI tags of the whole program.
+        # recent folders (newest first, at most ten) and whether subfolders are read.
         "local_folder_last": "", "local_folder_recent": [],
-        "local_folder_subfolders": True, "local_folder_share_learning": True,
+        "local_folder_subfolders": True,
     }
+
+
+def current_search(saved):
+    """Translate a single old text filter. Never silently widen a restricted search."""
+    if not isinstance(saved, dict):
+        return None
+    current = dict(saved)
+    if current.pop("tag", "") != "" or current.pop("ai", "") != "":
+        return None
+    old = current.pop("hashtag", "")
+    if old != "":
+        if not isinstance(old, str) or current.get("query") not in ("", old) or not old.strip().lstrip("#"):
+            return None
+        current["query"] = "#" + old.strip().lstrip("#")
+        if len(current["query"]) > 500:
+            return None
+    return current
+
+def _upgrade_preferences(values: dict) -> None:
+    """Translate old saved conditions in memory and on the next normal write.
+
+    Keep an ambiguous combination intact until the user replaces or removes
+    it. It cannot be applied as a broader search by accident.
+    """
+    values.pop("auto_classify", None)
+    values.pop("local_folder_share_learning", None)
+    groups = values.get("saved_searches")
+    if not isinstance(groups, dict):
+        return
+    for searches in groups.values():
+        if not isinstance(searches, dict):
+            continue
+        for name, saved in searches.items():
+            if not isinstance(saved, dict) or not {"hashtag", "tag", "ai"}.intersection(saved):
+                continue
+            translated = current_search(saved)
+            if translated is not None and isinstance(translated.get("query"), str):
+                searches[name] = translated
 
 
 class SettingsRepository:
@@ -67,6 +102,7 @@ class SettingsRepository:
         with _WRITE_LOCK:
             values, damaged = load_settings_with_status()
             self.last_damaged = damaged
+            _upgrade_preferences(values)
             return {**default_settings(), **values}, damaged
 
     def load(self) -> dict:
@@ -88,6 +124,7 @@ class SettingsRepository:
                 _keep_damaged(target)
                 current = {}
             values = {**current, **deepcopy(changes)}
+            _upgrade_preferences(values)
             try:
                 serialized = json.dumps(values, ensure_ascii=False, indent=2, allow_nan=False)
                 target.parent.mkdir(parents=True, exist_ok=True)

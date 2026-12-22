@@ -316,14 +316,14 @@ class ControllerNameTests(unittest.TestCase):
         everything = sources()
         planted = [
             ("MainWindow.qml", "app.version", "app.versio", "app.versio"),
-            ("MainWindow.qml", "window.app.library.aiCategoryCounts", "window.app.library.aiCategoryCount",
-             "app.library.aiCategoryCount"),
+            ("MainWindow.qml", "window.app.library.duplicateCount", "window.app.library.duplicateCnt",
+             "app.library.duplicateCnt"),
             ("DuplicateReview.qml", "library.duplicatesSettling", "library.duplicatesSetling",
              "library.duplicatesSetling"),
             ("ConnectionDialog.qml", "accounts.browserConnecting", "accounts.browserConecting",
              "accounts.browserConecting"),
-            ("MainWindow.qml", "library.setUserTag(changes.userTag)", "library.setUserTags(changes.userTag)",
-             "library.setUserTags"),
+            ("MainWindow.qml", "library.setAdvancedFilters(author, dateField, from, to)", "library.setAdvancedFilter(author, dateField, from, to)",
+             "library.setAdvancedFilter"),
             ("SaveReviewDialog.qml", "targetApp.respondReview(", "targetApp.respondReviw(",
              "targetApp.respondReviw"),
             ("MainWindow.qml", "window.galleryModel.search(displayText)", "window.galleryModel.serch(displayText)",
@@ -341,10 +341,10 @@ class ControllerNameTests(unittest.TestCase):
              "no signal changedd"),
             # Guarded locals and properties, the usual style here.
             ("StatisticsDialog.qml", "    function", "    function probe() { const library = dialog.app ? "
-             "dialog.app.library : null; return library.aiCategoryCountz }\n    function",
-             "library.aiCategoryCountz"),
+             "dialog.app.library : null; return library.duplicateCntz }\n    function",
+             "library.duplicateCntz"),
             # Forms the scan cannot follow fail instead of passing unseen.
-            ("MainWindow.qml", "window.app.library.aiCategoryCounts", "window.app.library?.aiCategoryCounts",
+            ("MainWindow.qml", "window.app.library.duplicateCount", "window.app.library?.duplicateCount",
              "cannot be checked"),
             ("MainWindow.qml", "title: app ?", 'title: app["versio"] || app ?', "cannot be checked"),
         ]

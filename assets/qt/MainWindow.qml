@@ -33,15 +33,14 @@ ApplicationWindow {
         preferencesDialog.visible || saveReviewDialog.visible || storageDialog.visible || repairDialog.visible ||
         folderDialog.visible || deleteConfirmation.visible || alikeConfirmation.visible || scheduleDialog.visible ||
         runHistoryDialog.visible || datePickerPopup.visible || statisticsDialog.visible ||
-        resultDialog.visible || relinkDialog.visible || savedSearchDialog.visible || tagBatchPopup.visible || aiClearConfirm.visible || teachPopup.visible || shortcutHelp.visible ||
-        aiTagManagerDialog.visible || (!!localFolderLoader.item && localFolderLoader.item.modalOpen)
+        resultDialog.visible || relinkDialog.visible || savedSearchDialog.visible || shortcutHelp.visible ||
+        (!!localFolderLoader.item && localFolderLoader.item.modalOpen)
     // A focused or open list takes letters for itself (jumping to "@bob" must not
     // toggle the favorites filter), so the single-letter shortcuts wait.
-    readonly property bool listEngaged: [thumbSizeChoice, mediaFilter, orderChoice, authorFilter, hashtagFilter,
-                                         userTagFilter, dateFieldChoice].some(
+    readonly property bool listEngaged: [thumbSizeChoice, mediaFilter, orderChoice, authorFilter, dateFieldChoice].some(
         function(combo) { return combo.activeFocus || combo.popup.visible })
     // An open menu is in the same position: a letter typed over it is not meant for the grid.
-    readonly property bool menuOpen: aiMenu.visible || teachMenu.visible
+    readonly property bool menuOpen: photoMenu.visible
         || (!!localFolderLoader.item && localFolderLoader.item.menuOpen)
     // The 폴더 정리 tab is made the first time it is shown (and then opens the folder opened last).
     property bool folderTabSeen: false
@@ -64,9 +63,7 @@ ApplicationWindow {
         && !listEngaged && !menuOpen && !!app
     title: app ? "LuvBox · " + app.version : "LuvBox · 갤러리"
     color: Theme.window
-    // The window is lit like the startup screen: a little lighter at the top, with
-    // that screen's red light falling in from above. While a save runs on the
-    // save screen the light breathes; the startup screen's light stays still.
+    // Only the save screen has an ambient tint, stronger while a save is active.
     readonly property bool lightBreathing: !!app && app.download.running && currentScreen === 0 && active
     background: Rectangle {
         gradient: Gradient {
@@ -81,7 +78,8 @@ ApplicationWindow {
             // A pool of light under the top edge, not a band across it.
             width: Math.min(parent.width * 1.3, 1700)
             height: Math.min(parent.height * 0.68, 520)
-            strength: 0.3
+            visible: window.currentScreen === 0
+            strength: window.lightBreathing ? 0.11 : 0.04
             opacity: pulse
             SequentialAnimation {
                 running: window.lightBreathing
@@ -100,6 +98,8 @@ ApplicationWindow {
     palette.text: Theme.text
     palette.button: Theme.raised
     palette.buttonText: Theme.text
+    palette.accent: Theme.accent
+    palette.brightText: Theme.error
     palette.highlight: Theme.accent
     palette.highlightedText: "white"
     palette.placeholderText: Theme.textMuted
@@ -112,6 +112,7 @@ ApplicationWindow {
     palette.toolTipText: Theme.text
     palette.link: Theme.link
     palette.linkVisited: Theme.accentText
+    palette.disabled.placeholderText: Theme.textDisabled
     palette.disabled.text: Theme.textDisabled
     palette.disabled.buttonText: Theme.textDisabled
     palette.disabled.windowText: Theme.textDisabled
@@ -120,12 +121,12 @@ ApplicationWindow {
     font.pixelSize: Theme.fontBody
     font.weight: Font.Normal
     font.hintingPreference: Font.PreferVerticalHinting
+    readonly property int thisYear: new Date().getFullYear()
     property int currentScreen: 0
     onCurrentScreenChanged: {
         stopWheel()
         datePickerPopup.close()
-        aiMenu.close()
-        teachMenu.close()
+        photoMenu.close()
         duplicateHelp.close()
         if (localFolderLoader.item)
             localFolderLoader.item.closeMenus()
@@ -481,12 +482,6 @@ ApplicationWindow {
         if (!app)
             return
         const library = app.library
-        const hasAdvancedChange = changes.author !== undefined || changes.dateField !== undefined
-            || changes.from !== undefined || changes.to !== undefined || changes.hashtag !== undefined
-        if (changes.userTag !== undefined && !hasAdvancedChange) {
-            library.setUserTag(changes.userTag)
-            return
-        }
         const author = changes.author !== undefined ? changes.author : library.filterAuthor
         const dateField = changes.dateField !== undefined ? changes.dateField : library.dateField
         let from = changes.from !== undefined ? changes.from : library.dateFrom
@@ -497,10 +492,7 @@ ApplicationWindow {
             else
                 from = to
         }
-        const hashtag = changes.hashtag !== undefined ? changes.hashtag : library.filterHashtag
-        if (changes.userTag !== undefined)
-            library.setUserTag(changes.userTag)
-        library.setAdvancedFilters(author, dateField, from, to, hashtag)
+        library.setAdvancedFilters(author, dateField, from, to)
     }
 
     property string transientNotice: ""
@@ -595,17 +587,6 @@ ApplicationWindow {
             app.management.prepareDelete([app.library.selectedKey])
     }
 
-    // "Yes, this tag" for the opened photo or the picked ones; an empty tag turns down
-    // every AI tag they show.
-    function teachCategory(category, selection) {
-        if (!app)
-            return
-        const started = selection ? app.library.teachSelection(category) : app.library.teachSelected(category)
-        if (started) {
-            flashNotice(category.length ? "#" + category + " 분류 저장 중…" : "AI 태그 제외 내용을 저장하는 중…")
-        }
-    }
-
     Timer {
         id: noticeTimer
         interval: 3500
@@ -665,129 +646,336 @@ ApplicationWindow {
                 }
             }
         }
-        // See-through, so the window's light passes behind it; only the line under it is drawn.
-        background: Item {
+        background: Rectangle {
+            color: Theme.window
             Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: 1
-                color: Qt.rgba(1, 1, 1, 0.08)
+                width: window.sideWidth
+                height: parent.height
+                color: Theme.sidebar
             }
         }
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.pageMargin
-            anchors.rightMargin: 144
-            spacing: window.width <= 800 ? Theme.gapTiny : Theme.gapSmall
-            Image {
+        Row {
+            anchors.left: parent.left
+            anchors.leftMargin: window.sideCompact ? (window.sideWidth - titleBrandMark.width) / 2 : 24
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.gapSmall
+            Label {
                 id: titleBrandMark
                 objectName: "titleBrandMark"
-                readonly property int markSize: 38
-                readonly property int decodeSize: Math.ceil(markSize * Math.max(1, window.Screen.devicePixelRatio))
-                source: "../icons/luvbox.png"
-                Layout.preferredWidth: markSize
-                Layout.preferredHeight: markSize
-                sourceSize: Qt.size(decodeSize, decodeSize)
-                fillMode: Image.PreserveAspectFit
-                // The heart keeps a little of its own light, as on the startup screen.
-                Glow {
-                    z: -1
-                    anchors.centerIn: parent
-                    width: 170
-                    height: 120
-                    focusY: 0.5
-                    strength: 0.34
-                }
+                text: "\uEB52"
+                font.family: Theme.iconFamily
+                font.pixelSize: Theme.fontTitle
+                color: Theme.dark ? Theme.accentText : Theme.accent
+                height: Theme.controlHeight
+                verticalAlignment: Text.AlignVCenter
             }
             Label {
                 text: "LuvBox"
-                visible: window.width > 800
-                font.pixelSize: Theme.fontHeading
+                color: Theme.text
+                font.pixelSize: Theme.fontTitle
                 font.bold: true
-                Layout.rightMargin: window.width > 860 ? Theme.gapLarge : Theme.gapSmall
+                height: Theme.controlHeight
+                verticalAlignment: Text.AlignVCenter
+                visible: !window.sideCompact
             }
-            FlatButton {
-                objectName: "navSave"
-                focusPolicy: Qt.TabFocus
-                text: "저장"
-                tone: "nav"
-                checkable: true
-                checked: window.currentScreen === 0
-                onClicked: {
-                    window.currentScreen = 0
-                    checked = Qt.binding(function() { return window.currentScreen === 0 })
+        }
+        Label {
+            anchors.left: parent.left
+            anchors.leftMargin: window.sideWidth + window.pageInset
+            anchors.verticalCenter: parent.verticalCenter
+            visible: window.currentScreen !== 1
+            text: ["저장", "", "저장 못 한 미디어", "폴더 정리"][window.currentScreen] || ""
+            font.pixelSize: Theme.fontTitle
+            font.bold: true
+            color: Theme.text
+        }
+        FlatField {
+            id: search
+            objectName: "searchBox"
+            placeholderText: width > 310 ? "원문, 작성자, 파일명 검색" : "원문 검색"
+            visible: window.currentScreen === 1
+            anchors.left: parent.left
+            anchors.leftMargin: window.sideWidth + window.pageInset
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(100, Math.min(580, themeSwitch.x - window.sideWidth - window.pageInset - Theme.gapLarge))
+            leftPadding: 44
+            maximumLength: 500
+            background: Rectangle {
+                color: Theme.field
+                radius: Theme.radiusControl
+                border.width: search.activeFocus ? 2 : search.hovered ? 1 : 0
+                border.color: search.activeFocus ? Theme.focus : Theme.lineStrong
+            }
+            Label {
+                anchors.left: parent.left
+                anchors.leftMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                text: "\uE721"
+                font.family: Theme.iconFamily
+                font.pixelSize: Theme.fontHeading
+                color: Theme.textMuted
+            }
+            Label {
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Ctrl + F"
+                visible: !search.displayText.length && !search.activeFocus && search.width > 350
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontCaption
+            }
+            Accessible.name: "사진 검색"
+            selectByMouse: true
+            rightPadding: clearSearchButton.visible ? 36 : 14
+            onTextEdited: {
+                window.stopWheel()
+                searchDelay.restart()
+            }
+            onPreeditTextChanged: {
+                // A syllable being composed changes what is searched for as well.
+                if (activeFocus)
+                    searchDelay.restart()
+            }
+            onAccepted: {
+                window.stopWheel()
+                searchDelay.stop()
+                if (window.app)
+                    window.app.library.search(displayText)
+                else
+                    window.galleryModel.search(displayText)
+            }
+            Keys.onEscapePressed: event => {
+                if (displayText.length > 0) {
+                    clearText()
+                    window.stopWheel()
+                    searchDelay.stop()
+                    if (window.app)
+                        window.app.library.search("")
+                    else
+                        window.galleryModel.search("")
+                    event.accepted = true
+                } else {
+                    gallery.forceActiveFocus()
+                    event.accepted = true
                 }
             }
-            FlatButton {
+            ToolButton {
+                id: clearSearchButton
+                objectName: "searchClearButton"
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                width: 24
+                height: 24
+                visible: search.displayText.length > 0
+                focusPolicy: Qt.NoFocus
+                Accessible.name: "검색어 지우기"
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                contentItem: Text {
+                    text: "×"
+                    font.pixelSize: Theme.fontSection
+                    font.bold: true
+                    color: clearSearchButton.hovered ? Theme.text : Theme.textMuted
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: Theme.radiusCard
+                    color: clearSearchButton.hovered ? Theme.raisedHover : "transparent"
+                }
+                onClicked: {
+                    search.clearText()
+                    window.stopWheel()
+                    searchDelay.stop()
+                    if (window.app)
+                        window.app.library.search("")
+                    else
+                        window.galleryModel.search("")
+                    search.forceActiveFocus()
+                }
+            }
+        }
+        IconAction {
+            id: themeSwitch
+            objectName: "themeToggle"
+            anchors.right: parent.right
+            anchors.rightMargin: 158
+            anchors.verticalCenter: parent.verticalCenter
+            glyph: Theme.dark ? "\uE706" : "\uE708"
+            text: Theme.dark ? "밝은 테마로 변경" : "어두운 테마로 변경"
+            enabled: !!window.app && !window.app.closing
+            onClicked: window.app.setPreference("dark_mode", !Theme.dark)
+            onGlyphChanged: if (visible && window.active) spin.restart()
+            NumberAnimation {
+                id: spin
+                target: themeSwitch.contentItem
+                property: "rotation"
+                from: Theme.dark ? -45 : 45
+                to: 0
+                duration: 180
+                easing.type: Easing.OutCubic
+            }
+        }
+    }
+
+    Binding {
+        target: Theme
+        property: "useDark"
+        value: !!(window.app && window.app.preferences.dark_mode)
+    }
+    readonly property bool sideCompact: width < 1000
+    readonly property int sideWidth: sideCompact ? 64 : width >= 1240 ? 232 : 196
+    readonly property int pageInset: sideCompact ? Theme.gap : width >= 1240 ? Theme.pageMargin + 6 : Theme.gapLarge
+    readonly property bool smallScreen: height < 660
+
+    function showLibrary() {
+        currentScreen = 1
+        if (app && (app.library.filterFavoriteOnly || app.library.filterDuplicateOnly)) {
+            app.library.setCollections(false, false)
+        }
+    }
+    component Destination: NavItem {
+        compact: window.sideCompact
+        narrow: window.sideWidth < 216
+        implicitHeight: window.smallScreen ? Theme.controlHeight : Theme.inputHeight + 2
+        enabled: !!window.app && !window.app.closing
+    }
+    Rectangle {
+        id: navigation
+        objectName: "navigation"
+        width: window.sideWidth
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        color: Theme.sidebar
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.leftMargin: window.sideCompact ? Theme.gapSmall : Theme.gapLarge
+            anchors.rightMargin: anchors.leftMargin
+            anchors.topMargin: window.smallScreen ? Theme.gapTiny : Theme.gapSection
+            anchors.bottomMargin: window.smallScreen ? Theme.gapTiny : Theme.gapSection
+            spacing: window.smallScreen ? 2 : Theme.gapTiny
+            Destination {
+                objectName: "navSave"
+                text: "저장"
+                glyph: "\uE896"
+                checked: window.currentScreen === 0
+                onClicked: window.currentScreen = 0
+            }
+            Destination {
                 objectName: "navGallery"
-                focusPolicy: Qt.TabFocus
                 text: "갤러리"
-                tone: "nav"
-                checkable: true
-                // Screen 2, the unsaved media, is reached from the gallery and belongs to it.
-                checked: window.currentScreen === 1 || window.currentScreen === 2
+                glyph: "\uEB9F"
+                checked: window.currentScreen === 1 && !window.duplicateMode
+                    && !(window.app && window.app.library.filterFavoriteOnly)
+                onClicked: window.showLibrary()
+            }
+            Destination {
+                objectName: "navLocalFolder"
+                text: "폴더 정리"
+                glyph: "\uE8B7"
+                checked: window.currentScreen === 3
+                onClicked: window.currentScreen = 3
+            }
+            Rectangle {
+                Layout.topMargin: window.smallScreen ? Theme.gapTiny : Theme.gapSection
+                Layout.bottomMargin: window.smallScreen ? Theme.gapTiny : Theme.gapLarge
+                Layout.leftMargin: Theme.gapSmall
+                Layout.rightMargin: Theme.gapSmall
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: Theme.line
+            }
+            Label {
+                visible: !window.sideCompact && !window.smallScreen
+                Layout.leftMargin: 14
+                Layout.bottomMargin: Theme.gapSmall
+                text: "모아보기"
+                color: Theme.textMuted
+                font.bold: true
+                font.pixelSize: Theme.fontSmall
+            }
+            Destination {
+                id: favoriteFilterButton
+                objectName: "galleryFavoriteFilter"
+                text: "즐겨찾기"
+                glyph: "\uE734"
+                badge: window.app && window.app.library.favoriteCount > 0 ? window.app.library.favoriteCount.toLocaleString() : ""
+                checked: window.currentScreen === 1 && !!window.app && window.app.library.filterFavoriteOnly
+                tip: checked ? "즐겨찾기 필터 해제 (B)" : "즐겨찾기한 사진·영상만 보기 (B)"
+                onClicked: {
+                    const here = window.currentScreen === 1
+                    window.app.library.setCollections(!here || !window.app.library.filterFavoriteOnly, here && window.duplicateMode)
+                    window.currentScreen = 1
+                }
+            }
+            Destination {
+                id: duplicateFilterButton
+                objectName: "galleryDuplicateFilter"
+                text: "중복 사진"
+                glyph: "\uE8C8"
+                badge: window.app && window.app.library.duplicateCount > 0 ? window.app.library.duplicateCount.toLocaleString() : ""
+                checked: window.currentScreen === 1 && window.duplicateMode
+                tip: checked ? "중복 사진 보기 끝내기 (D)" : "중복 사진 보기 및 정리 (D)"
+                onClicked: {
+                    const here = window.currentScreen === 1
+                    window.app.library.setCollections(here && window.app.library.filterFavoriteOnly, !here || !window.duplicateMode)
+                    window.currentScreen = 1
+                }
+            }
+            Destination {
+                objectName: "galleryUnsavedButton"
+                glyph: "\uE7BA"
+                readonly property int attention: window.app ? window.app.records.attentionCount : 0
+                badge: attention > 0 ? attention.toLocaleString() : ""
+                text: "저장 못 한 미디어"
+                checked: window.currentScreen === 2
+                tip: "저장 실패 · 없어진 파일 · 직접 제외"
+                onClicked: window.openUnsaved("")
+            }
+            Destination {
+                objectName: "gallerySavedSearches"
+                text: "내 검색"
+                glyph: "\uE8A4"
+                tip: "현재 조건을 저장하거나 이전 검색을 다시 엽니다."
                 onClicked: {
                     window.currentScreen = 1
-                    checked = Qt.binding(function() { return window.currentScreen === 1 || window.currentScreen === 2 })
+                    searchDelay.stop()
+                    window.app.library.search(search.displayText)
+                    savedSearchDialog.open()
                 }
             }
-            // Screen 3: a folder of this PC, with the gallery's duplicate and AI tools.
-            FlatButton {
-                objectName: "navLocalFolder"
-                focusPolicy: Qt.TabFocus
-                text: "폴더 정리"
-                tone: "nav"
-                checkable: true
-                checked: window.currentScreen === 3
-                onClicked: {
-                    window.currentScreen = 3
-                    checked = Qt.binding(function() { return window.currentScreen === 3 })
-                }
-            }
-            Item { Layout.fillWidth: true }
-            Label {
-                text: window.app ? window.app.version : ""
-                color: Theme.textFaint
-                font.pixelSize: Theme.fontSmall
-                visible: window.width > 860
-                Layout.rightMargin: Theme.gapTiny
-            }
-            // The two gallery windows keep the places they had: one click, no menu.
-            FlatButton {
+            Item { Layout.fillHeight: true }
+            Destination {
                 objectName: "galleryStatisticsButton"
+                glyph: "\uE9D2"
                 text: "통계"
-                tone: "ghost"
-                // Opened with the mouse and closed again, the keys stay with the photos: left on
-                // this button, Space opened the window again instead of the preview.
-                focusPolicy: Qt.TabFocus
-                visible: !!window.app && window.currentScreen === 1
-                enabled: window.app && !window.app.closing
-                tip: "저장한 사진과 작성자·태그 요약 (S)"
-                onClicked: statisticsDialog.open()
+                tip: "저장한 사진과 작성자 요약 (S)"
+                onClicked: {
+                    window.currentScreen = 1
+                    statisticsDialog.open()
+                }
             }
-            FlatButton {
+            Destination {
                 objectName: "shortcutHelpButton"
                 text: "단축키"
-                tone: "ghost"
-                focusPolicy: Qt.TabFocus
-                visible: !!window.app && (window.currentScreen === 1 || window.currentScreen === 3)
-                enabled: window.app && !window.app.closing
-                Accessible.name: "단축키 안내"
+                glyph: "\uE765"
                 tip: "단축키 보기 (F1)"
                 onClicked: shortcutHelp.open()
             }
-            // Settings stay reachable during a save: its records are read-only, and the
-            // changeable options are locked inside the dialog until the work ends.
-            FlatButton {
+            Destination {
                 objectName: "settingsButton"
+                glyph: "\uE713"
                 text: "설정"
-                focusPolicy: Qt.TabFocus
-                visible: !!window.app
-                enabled: window.app && !window.app.closing
                 onClicked: preferencesDialog.open()
             }
         }
+    }
+    PhotoMenu {
+        id: photoMenu
+        objectName: "galleryPhotoMenu"
+        library: window.app ? window.app.library : null
+        onPreviewRequested: previewDialog.open()
+        onNotice: message => window.flashNotice(message)
     }
 
     // Caption controls remain above modal popups, just as native Windows buttons do.
@@ -840,9 +1028,9 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.leftMargin: Theme.pageMargin
-        anchors.rightMargin: Theme.pageMargin
-        anchors.topMargin: Theme.gapLarge
+        anchors.leftMargin: window.sideWidth + window.pageInset
+        anchors.rightMargin: window.pageInset
+        anchors.topMargin: window.currentScreen === 1 && !window.smallScreen ? Theme.gapSection : Theme.gapLarge
         anchors.bottomMargin: Theme.gapLarge
         spacing: Theme.gap
 
@@ -1240,113 +1428,55 @@ ApplicationWindow {
             }
 
             ColumnLayout {
-                spacing: Theme.gapSmall
-                // The lists and buttons of these rows take the keys only from Tab. After a click,
-                // the arrows, Space, Enter and the letters still go to the pictures, and Esc on a
-                // list hands the keys back to them, as Esc in the search field does.
-                // Row 1: what to look for and how the grid shows it.
+                spacing: window.smallScreen && window.duplicateMode ? Theme.gapTiny : Theme.gapSmall
                 RowLayout {
+                    id: galleryHeading
                     objectName: "gallerySearchRow"
                     spacing: Theme.gapSmall
                     Layout.fillWidth: true
-                    FlatField {
-                        id: search
-                        objectName: "searchBox"
-                        placeholderText: "사진 검색"
-                        Accessible.name: "사진 검색"
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 120
-                        selectByMouse: true
-                        rightPadding: clearSearchButton.visible ? 36 : 14
-                        onTextEdited: {
-                            window.stopWheel()
-                            searchDelay.restart()
-                        }
-                        onPreeditTextChanged: {
-                            // A syllable being composed changes what is searched for as well.
-                            if (activeFocus)
-                                searchDelay.restart()
-                        }
-                        onAccepted: {
-                            window.stopWheel()
-                            searchDelay.stop()
-                            if (window.app)
-                                window.app.library.search(displayText)
-                            else
-                                window.galleryModel.search(displayText)
-                        }
-                        Keys.onEscapePressed: event => {
-                            if (displayText.length > 0) {
-                                clearText()
-                                window.stopWheel()
-                                searchDelay.stop()
-                                if (window.app)
-                                    window.app.library.search("")
-                                else
-                                    window.galleryModel.search("")
-                                event.accepted = true
-                            } else {
-                                gallery.forceActiveFocus()
-                                event.accepted = true
-                            }
-                        }
-                        ToolButton {
-                            id: clearSearchButton
-                            objectName: "searchClearButton"
-                            anchors.right: parent.right
-                            anchors.rightMargin: 6
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 24
-                            height: 24
-                            visible: search.displayText.length > 0
-                            focusPolicy: Qt.NoFocus
-                            Accessible.name: "검색어 지우기"
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            contentItem: Text {
-                                text: "×"
-                                font.pixelSize: Theme.fontSection
-                                font.bold: true
-                                color: clearSearchButton.hovered ? Theme.text : Theme.textMuted
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            background: Rectangle {
-                                radius: Theme.radiusCard
-                                color: clearSearchButton.hovered ? Theme.raisedHover : "transparent"
-                            }
-                            onClicked: {
-                                search.clearText()
-                                window.stopWheel()
-                                searchDelay.stop()
-                                if (window.app)
-                                    window.app.library.search("")
-                                else
-                                    window.galleryModel.search("")
-                                search.forceActiveFocus()
-                            }
+                    Layout.bottomMargin: window.smallScreen ? 0 : Theme.gapSmall
+                    Label {
+                        text: window.duplicateMode ? "중복 사진"
+                            : (window.app && window.app.library.filterFavoriteOnly ? "즐겨찾기" : "갤러리")
+                        color: Theme.text
+                        font.bold: true
+                        font.pixelSize: galleryHeading.width < 690 ? Theme.fontHeading : Theme.fontPage
+                    }
+                    Label {
+                        objectName: "galleryCount"
+                        text: window.galleryModel.total.toLocaleString(Qt.locale(), "f", 0) + "개"
+                        Layout.maximumWidth: window.width < 750 ? 96 : 170
+                        ToolTip.visible: truncated && countHover.hovered
+                        ToolTip.text: text
+                        HoverHandler { id: countHover }
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontBody
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideRight
+                    }
+                    Item {
+                        objectName: "galleryBusy"
+                        implicitWidth: 20
+                        implicitHeight: 20
+                        visible: window.galleryModel.busy
+                        BusyIndicator {
+                            anchors.centerIn: parent
+                            running: window.windowShown && window.galleryModel.busy
+                            implicitWidth: 20
+                            implicitHeight: 20
                         }
                     }
-                    FlatButton {
-                        objectName: "gallerySavedSearches"
-                        tone: "chip"
-                        text: "내 검색"
-                        focusPolicy: Qt.TabFocus
-                        visible: !!window.app
-                        tip: "현재 조건을 저장하거나 이전 검색을 다시 엽니다."
-                        onClicked: {
-                            searchDelay.stop()
-                            window.app.library.search(search.displayText)
-                            savedSearchDialog.open()
-                        }
-                    }
+                    Item { Layout.fillWidth: true }
                     FlatCombo {
                         id: orderChoice
+                        glyph: window.width >= 840 ? "\uE8CB" : ""
                         objectName: "galleryOrderChoice"
-                        visible: !!window.app
-                        label: "정렬"
+                        visible: !!window.app && !window.duplicateMode
+                        label: ""
                         model: ["최근 저장", "최신 게시물", "오래된 게시물", "좋아요순"]
                         enabled: !window.duplicateMode
-                        implicitWidth: 172
+                        chip: true
+                        implicitWidth: galleryHeading.width < 700 ? 118 : 146
                         focusPolicy: Qt.TabFocus
                         escapeFocus: gallery
                         Accessible.name: "사진 정렬"
@@ -1355,27 +1485,16 @@ ApplicationWindow {
                             ["saved", "posted", "posted_oldest", "liked"][currentIndex], window.app.library.filterAuthor)
                     }
                     FlatCombo {
-                        id: mediaFilter
-                        objectName: "galleryMediaFilter"
-                        visible: !!window.app
-                        label: "종류"
-                        model: ["전체", "사진", "영상", "GIF"]
-                        enabled: !window.duplicateMode
-                        implicitWidth: 116
-                        focusPolicy: Qt.TabFocus
-                        escapeFocus: gallery
-                        Accessible.name: "미디어 종류"
-                        onActivated: window.app.library.setFilters(
-                            ["all", "photo", "video", "animated_gif"][currentIndex],
-                            ["saved", "posted", "posted_oldest", "liked"][orderChoice.currentIndex], window.app.library.filterAuthor)
-                    }
-                    FlatCombo {
                         id: thumbSizeChoice
+                        glyph: window.width >= 840 ? "\uE80A" : ""
                         objectName: "thumbSizeChoice"
-                        label: "크기"
+                        label: ""
+                        displayText: "보기"
+                        chip: true
+                        minimumPopupWidth: 132
                         model: ["작게", "보통", "크게"]
                         currentIndex: window.densityChoice
-                        implicitWidth: 116
+                        implicitWidth: glyph ? 96 : 84
                         focusPolicy: Qt.TabFocus
                         escapeFocus: window.duplicateMode ? duplicateReview : gallery
                         Accessible.name: "사진 크기"
@@ -1386,9 +1505,45 @@ ApplicationWindow {
                             currentIndex = Qt.binding(function() { return window.densityChoice })
                         }
                     }
+                    IconAction {
+                        id: refreshButton
+                        objectName: "galleryRefresh"
+                        readonly property bool fresh: !!window.app && window.app.galleryChanged
+                        readonly property bool lit: fresh
+                        visible: !!window.app
+                        glyph: "\uE72C"
+                        text: fresh ? "새 사진 보기" : "새로고침"
+                        tip: fresh ? "저장된 새 사진을 목록에 넣기 (F5)" : "목록 다시 읽기 (F5)"
+                        onClicked: window.app.refreshGallery()
+                        Rectangle {
+                            width: 8
+                            height: width
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            radius: height / 2
+                            color: Theme.focus
+                            visible: refreshButton.fresh
+                        }
+                    }
+                    FlatButton {
+                        id: selectionToggle
+                        glyph: window.width >= 840 ? "\uE762" : ""
+                        objectName: "gallerySelectionToggle"
+                        focusPolicy: Qt.TabFocus
+                        leftPadding: 12
+                        rightPadding: 12
+                        readonly property bool choosing: !!window.app && window.app.library.selectionMode
+                        tone: choosing ? "chip" : "quiet"
+                        chosen: choosing
+                        text: window.width < 750 ? (choosing ? "선택 끝" : "선택")
+                            : choosing ? "선택 끝내기" : "여러 개 선택"
+                        Accessible.name: choosing ? "선택 끝내기" : "여러 개 선택"
+                        enabled: !!window.app
+                        tip: choosing ? "여러 개 선택 끝내기 (Esc)" : "여러 장을 골라 한 번에 정리하기"
+                        onClicked: window.app.library.setSelectionMode(!window.app.library.selectionMode)
+                    }
                 }
 
-                // Row 2: quick filters on the left, things to do with the grid on the right.
                 RowLayout {
                     objectName: "galleryFilterRow"
                     Layout.fillWidth: true
@@ -1399,72 +1554,51 @@ ApplicationWindow {
                         objectName: "galleryFilterBar"
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
-                        // Every control applies the moment it changes, so the grid
-                        // always matches what the controls show.
-                        FlatButton {
-                            id: favoriteFilterButton
-                            objectName: "galleryFavoriteFilter"
+                        FlatCombo {
+                            id: mediaFilter
+                            objectName: "galleryMediaFilter"
+                            visible: window.sideCompact && !window.duplicateMode
+                            label: "종류"
+                            model: ["전체", "사진", "영상", "GIF"]
+                            enabled: !window.duplicateMode
+                            width: 116
                             focusPolicy: Qt.TabFocus
-                            tone: "chip"
-                            width: implicitWidth
-                            checkable: true
-                            checked: window.app ? window.app.library.filterFavoriteOnly : false
-                            text: checked ? "★ 즐겨찾기" : "☆ 즐겨찾기"
-                            Accessible.name: "즐겨찾기 필터"
-                            tip: checked ? "즐겨찾기 필터 해제 (B)" : "즐겨찾기한 사진·영상만 보기 (B)"
-                            onClicked: {
-                                window.app.library.setFavoriteOnly(!window.app.library.filterFavoriteOnly)
-                                checked = Qt.binding(function() { return window.app ? window.app.library.filterFavoriteOnly : false })
+                            escapeFocus: gallery
+                            Accessible.name: "미디어 종류"
+                            onActivated: window.app.library.setFilters(
+                                ["all", "photo", "video", "animated_gif"][currentIndex],
+                                ["saved", "posted", "posted_oldest", "liked"][orderChoice.currentIndex], window.app.library.filterAuthor)
+                        }
+                        Row {
+                            id: kindTabs
+                            spacing: Theme.gapSmall
+                            visible: !window.sideCompact && !window.duplicateMode
+                            Repeater {
+                                model: mediaFilter.model
+                                FlatButton {
+                                    required property int index
+                                    required property string modelData
+                                    objectName: "galleryType" + index
+                                    understated: true
+                                    text: modelData
+                                    focusPolicy: Qt.TabFocus
+                                    chosen: mediaFilter.currentIndex === index
+                                    leftPadding: 12
+                                    rightPadding: 12
+                                    tone: "chip"
+                                    font.bold: chosen
+                                    onClicked: {
+                                        mediaFilter.currentIndex = index
+                                        mediaFilter.activated(index)
+                                    }
+                                }
                             }
                         }
-                        FlatButton {
-                            id: duplicateFilterButton
-                            objectName: "galleryDuplicateFilter"
-                            focusPolicy: Qt.TabFocus
-                            tone: "chip"
-                            width: implicitWidth
-                            checkable: true
-                            checked: window.app ? window.app.library.filterDuplicateOnly : false
-                            text: {
-                                const count = window.app ? window.app.library.duplicateCount : 0
-                                return count > 0 ? "중복 사진 " + count.toLocaleString() : "중복 사진"
-                            }
-                            Accessible.name: "중복 사진 필터"
-                            tip: checked ? "중복 사진 보기 끝내기 (D)" : "중복 사진 보기 및 정리 (D)"
-                            onClicked: {
-                                window.app.library.setDuplicateOnly(!window.app.library.filterDuplicateOnly)
-                                checked = Qt.binding(function() { return window.app ? window.app.library.filterDuplicateOnly : false })
-                            }
-                        }
-                        FlatButton {
-                            // What is not in the gallery: could not be saved, excluded, or its file is gone.
-                            objectName: "galleryUnsavedButton"
-                            focusPolicy: Qt.TabFocus
-                            tone: "chip"
-                            width: implicitWidth
-                            // Worth a look: failures and files that are gone. Exclusions were chosen.
-                            readonly property int attention: window.app ? window.app.records.attentionCount : 0
-                            visible: !!window.app && (attention > 0 || window.app.records.excludedCount > 0)
-                            text: attention > 0 ? "저장 못 한 미디어 " + attention.toLocaleString() : "저장 못 한 미디어"
-                            Accessible.name: "저장 못 한 미디어 보기"
-                            tip: "저장 실패 · 없어진 파일 · 직접 제외"
-                            onClicked: window.openUnsaved("")
-                        }
-                        FlatButton {
-                            id: aiMenuButton
-                            objectName: "galleryAiMenuButton"
-                            focusPolicy: Qt.TabFocus
-                            tone: "chip"
-                            width: implicitWidth
-                            readonly property string applied: window.app ? window.app.library.filterAiCategory : ""
-                            chosen: applied.length > 0
-                            dropdown: true
-                            dropdownOpen: aiMenu.visible
-                            text: window.app && window.app.library.aiScanning ? "AI 분류 중…"
-                                : (applied.length ? "AI 분류: " + applied : "AI 분류")
-                            Accessible.name: applied.length ? "AI 분류 " + applied + " 보는 중" : "AI 분류"
-                            tip: !aiMenu.visible ? "AI 분류 보기 · 실행" : ""
-                            onClicked: aiMenu.popup(aiMenuButton, 0, aiMenuButton.height + 4)
+                        Rectangle {
+                            width: 1
+                            height: Theme.fontSection
+                            color: Theme.line
+                            visible: !window.duplicateMode
                         }
                         FilterChipCombo {
                             id: authorFilter
@@ -1518,212 +1652,113 @@ ApplicationWindow {
                                 currentIndex = Qt.binding(function() { return authorFilter.authorIndex() })
                             }
                         }
-                        FilterChipCombo {
-                            id: hashtagFilter
-                            objectName: "galleryHashtagFilter"
-                            chosen: applied.length > 0
-                            maxChipWidth: 200
-                            minimumPopupWidth: 240
-                            displayText: currentIndex > 0 && model[currentIndex] ? model[currentIndex].value : "해시태그"
-                            Accessible.name: "해시태그 선택"
-                            escapeFocus: window.duplicateMode ? duplicateReview : gallery
-                            textRole: "label"
-                            valueRole: "value"
-                            readonly property string applied: window.app ? window.app.library.filterHashtag : ""
-                            readonly property var hashtagRows: {
-                                if (!window.app)
-                                    return []
-                                const rows = window.app.library.hashtags
-                                return rows ? rows : []
-                            }
-                            model: {
-                                const items = [{ label: "해시태그 전체", value: "" }]
-                                let found = !hashtagFilter.applied.length
-                                for (let i = 0; i < hashtagRows.length; i++) {
-                                    const row = hashtagRows[i]
-                                    const tag = row && row.tag ? String(row.tag) : ""
-                                    if (!tag.length)
-                                        continue
-                                    if (tag.toLowerCase() === hashtagFilter.applied.toLowerCase())
-                                        found = true
-                                    const count = row.count !== undefined ? Number(row.count).toLocaleString() : "0"
-                                    items.push({ label: tag + " · 미디어 " + count + "개", value: tag })
-                                }
-                                if (!found && hashtagFilter.applied.length)
-                                    items.push({ label: hashtagFilter.applied, value: hashtagFilter.applied })
-                                return items
-                            }
-                            function hashtagIndex() {
-                                const wanted = hashtagFilter.applied.toLowerCase()
-                                for (let i = 1; i < model.length; i++) {
-                                    if (String(model[i].value).toLowerCase() === wanted)
-                                        return i
-                                }
-                                return 0
-                            }
-                            currentIndex: hashtagIndex()
-                            onActivated: index => {
-                                window.applyFilters({ hashtag: index > 0 && model[index] ? model[index].value : "" })
-                                currentIndex = Qt.binding(function() { return hashtagFilter.hashtagIndex() })
-                            }
-                        }
-                        FilterChipCombo {
-                            id: userTagFilter
-                            objectName: "galleryUserTagFilter"
-                            chosen: applied.length > 0
-                            maxChipWidth: 200
-                            minimumPopupWidth: 200
-                            displayText: currentIndex > 0 && model[currentIndex] ? "#" + model[currentIndex].value : "내 태그"
-                            Accessible.name: "내 태그 선택"
-                            escapeFocus: window.duplicateMode ? duplicateReview : gallery
-                            textRole: "label"
-                            valueRole: "value"
-                            readonly property string applied: window.app ? window.app.library.filterUserTag : ""
-                            readonly property var tagRows: {
-                                if (!window.app)
-                                    return []
-                                const rows = window.app.library.userTags
-                                return rows ? rows : []
-                            }
-                            model: {
-                                const items = [{ label: "내 태그 전체", value: "" }]
-                                let found = !userTagFilter.applied.length
-                                for (let i = 0; i < tagRows.length; i++) {
-                                    const row = tagRows[i]
-                                    const tag = row && row.tag ? String(row.tag) : ""
-                                    if (!tag.length)
-                                        continue
-                                    if (tag.toLowerCase() === userTagFilter.applied.toLowerCase())
-                                        found = true
-                                    const count = row.count !== undefined ? Number(row.count).toLocaleString() : "0"
-                                    items.push({ label: "#" + tag + " · " + count + "개", value: tag })
-                                }
-                                if (!found && userTagFilter.applied.length)
-                                    items.push({ label: "#" + userTagFilter.applied, value: userTagFilter.applied })
-                                return items
-                            }
-                            function userTagIndex() {
-                                const wanted = userTagFilter.applied.toLowerCase()
-                                for (let i = 1; i < model.length; i++) {
-                                    if (String(model[i].value).toLowerCase() === wanted)
-                                        return i
-                                }
-                                return 0
-                            }
-                            currentIndex: userTagIndex()
-                            onActivated: index => {
-                                window.applyFilters({ userTag: index > 0 && model[index] ? model[index].value : "" })
-                                currentIndex = Qt.binding(function() { return userTagFilter.userTagIndex() })
-                            }
-                        }
-                        // The date chip opens the range beside it. It is lit while a date
-                        // is applied, whether the range is showing or not. (Scene tests
-                        // know it by the name of the filter panel it replaced.)
-                        FlatButton {
-                            id: filterToggle
-                            objectName: "galleryFilterToggle"
-                            focusPolicy: Qt.TabFocus
-                            tone: "chip"
-                            width: implicitWidth
-                            checkable: true
-                            checkLights: false
-                            chosen: !!window.app && (window.app.library.dateFrom.length > 0 || window.app.library.dateTo.length > 0)
-                            dropdown: true
-                            dropdownOpen: checked
-                            text: "날짜"
-                            Accessible.name: "날짜 필터"
-                            tip: checked ? "날짜 범위 접기" : "게시일이나 저장일로 좁히기"
-                            onClicked: if (!checked) datePickerPopup.close()
-                        }
-                        // Which date, from when and until when stay in one group, so the
-                        // range does not split across lines.
-                        Flow {
-                            id: dateRange
-                            visible: filterToggle.checked
-                            width: Math.min(implicitWidth, filterHost.width)
-                            spacing: 6
-                            FlatCombo {
-                                id: dateFieldChoice
-                                objectName: "galleryDateField"
-                                model: ["게시일", "저장일"]
-                                currentIndex: window.app && window.app.library.dateField === "saved" ? 1 : 0
-                                implicitHeight: Theme.controlHeight
-                                implicitWidth: 96
+                            // The date chip opens the range beside it. It is lit while a date
+                            // is applied, whether the range is showing or not. (Scene tests
+                            // know it by the name of the filter panel it replaced.)
+                            FlatButton {
+                                id: filterToggle
+                            understated: true
+                                objectName: "galleryFilterToggle"
                                 focusPolicy: Qt.TabFocus
-                                escapeFocus: window.duplicateMode ? duplicateReview : gallery
-                                Accessible.name: "날짜 필터 기준"
-                                onActivated: index => {
-                                    window.applyFilters({ dateField: index === 1 ? "saved" : "posted" })
-                                    currentIndex = Qt.binding(function() {
-                                        return window.app && window.app.library.dateField === "saved" ? 1 : 0
-                                    })
+                                tone: "chip"
+                                width: implicitWidth
+                                checkable: true
+                                checkLights: false
+                                chosen: !!window.app && (window.app.library.dateFrom.length > 0 || window.app.library.dateTo.length > 0)
+                                dropdown: true
+                                dropdownOpen: checked
+                                text: "날짜"
+                                Accessible.name: "날짜 필터"
+                                tip: checked ? "날짜 범위 접기" : "게시일이나 저장일로 좁히기"
+                                onClicked: if (!checked) datePickerPopup.close()
+                            }
+                            // Which date, from when and until when stay in one group, so the
+                            // range does not split across lines.
+                            Flow {
+                                id: dateRange
+                                visible: filterToggle.checked
+                                width: Math.min(implicitWidth, filterHost.width)
+                                spacing: 6
+                                FlatCombo {
+                                    id: dateFieldChoice
+                                    objectName: "galleryDateField"
+                                    model: ["게시일", "저장일"]
+                                    currentIndex: window.app && window.app.library.dateField === "saved" ? 1 : 0
+                                    implicitHeight: Theme.controlHeight
+                                    implicitWidth: 96
+                                    focusPolicy: Qt.TabFocus
+                                    escapeFocus: window.duplicateMode ? duplicateReview : gallery
+                                    Accessible.name: "날짜 필터 기준"
+                                    onActivated: index => {
+                                        window.applyFilters({ dateField: index === 1 ? "saved" : "posted" })
+                                        currentIndex = Qt.binding(function() {
+                                            return window.app && window.app.library.dateField === "saved" ? 1 : 0
+                                        })
+                                    }
+                                }
+                                DateField {
+                                    id: dateFromFilter
+                                    objectName: "galleryDateFrom"
+                                    text: window.app ? window.app.library.dateFrom : ""
+                                    placeholder: "시작 날짜"
+                                    accessibleLabel: "시작 날짜"
+                                    pickerOpen: datePickerPopup.visible && datePickerPopup.targetField === dateFromFilter
+                                    width: 136
+                                    height: Theme.controlHeight
+                                    onPickRequested: datePickerPopup.openFor(dateFromFilter)
+                                    onCleared: {
+                                        if (datePickerPopup.targetField === dateFromFilter)
+                                            datePickerPopup.close()
+                                        window.applyFilters({ from: "" })
+                                    }
+                                }
+                                Label {
+                                    width: 16
+                                    height: Theme.controlHeight
+                                    verticalAlignment: Text.AlignVCenter
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: "~"
+                                    color: Theme.textMuted
+                                }
+                                DateField {
+                                    id: dateToFilter
+                                    objectName: "galleryDateTo"
+                                    text: window.app ? window.app.library.dateTo : ""
+                                    placeholder: "종료 날짜"
+                                    accessibleLabel: "종료 날짜"
+                                    pickerOpen: datePickerPopup.visible && datePickerPopup.targetField === dateToFilter
+                                    width: 136
+                                    height: Theme.controlHeight
+                                    onPickRequested: datePickerPopup.openFor(dateToFilter)
+                                    onCleared: {
+                                        if (datePickerPopup.targetField === dateToFilter)
+                                            datePickerPopup.close()
+                                        window.applyFilters({ to: "" })
+                                    }
                                 }
                             }
-                            DateField {
-                                id: dateFromFilter
-                                objectName: "galleryDateFrom"
-                                text: window.app ? window.app.library.dateFrom : ""
-                                placeholder: "시작 날짜"
-                                accessibleLabel: "시작 날짜"
-                                pickerOpen: datePickerPopup.visible && datePickerPopup.targetField === dateFromFilter
-                                width: 136
-                                height: Theme.controlHeight
-                                onPickRequested: datePickerPopup.openFor(dateFromFilter)
-                                onCleared: {
-                                    if (datePickerPopup.targetField === dateFromFilter)
-                                        datePickerPopup.close()
-                                    window.applyFilters({ from: "" })
-                                }
-                            }
-                            Label {
-                                width: 16
-                                height: Theme.controlHeight
-                                verticalAlignment: Text.AlignVCenter
-                                horizontalAlignment: Text.AlignHCenter
-                                text: "~"
-                                color: Theme.textMuted
-                            }
-                            DateField {
-                                id: dateToFilter
-                                objectName: "galleryDateTo"
-                                text: window.app ? window.app.library.dateTo : ""
-                                placeholder: "종료 날짜"
-                                accessibleLabel: "종료 날짜"
-                                pickerOpen: datePickerPopup.visible && datePickerPopup.targetField === dateToFilter
-                                width: 136
-                                height: Theme.controlHeight
-                                onPickRequested: datePickerPopup.openFor(dateToFilter)
-                                onCleared: {
-                                    if (datePickerPopup.targetField === dateToFilter)
-                                        datePickerPopup.close()
-                                    window.applyFilters({ to: "" })
+                            // Shown only while there is something to clear.
+                            FlatButton {
+                                id: filterReset
+                                objectName: "galleryFilterReset"
+                                focusPolicy: Qt.TabFocus
+                                tone: "ghost"
+                                width: implicitWidth
+                                leftPadding: 10
+                                rightPadding: 10
+                                text: "× 필터 지우기"
+                                Accessible.name: "필터 초기화"
+                                visible: !!window.app && (window.app.library.filterSummary.length > 0 || search.displayText.length > 0
+                                    || mediaFilter.currentIndex > 0 || orderChoice.currentIndex > 0 || window.app.library.filterFavoriteOnly || window.app.library.filterDuplicateOnly)
+                                onClicked: {
+                                    searchDelay.stop()
+                                    datePickerPopup.close()
+                                    search.clearText()
+                                    mediaFilter.currentIndex = orderChoice.currentIndex = 0
+                                    window.app.library.resetFilters()
                                 }
                             }
                         }
-                        // Shown only while there is something to clear.
-                        FlatButton {
-                            id: filterReset
-                            objectName: "galleryFilterReset"
-                            focusPolicy: Qt.TabFocus
-                            tone: "ghost"
-                            width: implicitWidth
-                            leftPadding: 10
-                            rightPadding: 10
-                            text: "× 필터 지우기"
-                            Accessible.name: "필터 초기화"
-                            visible: !!window.app && (window.app.library.filterSummary.length > 0 || search.displayText.length > 0
-                                || mediaFilter.currentIndex > 0 || orderChoice.currentIndex > 0 || window.app.library.filterFavoriteOnly || window.app.library.filterDuplicateOnly)
-                            onClicked: {
-                                searchDelay.stop()
-                                datePickerPopup.close()
-                                search.clearText()
-                                mediaFilter.currentIndex = orderChoice.currentIndex = 0
-                                window.app.library.resetFilters()
-                            }
-                        }
-                    }
-                    // Shown once a picture is current. It comes first, so the two
-                    // after it never move when it appears.
                     FlatButton {
                         objectName: "galleryOpenPreview"
                         focusPolicy: Qt.TabFocus
@@ -1733,41 +1768,22 @@ ApplicationWindow {
                         tip: "고른 사진을 크게 보기 (Enter)"
                         onClicked: previewDialog.open()
                     }
-                    FlatButton {
-                        id: refreshButton
-                        objectName: "galleryRefresh"
-                        focusPolicy: Qt.TabFocus
-                        Layout.alignment: Qt.AlignTop
-                        // New files saved while the gallery was open light the button up.
-                        readonly property bool fresh: !!window.app && window.app.galleryChanged
-                        tone: fresh ? "chip" : "quiet"
-                        chosen: fresh
-                        text: fresh ? "새 사진 보기" : "새로고침"
-                        tip: fresh ? "저장된 새 사진을 목록에 넣기 (F5)" : "목록 다시 읽기 (F5)"
-                        onClicked: window.app.refreshGallery()
-                    }
-                    // Starts and ends choosing several files; what to do with them is in the bar at the bottom.
-                    FlatButton {
-                        id: selectionToggle
-                        objectName: "gallerySelectionToggle"
-                        focusPolicy: Qt.TabFocus
-                        Layout.alignment: Qt.AlignTop
-                        readonly property bool choosing: !!window.app && window.app.library.selectionMode
-                        tone: choosing ? "chip" : "quiet"
-                        chosen: choosing
-                        text: choosing ? "선택 끝내기" : "여러 개 선택"
-                        enabled: !!window.app
-                        tip: choosing ? "여러 개 선택 끝내기 (Esc)" : "여러 장을 골라 한 번에 정리하기"
-                        onClicked: window.app.library.setSelectionMode(!window.app.library.selectionMode)
-                    }
                 }
-
+                Rectangle {
+                    Layout.topMargin: Theme.gapTiny
+                    Layout.bottomMargin: Theme.gapTiny
+                    Layout.fillWidth: true
+                    color: Theme.line
+                    implicitHeight: 1
+                }
                 // One status line: how many, which filters, and whatever last had something to say.
                 RowLayout {
                     id: statusLine
                     objectName: "galleryStatusLine"
                     Layout.fillWidth: true
-                    Layout.minimumHeight: 28
+                    Layout.minimumHeight: window.smallScreen ? 20 : 28
+                    visible: loadFailed || showManagement || showWork || activeFilters.text.length > 0
+                        || !!(window.app && (window.app.library.copiesLocked || window.app.library.showingResult))
                     spacing: Theme.gapSmall
                     readonly property bool loadFailed: window.galleryModel.error.length > 0
                     readonly property string managementText: window.transientNotice
@@ -1777,24 +1793,6 @@ ApplicationWindow {
                     readonly property bool showManagement: !loadFailed && managementText.length > 0
                         && (window.transientNotice.length > 0 || workText.length === 0 || window.statusSource === "management")
                     readonly property bool showWork: !loadFailed && workText.length > 0 && !showManagement
-                    Label {
-                        objectName: "galleryCount"
-                        text: window.galleryModel.total.toLocaleString() + "개"
-                        font.bold: true
-                        color: Theme.text
-                    }
-                    Item {
-                        objectName: "galleryBusy"
-                        implicitWidth: 20
-                        implicitHeight: 20
-                        visible: window.galleryModel.busy
-                        BusyIndicator {
-                            anchors.centerIn: parent
-                            running: window.windowShown && window.galleryModel.busy
-                            implicitWidth: 20
-                            implicitHeight: 20
-                        }
-                    }
                     FlatButton {
                         objectName: "galleryEndResult"
                         visible: !!window.app && window.app.library.showingResult
@@ -1808,7 +1806,10 @@ ApplicationWindow {
                         objectName: "galleryActiveFilters"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: window.app ? window.app.library.filterSummary : ""
+                        text: {
+                            const summary = window.app ? window.app.library.filterSummary : ""
+                            return summary === "중복 사진" || summary === "★ 즐겨찾기" ? "" : summary
+                        }
                         visible: text.length > 0
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
@@ -1823,7 +1824,7 @@ ApplicationWindow {
                         objectName: "galleryLoadError"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        Layout.maximumWidth: Math.max(160, statusLine.width - 220)
+                        Layout.maximumWidth: Math.max(160, window.width - window.sideWidth - window.pageInset * 2 - 120)
                         text: window.galleryModel.error
                         visible: statusLine.loadFailed
                         color: Theme.error
@@ -1834,7 +1835,7 @@ ApplicationWindow {
                         objectName: "galleryManagementMessage"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        Layout.maximumWidth: Math.max(160, statusLine.width * 0.62)
+                        Layout.maximumWidth: Math.max(160, (window.width - window.sideWidth - window.pageInset * 2) * 0.65)
                         text: statusLine.managementText
                         visible: statusLine.showManagement
                         horizontalAlignment: Text.AlignRight
@@ -1849,7 +1850,7 @@ ApplicationWindow {
                         objectName: "galleryWorkStatus"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        Layout.maximumWidth: Math.max(160, statusLine.width * 0.62)
+                        Layout.maximumWidth: Math.max(160, (window.width - window.sideWidth - window.pageInset * 2) * 0.65)
                         text: statusLine.workText
                         visible: statusLine.showWork
                         horizontalAlignment: Text.AlignRight
@@ -1864,16 +1865,13 @@ ApplicationWindow {
                         objectName: "galleryWorkProgress"
                         Layout.preferredWidth: 140
                         Layout.preferredHeight: 4
-                        readonly property bool aiWork: window.app && window.app.library.aiProgressTotal > 0
-                        readonly property bool duplicateWork: window.app && window.app.library.duplicateProgressTotal > 0
-                        readonly property bool preparingAi: window.app && window.app.library.aiScanning && !aiWork && !duplicateWork
-                        visible: window.app && window.app.library.busy && (aiWork || duplicateWork || preparingAi)
-                        indeterminate: window.windowShown && (preparingAi || (duplicateWork && window.app.library.duplicateProgressCurrent >= window.app.library.duplicateProgressTotal))
+                        readonly property bool duplicateWork: !!window.app && window.app.library.duplicateProgressTotal > 0
+                        visible: !!window.app && window.app.library.copiesLocked
+                        indeterminate: window.windowShown && (!duplicateWork ||
+                            window.app.library.duplicateProgressCurrent >= window.app.library.duplicateProgressTotal)
                         from: 0
-                        to: aiWork ? window.app.library.aiProgressTotal
-                            : (duplicateWork ? window.app.library.duplicateProgressTotal : 1)
-                        value: aiWork ? window.app.library.aiProgressCurrent
-                            : (window.app ? window.app.library.duplicateProgressCurrent : 0)
+                        to: duplicateWork ? window.app.library.duplicateProgressTotal : 1
+                        value: window.app ? window.app.library.duplicateProgressCurrent : 0
                         Accessible.name: "작업 진행"
                     }
                     FlatButton {
@@ -1882,18 +1880,9 @@ ApplicationWindow {
                         compact: true
                         // A mouse click leaves the keys with the grid (the button goes away once the work stops).
                         focusPolicy: Qt.TabFocus
-                        visible: window.app && window.app.library.copiesLocked
+                        visible: !!window.app && window.app.library.copiesLocked
                         Accessible.name: "중복 검사 중단"
                         onClicked: if (window.app) window.app.library.cancelDuplicateScan()
-                    }
-                    FlatButton {
-                        objectName: "cancelAiScanButton"
-                        text: window.app && window.app.library.aiScanning ? "분류 중단" : "중단"
-                        compact: true
-                        focusPolicy: Qt.TabFocus
-                        visible: window.app && window.app.library.aiCancellable
-                        Accessible.name: "AI 분류 중단"
-                        onClicked: if (window.app) window.app.library.cancelAiScan()
                     }
                 }
 
@@ -1902,7 +1891,7 @@ ApplicationWindow {
                     objectName: "duplicateStrip"
                     Layout.fillWidth: true
                     visible: window.duplicateMode
-                    implicitHeight: duplicateStripLayout.implicitHeight + 2 * Theme.gap
+                    implicitHeight: duplicateStripLayout.implicitHeight + 2 * (window.smallScreen ? Theme.gapSmall : Theme.gap)
                     GridLayout {
                         id: duplicateStripLayout
                         anchors.left: parent.left
@@ -1925,7 +1914,12 @@ ApplicationWindow {
                                 objectName: "duplicateGuide"
                                 Layout.fillWidth: true
                                 Layout.maximumWidth: implicitWidth
-                                text: "‘남김’은 보관, ‘사본’은 휴지통으로"
+                                text: window.app && window.app.library.duplicateSummary
+                            ? window.app.library.duplicateSummary : "같은 사진을 묶어 한 장씩 남깁니다"
+                        ToolTip.visible: guideHover.hovered
+                        ToolTip.delay: 450
+                        ToolTip.text: text + "\n즐겨찾기를 뺀 사본의 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
+                        HoverHandler { id: guideHover }
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 font.pixelSize: Theme.fontSmall
@@ -1942,12 +1936,12 @@ ApplicationWindow {
                                         text: "묶음에서 보관할 사진입니다."
                                     },
                                     DuplicateHelpRow {
-                                        badge: "사본"; badgeColor: Theme.accentLine
-                                        text: "같은 파일입니다. ‘사본 일괄 선택’으로 고를 수 있습니다."
+                                        badge: "사본"; badgeColor: Theme.accent
+                                        text: "완전히 같은 파일입니다. 즐겨찾기는 일괄 선택에서 제외합니다."
                                     },
                                     DuplicateHelpRow {
-                                        badge: "비슷함"; badgeColor: Theme.lineStrong
-                                        text: "크기·화질만 다릅니다. ‘비슷함 차례로 비교’로 정리하세요."
+                                        badge: "비슷함"; badgeColor: Theme.alikeFill
+                                        text: "작은 글씨나 무늬가 다를 수 있습니다. ‘비슷한 사진 비교’로 확인하세요."
                                     },
                                     DuplicateHelpRow {
                                         badge: "중복 아님"; badgeColor: Theme.raised
@@ -1970,13 +1964,16 @@ ApplicationWindow {
                             id: duplicateStripButtons
                             // In a narrow window the two "중복 아님" buttons take a line of their own
                             // instead of running past the card's edge.
-                            columns: duplicateStripLayout.width < 920 ? 3 : 6
+                            readonly property bool compactBar: window.smallScreen || duplicateStripLayout.width < 720
+                            columns: duplicateStripLayout.width >= 920 ? 6
+                                : duplicateStripLayout.width >= 538 && !!window.app && window.app.library.distinctDuplicateCount === 0 ? 4 : 3
                             columnSpacing: Theme.gapSmall
-                            rowSpacing: Theme.gapSmall
+                            rowSpacing: compactBar ? Theme.gapTiny : Theme.gapSmall
                             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                             // These buttons hide when the duplicate view closes. A click must not
                             // leave the keys on them: Space then pressed a button nobody could see.
                             FlatButton {
+                                compact: duplicateStripButtons.compactBar
                                 id: duplicateNearToggle
                                 objectName: "galleryDuplicateNear"
                                 tone: "chip"
@@ -1985,7 +1982,7 @@ ApplicationWindow {
                                 checkable: true
                                 checked: window.duplicateNear
                                 text: "비슷한 사진도 검사"
-                                Accessible.name: "크기나 화질만 다른 비슷한 사진도 찾기"
+                                Accessible.name: "크기나 화질이 다른 비슷한 사진도 찾기"
                                 tip: "크기·화질이 다른 같은 사진도 찾기"
                                 onClicked: {
                                     window.duplicateNear = !window.duplicateNear
@@ -1993,6 +1990,7 @@ ApplicationWindow {
                                 }
                             }
                             FlatButton {
+                                compact: duplicateStripButtons.compactBar
                                 id: scanDuplicatesButton
                                 objectName: "galleryScanDuplicates"
                                 focusPolicy: Qt.TabFocus
@@ -2007,13 +2005,14 @@ ApplicationWindow {
                                 }
                             }
                             FlatButton {
+                                compact: duplicateStripButtons.compactBar
                                 id: selectDuplicatesButton
                                 objectName: "gallerySelectDuplicates"
                                 focusPolicy: Qt.TabFocus
                                 enabled: !!window.app && !window.app.library.copiesLocked && window.galleryModel.count > 0
                                 tip: window.app && window.app.library.copiesLocked
                                     ? window.app.library.holdReason
-                                    : "불러온 사본 선택"
+                                    : "불러온 사본 중 즐겨찾기를 빼고 선택"
                                 text: "사본 일괄 선택"
                                 onClicked: {
                                     // The status says how many copies were picked and how many similar photos were left.
@@ -2022,6 +2021,7 @@ ApplicationWindow {
                                 }
                             }
                             FlatButton {
+                                compact: duplicateStripButtons.compactBar
                                 // Only with '비슷함' photos on the cards: each is shown beside the photo
                                 // its group keeps, one after another, and sent or kept there.
                                 objectName: "galleryCompareAlike"
@@ -2032,11 +2032,12 @@ ApplicationWindow {
                                 tip: window.app && window.app.library.filesLocked
                                     ? window.app.library.holdReason
                                     : "불러온 ‘비슷함’ 사진을 남길 사진과 한 장씩 비교"
-                                text: "비슷함 차례로 비교"
+                                text: "비슷한 사진 비교"
                                 onClicked: window.app.management.compareAlike()
                             }
                             // "중복 아님" marks: take the last one back, or forget them all.
                             FlatButton {
+                                compact: duplicateStripButtons.compactBar
                                 objectName: "galleryUndoDistinct"
                                 focusPolicy: Qt.TabFocus
                                 visible: !!window.app && window.app.library.canUndoDistinct
@@ -2047,6 +2048,7 @@ ApplicationWindow {
                                 onClicked: window.app.library.undoDistinct()
                             }
                             FlatButton {
+                                compact: duplicateStripButtons.compactBar
                                 objectName: "galleryClearDistinct"
                                 focusPolicy: Qt.TabFocus
                                 visible: !!window.app && window.app.library.distinctDuplicateCount > 0
@@ -2075,6 +2077,8 @@ ApplicationWindow {
                 }
                 GridView {
                     id: gallery
+                    Layout.leftMargin: -Theme.gapSmall
+                    Layout.rightMargin: -Theme.gapSmall
                     objectName: "galleryGrid"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -2083,7 +2087,7 @@ ApplicationWindow {
                     model: window.galleryModel
                     currentIndex: -1
                     cellWidth: Math.max(1, Math.floor(width / Math.max(1, Math.floor(width / window.tileWidth))))
-                    cellHeight: Math.round(window.tileWidth * 0.75) + 48
+                    cellHeight: Math.round(Math.min(cellWidth - 16, window.tileWidth * 1.16) * 0.65) + 52
                     onCellHeightChanged: {
                         window.stopWheel()
                         window.placeAnchor()
@@ -2296,18 +2300,18 @@ ApplicationWindow {
 
                         Rectangle {
                             anchors.fill: parent
-                            anchors.margins: 6
-                            radius: Theme.radiusCard
+                            anchors.margins: Theme.gapTiny
+                            radius: Theme.radiusControl
                             // Only the picture's own frame is always drawn; the tile around it
                             // shows when it is pointed at, current or chosen.
                             color: tile.batchSelected || gallery.currentIndex === tile.index ? Theme.accentSoft
-                                : (tileMouse.containsMouse ? Theme.card : "transparent")
+                                : (tileMouse.containsMouse ? Theme.hover : "transparent")
                             border.width: tile.batchSelected || gallery.currentIndex === tile.index ? 1 : 0
                             border.color: tile.batchSelected ? Theme.accent : Theme.accentLine
                             Rectangle {
                                 anchors.fill: photo
-                                radius: Theme.radiusControl
-                                color: Theme.card
+                                radius: Theme.radiusSmall
+                                color: Theme.well
                                 visible: !tile.imageMissing
                             }
                             Image {
@@ -2315,14 +2319,15 @@ ApplicationWindow {
                                 anchors.top: parent.top
                                 anchors.left: parent.left
                                 anchors.right: parent.right
-                                anchors.margins: 8
-                                height: Math.round(window.tileWidth * 0.75) - 16
+                                anchors.margins: Theme.gapTiny
+                                height: parent.height - 42
+                                clip: true
                                 source: tile.activeTile && tile.thumbReady ? tile.thumbUrl : ""
                                 sourceSize.width: window.scheduledThumbWidth
                                 sourceSize.height: window.scheduledThumbHeight
                                 asynchronous: true
                                 cache: false
-                                fillMode: Image.PreserveAspectFit
+                                fillMode: Image.PreserveAspectCrop
                             }
                             TileMissingPlaceholder {
                                 objectName: "galleryTileMissingPlaceholder"
@@ -2331,16 +2336,38 @@ ApplicationWindow {
                                 missingFile: tile.thumbMissing
                                 captionText: tile.caption
                             }
-                            Label {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.margins: 10
-                                text: tile.caption
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                font.pixelSize: Theme.fontCaption
-                                color: Theme.textMuted
+                            RowLayout {
+                                anchors.left: photo.left
+                                anchors.right: photo.right
+                                anchors.top: photo.bottom
+                                anchors.topMargin: Theme.gapSmall
+                                spacing: Theme.gapSmall
+                                readonly property int divider: tile.caption.startsWith("@") ? tile.caption.indexOf(" · ") : -1
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: parent.divider > 0 ? tile.caption.slice(0, parent.divider) : tile.caption
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontBody
+                                    color: Theme.text
+                                }
+                                Label {
+                                    Layout.maximumWidth: parent.width * 0.55
+                                    visible: parent.divider > 0 && parent.width > 165
+                                    readonly property string detail: tile.caption.slice(parent.divider + 3)
+                                    text: {
+                                        const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(detail)
+                                        if (date && Number(date[1]) === window.thisYear)
+                                            return Number(date[2]) + "월 " + Number(date[3]) + "일"
+                                        return detail
+                                    }
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.fontCaption
+                                    color: Theme.textMuted
+                                }
                             }
                             MouseArea {
                                 id: tileMouse
@@ -2352,11 +2379,8 @@ ApplicationWindow {
                                 onClicked: mouse => {
                                     gallery.forceActiveFocus()
                                     if (mouse.button === Qt.RightButton) {
-                                        gallery.currentIndex = tile.index
-                                        teachMenu.singleOnly = false
-                                        teachMenu.targetKey = tile.key
-                                        const pt = tileMouse.mapToItem(gallery, mouse.x, mouse.y)
-                                        teachMenu.popup(gallery, pt.x, pt.y)
+                                            gallery.currentIndex = tile.index
+                                        photoMenu.showFor(tile.key, gallery, tileMouse.mapToItem(gallery, mouse.x, mouse.y))
                                         return
                                     }
                                     // The range is measured from the highlight. Setting
@@ -2387,13 +2411,13 @@ ApplicationWindow {
                                 width: 28
                                 height: 28
                                 radius: height / 2
-                                color: tile.favorite ? Theme.accent : (favMouse.containsMouse ? Theme.lineStrong : Theme.scrim)
+                                color: Theme.scrim
                                 visible: tile.favorite || tileMouse.containsMouse || favMouse.containsMouse
                                 Text {
                                     anchors.centerIn: parent
                                     text: "★"
                                     font.pixelSize: Theme.fontBody
-                                    color: tile.favorite || favMouse.containsMouse ? "white" : Theme.textMuted
+                                    color: tile.favorite ? Theme.star : "white"
                                 }
                                 MouseArea {
                                     id: favMouse
@@ -2442,8 +2466,7 @@ ApplicationWindow {
                             // favorites, just none that meet the other conditions too.
                             if (window.app && window.app.library.filterFavoriteOnly && !search.displayText.length
                                     && mediaFilter.currentIndex === 0 && !window.app.library.filterAuthor
-                                    && !window.app.library.filterHashtag && !window.app.library.filterUserTag
-                                    && !window.app.library.filterAiCategory && !window.app.library.dateFrom
+                                    && !window.app.library.dateFrom
                                     && !window.app.library.dateTo)
                                 return "아직 즐겨찾기가 없어요 · 사진의 ★이나 F 키로 담아 보세요"
                             return search.displayText.length || (window.app && (window.app.library.filterSummary.length > 0
@@ -2509,7 +2532,8 @@ ApplicationWindow {
                                 tone: "ghost"
                                 text: "불러온 항목 선택"
                                 enabled: !!window.app
-                                tip: "지금 불러온 사진을 모두 선택 (Ctrl+A)"
+                                tip: window.duplicateMode ? "즐겨찾기를 뺀 항목 선택 (Ctrl+A)"
+                                     : "지금 불러온 사진을 모두 선택 (Ctrl+A)"
                                 onClicked: window.app.library.selectLoaded()
                             }
                             FlatButton {
@@ -2518,7 +2542,8 @@ ApplicationWindow {
                                 focusPolicy: Qt.TabFocus
                                 tone: "ghost"
                                 text: "선택 반전"
-                                tip: "불러온 항목 중 고르지 않은 것만 선택 (Ctrl+I)"
+                                tip: window.duplicateMode ? "즐겨찾기를 뺀 항목의 선택 반전 (Ctrl+I)"
+                                     : "불러온 항목 중 고르지 않은 것만 선택 (Ctrl+I)"
                                 onClicked: window.app.library.invertSelection()
                             }
                             FlatButton {
@@ -2534,27 +2559,6 @@ ApplicationWindow {
                             id: selectionActions
                             Layout.alignment: Qt.AlignRight
                             spacing: Theme.gapSmall
-                            FlatButton {
-                                objectName: "galleryTeachSelected"
-                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                                focusPolicy: Qt.TabFocus
-                                text: "분류 가르치기"
-                                enabled: window.app && !window.app.library.tagsLocked && !window.app.library.filesLocked
-                                    && window.app.library.selectedCount > 0
-                                tip: window.app && window.app.library.holdReason
-                                    ? window.app.library.holdReason
-                                    : "AI 분류 지정 · 닮은 사진에도 적용"
-                                onClicked: teachPopup.open()
-                            }
-                            FlatButton {
-                                objectName: "galleryAddTagSelected"
-                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                                focusPolicy: Qt.TabFocus
-                                text: "태그 추가"
-                                enabled: window.app && !window.app.busy && !window.app.library.tagsLocked && window.app.library.selectedCount > 0
-                                tip: window.app && window.app.library.tagsLocked ? (window.app ? window.app.library.holdReason : "") : ""
-                                onClicked: tagBatchPopup.open()
-                            }
                             FlatButton {
                                 objectName: "galleryRecycleSelected"
                                 leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
@@ -2750,7 +2754,36 @@ ApplicationWindow {
         objectName: "previewDialog"
         parent: popupHost
         property bool detailsVisible: false
-        readonly property bool textInputFocused: bodyText.activeFocus || inlineTagField.activeFocus
+        property bool detailsChosen: false
+        // Keep the user's explicit choice while navigating. Otherwise show the first
+        // match in the saved post, even if it is several screens below the start.
+        function revealMatch() {
+            if (!visible || !window.app || !openedKey || detailsChosen)
+                return
+            const phrase = window.app.library.searchText.trim()
+            // Match the original-text search's ASCII folding without shifting
+            // the selection when Unicode lowercasing expands a preceding letter.
+            const fold = value => {
+                const line = value.replace(/\r\n|[\r\n\t]/g, " ")
+                return line.replace(/[A-Z]/g, letter => letter.toLowerCase())
+            }
+            const offset = phrase.length ? fold(bodyText.text).indexOf(fold(phrase)) : -1
+            detailsVisible = offset >= 0
+            if (offset < 0) {
+                bodyText.deselect()
+                return
+            }
+            bodyText.select(offset, offset + phrase.length)
+            Qt.callLater(positionMatch)
+        }
+        function positionMatch() {
+            if (!visible || !detailsVisible || detailsChosen || !bodyScroll.contentItem || !bodyText.selectedText)
+                return
+            const area = bodyScroll.contentItem
+            const y = bodyText.positionToRectangle(bodyText.selectionStart).y
+            area.contentY = Math.max(0, Math.min(area.contentHeight - area.height, y - area.height / 3))
+        }
+        readonly property bool textInputFocused: bodyText.activeFocus
         // Why the last move started here did not happen (a refused comparison, say). The status line
         // that says it lies under this window; the note goes with the photo it was about.
         property string notice: ""
@@ -2781,6 +2814,8 @@ ApplicationWindow {
             notice = ""
             noticeKey = ""
             resetScroll()
+            if (visible)
+                Qt.callLater(revealMatch)
         }
         title: "미리보기"
         anchors.centerIn: parent
@@ -2792,12 +2827,11 @@ ApplicationWindow {
         // A modal popup blocks shortcuts owned by the window underneath it.
         // Keep navigation in this popup's scope, including toolbar focus.
         readonly property bool shortcutActive: previewDialog.visible && !previewDialog.textInputFocused
-            && !saveReviewDialog.visible && !teachMenu.visible && !aiTagManagerDialog.visible
+            && !saveReviewDialog.visible
         Shortcut {
             sequence: "Left"
             enabled: previewDialog.shortcutActive && window.app && window.app.library.canPrevious
             onActivated: {
-                inlineTagField.clearText()
                 window.app.library.previousItem()
             }
         }
@@ -2805,7 +2839,6 @@ ApplicationWindow {
             sequence: "Right"
             enabled: previewDialog.shortcutActive && window.app && window.app.library.canNext
             onActivated: {
-                inlineTagField.clearText()
                 window.app.library.nextItem()
             }
         }
@@ -2840,16 +2873,18 @@ ApplicationWindow {
             }
         }
         onAboutToShow: {
+            detailsChosen = false
             detailsVisible = false
             notice = ""
             noticeKey = ""
-            inlineTagField.text = ""
             resetScroll()
             window.stopWheel()
         }
-        onOpened: previewCloseButton.forceActiveFocus()
+        onOpened: {
+            previewCloseButton.forceActiveFocus()
+            Qt.callLater(revealMatch)
+        }
         onClosed: {
-            inlineTagField.clearText()
             selectedMedia.release()
         }
         background: Card {
@@ -2917,7 +2952,7 @@ ApplicationWindow {
                     text: alike ? "남김과 비교 후 휴지통으로" : "휴지통으로"
                     enabled: window.app && !window.app.busy && !window.app.library.filesLocked && !window.app.library.selectedMissing
                     tip: window.app && window.app.library.filesLocked ? window.app.library.holdReason
-                        : alike ? "크기·화질만 다른 ‘비슷함’ 사진입니다. 묶음에 남길 사진과 나란히 비교한 뒤 이 사진만 휴지통으로 보냅니다 (Delete)"
+                        : alike ? "‘비슷함’으로 표시된 사진입니다. 묶음에 남길 사진과 나란히 비교한 뒤 이 사진만 휴지통으로 보냅니다 (Delete)"
                         : ""
                     onClicked: window.recycleOpened()
                 }
@@ -2947,6 +2982,7 @@ ApplicationWindow {
                     checked: previewDialog.detailsVisible
                     DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                     onClicked: {
+                        previewDialog.detailsChosen = true
                         previewDialog.detailsVisible = !previewDialog.detailsVisible
                         checked = Qt.binding(function() { return previewDialog.detailsVisible })
                     }
@@ -2975,7 +3011,6 @@ ApplicationWindow {
                     enabled: window.app && window.app.library.canPrevious
                     tip: "이전 미디어 (←)"
                     onClicked: {
-                        inlineTagField.text = ""
                         window.app.library.previousItem()
                     }
                 }
@@ -2985,7 +3020,6 @@ ApplicationWindow {
                     enabled: window.app && window.app.library.canNext
                     tip: "다음 미디어 (→)"
                     onClicked: {
-                        inlineTagField.text = ""
                         window.app.library.nextItem()
                     }
                 }
@@ -2996,8 +3030,6 @@ ApplicationWindow {
                 objectName: "selectedMedia"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                // The picture gives way first. In a window 480 high (a small laptop at 150%) a floor
-                // of 60 pushed the tag row under the action buttons (1.11.7).
                 Layout.minimumHeight: 24
                 sourceUrl: window.app ? window.app.library.selectedPreviewUrl : window.selectedThumb
                 mediaType: window.app ? window.app.library.selectedMediaType : "photo"
@@ -3052,133 +3084,6 @@ ApplicationWindow {
                         color: Theme.textMuted
                         font.pixelSize: Theme.fontCaption
                     }
-                    Flow {
-                        id: previewTags
-                        Layout.fillWidth: true
-                        spacing: 6
-                        visible: window.app && (window.app.library.selectedHashtags.length > 0 || window.app.library.selectedTags.length > 0 || !!window.app.library.selectedKey)
-
-                        Repeater {
-                            model: window.app ? window.app.library.selectedHashtags : []
-                            delegate: PreviewMetadataButton {
-                                id: hashtagButton
-                                objectName: "previewHashtagChip"
-                                required property string modelData
-                                text: modelData
-                                width: Math.min(implicitWidth, previewTags.width)
-                                leftPadding: 8
-                                rightPadding: 8
-                                foreground: Theme.hashtagText
-                                tip: qsTr("해시태그 모아보기")
-                                Accessible.name: qsTr("해시태그 %1 모아보기").arg(text)
-                                background: Rectangle {
-                                    color: hashtagButton.hovered ? Theme.hashtagHover : Theme.hashtagFill
-                                    radius: Theme.radiusSmall
-                                    border.width: hashtagButton.visualFocus ? 2 : 1
-                                    border.color: hashtagButton.visualFocus ? Theme.focus : Theme.hashtagLine
-                                }
-                                onClicked: {
-                                    window.applyFilters({ hashtag: modelData })
-                                    previewDialog.close()
-                                }
-                            }
-                        }
-
-                        Repeater {
-                            model: window.app ? window.app.library.selectedTags : []
-                            delegate: PreviewTagChip {
-                                objectName: "previewTagChip"
-                                maxWidth: previewTags.width
-                                tagsLocked: !!window.app && window.app.library.tagsLocked
-                                teaches: !isAi && !!window.app && window.app.library.aiCategories.indexOf(tagName) >= 0
-                                onTagActivated: (tagName, isAi) => {
-                                    if (!window.app)
-                                        return
-                                    if (isAi)
-                                        window.app.library.setAiFilter(tagName, "")
-                                    else
-                                        window.applyFilters({ userTag: tagName })
-                                    previewDialog.close()
-                                }
-                                onConfirmRequested: tagName => {
-                                    if (window.app && window.app.library.teachTag(window.app.library.selectedKey, tagName, true)) {
-                                        previewDialog.notice = ""
-                                        previewDialog.noticeKey = previewDialog.openedKey
-                                        window.flashNotice(qsTr("#%1 분류를 배우는 중…").arg(tagName))
-                                    }
-                                }
-                                onRemoveRequested: tagName => {
-                                    if (!window.app)
-                                        return
-                                    previewDialog.notice = ""
-                                    previewDialog.noticeKey = previewDialog.openedKey
-                                    window.app.library.removeSelectedTag(tagName)
-                                }
-                            }
-                        }
-
-                        // The same height and type size as the other small buttons of the app
-                        // (it used to be a row of 22-pixel controls in the smallest type).
-                        RowLayout {
-                            objectName: "previewTagTools"
-                            spacing: Theme.gapSmall
-                            visible: !!window.app && !!window.app.library.selectedKey
-                            FlatField {
-                                id: inlineTagField
-                                objectName: "inlineTagField"
-                                readonly property string cleanTag: displayText.trim().replace(/^#+/, "").trim()
-                                implicitHeight: Theme.compactHeight
-                                Layout.preferredWidth: 132
-                                leftPadding: Theme.gap
-                                rightPadding: Theme.gap
-                                maximumLength: 50
-                                placeholderText: "새 태그"
-                                font.pixelSize: Theme.fontSmall
-                                enabled: !window.app || !window.app.library.tagsLocked
-                                Keys.onEscapePressed: event => {
-                                    clearText()
-                                    focus = false
-                                    event.accepted = true
-                                }
-                                onAccepted: {
-                                    if ((!window.app || !window.app.library.tagsLocked)
-                                            && cleanTag.length > 0 && window.app.library.addSelectedTag(cleanTag))
-                                        clearText()
-                                }
-                            }
-                            FlatButton {
-                                objectName: "inlineTagAdd"
-                                text: "+ 태그"
-                                compact: true
-                                enabled: inlineTagField.cleanTag.length > 0 && (!window.app || !window.app.library.tagsLocked)
-                                tip: window.app && window.app.library.tagsLocked ? (window.app ? window.app.library.holdReason : "") : ""
-                                onClicked: {
-                                    if (window.app && window.app.library.addSelectedTag(inlineTagField.cleanTag))
-                                        inlineTagField.clearText()
-                                }
-                            }
-                            // An AI tag the AI did not give: the person names it, and photos like this one follow.
-                            FlatButton {
-                                id: previewAiCorrect
-                                objectName: "previewAiCorrect"
-                                text: "+ AI 태그"
-                                compact: true
-                                focusPolicy: Qt.TabFocus
-                                visible: !!window.app && window.app.library.selectedMediaType === "photo"
-                                enabled: !!window.app && !window.app.library.tagsLocked
-                                tip: "AI 태그 지정 · 닮은 사진에도 적용"
-                                onClicked: {
-                                    if (!window.app)
-                                        return
-                                    previewDialog.notice = ""
-                                    previewDialog.noticeKey = previewDialog.openedKey
-                                    teachMenu.singleOnly = true
-                                    teachMenu.targetKey = window.app.library.selectedKey
-                                    teachMenu.popup(previewAiCorrect, 0, previewAiCorrect.height + 4)
-                                }
-                            }
-                        }
-                    }
                     ScrollView {
                         id: bodyScroll
                         objectName: "previewBodyScroll"
@@ -3191,6 +3096,9 @@ ApplicationWindow {
                         ScrollBar.vertical.policy: bodyText.implicitHeight > height + 2 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
                         TextArea {
                             id: bodyText
+                            objectName: "previewBodyText"
+                            persistentSelection: true
+                            onTextChanged: if (previewDialog.visible) Qt.callLater(previewDialog.revealMatch)
                             width: bodyScroll.availableWidth
                             text: window.app ? window.app.library.selectedBody : ""
                             textFormat: TextEdit.PlainText
@@ -3653,55 +3561,9 @@ ApplicationWindow {
         app: window.app
     }
 
-    FlatDialog {
-        id: aiClearConfirm
-        objectName: "aiClearConfirm"
-        parent: popupHost
-        title: "AI 태그를 초기화할까요?"
-        preferredWidth: 460
-        windowMargin: 48
-        onOpened: aiClearCancel.forceActiveFocus()
-        onAccepted: {
-            if (window.app && !window.app.library.busy) {
-                window.app.library.clearAiTags()
-                window.flashNotice("AI 자동분류 태그를 초기화하는 중입니다…")
-            }
-        }
-        onRejected: aiClearConfirm.close()
-        contentItem: Label {
-            text: "자동분류로 붙은 AI 태그만 지웁니다. 직접 추가한 태그와 사진 파일은 그대로 둡니다."
-            wrapMode: Text.Wrap
-            color: Theme.textMuted
-            textFormat: Text.PlainText
-        }
-        footer: DialogButtons {
-            FlatButton {
-                objectName: "aiClearConfirmButton"
-                text: "AI 태그 초기화"
-                tone: "primary"
-                enabled: !!window.app && !window.app.library.busy
-                tip: window.app && window.app.library.busy
-                    ? (window.app.library.holdReason || "진행 중인 작업이 끝난 뒤 초기화할 수 있습니다.") : ""
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            }
-            FlatButton {
-                id: aiClearCancel
-                objectName: "aiClearCancelButton"
-                text: "취소"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
-    }
-
     ShortcutHelp {
         id: shortcutHelp
         parent: popupHost
-    }
-
-    AiTagManagerDialog {
-        id: aiTagManagerDialog
-        parent: popupHost
-        app: window.app
     }
 
     StatisticsDialog {
@@ -3714,263 +3576,12 @@ ApplicationWindow {
             window.applyFilters({ author: author })
             window.flashNotice("@" + author + " 작성자 모아보기를 적용했습니다.")
         }
-        onAiCategorySelected: category => {
-            window.currentScreen = 1
-            if (window.app) {
-                window.app.library.setAiFilter(category, "")
-                if (window.app.library.filterAiCategory === category)
-                    window.flashNotice("AI 분류 " + category + " 모아보기를 적용했습니다.")
-            }
-        }
-        onUserTagSelected: tag => {
-            window.currentScreen = 1
-            window.applyFilters({ userTag: tag })
-            window.flashNotice("#" + tag + " 내 태그 모아보기를 적용했습니다.")
-        }
         onDuplicateSelected: {
             window.currentScreen = 1
             if (window.app && !window.app.library.filterDuplicateOnly) {
                 window.app.library.setDuplicateOnly(true)
             }
             window.flashNotice("중복 사진 모아보기를 적용했습니다.")
-        }
-    }
-
-    Popup {
-        id: teachPopup
-        objectName: "teachPopup"
-        parent: popupHost
-        modal: true
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        anchors.centerIn: parent
-        width: 340
-        height: Math.min(420, parent ? Math.max(220, parent.height - 48) : 420)
-        padding: 16
-        property string notice: ""
-        onOpened: {
-            teachNewTagField.clearText()
-            teachPopup.notice = ""
-            if (teachNewTagField.enabled)
-                teachNewTagField.forceActiveFocus()
-        }
-        background: Card {
-            topColor: Theme.dialogTop
-            bottomColor: Theme.dialog
-            border.color: Theme.lineStrong
-            glow: 0.12
-        }
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-            Label {
-                text: "선택한 사진에 이 AI 태그가 맞다고 알려 줍니다. 닮은 사진에도 적용됩니다."
-                color: Theme.text
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.gapSmall
-                FlatField {
-                    id: teachNewTagField
-                    objectName: "teachNewTagField"
-                    readonly property string cleanTag: displayText.trim().replace(/^#+/, "").trim()
-                    Layout.fillWidth: true
-                    implicitHeight: Theme.compactHeight
-                    leftPadding: Theme.gap
-                    rightPadding: Theme.gap
-                    maximumLength: 50
-                    placeholderText: "새 AI 태그 만들어 바로 지정"
-                    font.pixelSize: Theme.fontSmall
-                    enabled: !!window.app && !window.app.library.tagsLocked
-                    onTextChanged: teachPopup.notice = ""
-                    onAccepted: if (teachNewTagAdd.enabled) teachNewTagAdd.clicked()
-                }
-                FlatButton {
-                    id: teachNewTagAdd
-                    objectName: "teachNewTagAdd"
-                    text: "추가·지정"
-                    compact: true
-                    enabled: !!window.app && !window.app.library.tagsLocked && teachNewTagField.cleanTag.length > 0
-                    onClicked: {
-                        const clean = teachNewTagField.cleanTag
-                        if (!clean || !window.app)
-                            return
-                        if (window.app.library.addAiTag(clean)) {
-                            window.teachCategory(clean, true)
-                            teachNewTagField.clearText()
-                            teachPopup.close()
-                        } else {
-                            teachPopup.notice = window.app.library.status || "AI 태그를 추가하지 못했습니다."
-                        }
-                    }
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: teachPopup.notice.length > 0
-                text: teachPopup.notice
-                color: Theme.error
-                font.pixelSize: Theme.fontSmall
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-            }
-            FocusScrollView {
-                id: teachScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
-                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                ColumnLayout {
-                    width: teachScroll.availableWidth
-                    spacing: Theme.gapSmall
-                    Label {
-                        Layout.fillWidth: true
-                        visible: !window.app || window.app.library.aiCategories.length === 0
-                        text: "켜져 있는 AI 태그가 없습니다. 위에서 새 AI 태그를 만들거나 ‘AI 태그 관리…’에서 켜 주세요."
-                        color: Theme.textMuted
-                        font.pixelSize: Theme.fontSmall
-                        wrapMode: Text.Wrap
-                    }
-                    Repeater {
-                        model: window.app ? window.app.library.aiCategories : []
-                        delegate: FlatButton {
-                            required property string modelData
-                            Layout.fillWidth: true
-                            text: "#" + modelData
-                            enabled: window.app && !window.app.library.tagsLocked
-                            onClicked: {
-                                window.teachCategory(modelData, true)
-                                teachPopup.close()
-                            }
-                        }
-                    }
-                }
-            }
-            FlatButton {
-                objectName: "teachPopupRefuse"
-                Layout.fillWidth: true
-                text: "AI 태그 모두 아님"
-                tip: "보이는 AI 태그를 모두 빼고 AI 학습에 반영합니다"
-                enabled: window.app && !window.app.library.tagsLocked
-                onClicked: {
-                    window.teachCategory("", true)
-                    teachPopup.close()
-                }
-            }
-        }
-    }
-
-    FlatMenu {
-        id: aiMenu
-        objectName: "galleryAiMenu"
-        readonly property var counts: window.app ? window.app.library.aiCategoryCounts : []
-        readonly property string applied: window.app ? window.app.library.filterAiCategory : ""
-        function amount(value) { return Number(value || 0).toLocaleString(Qt.locale(), "f", 0) }
-        FlatMenuItem {
-            objectName: "galleryAiAll"
-            text: "모든 사진"
-            checkable: true
-            checked: aiMenu.applied.length === 0
-            onTriggered: {
-                if (window.app)
-                    window.app.library.setAiFilter("", "")
-                checked = Qt.binding(function() { return aiMenu.applied.length === 0 })
-            }
-        }
-        Instantiator {
-            model: aiMenu.counts
-            FlatMenuItem {
-                id: galleryAiItem
-                required property var modelData
-                objectName: "galleryAiCategory_" + (modelData.category || "")
-                text: (modelData.category || "") + "  ·  " + aiMenu.amount(modelData.count) + "장"
-                checkable: true
-                checked: aiMenu.applied === modelData.category
-                onTriggered: {
-                    if (window.app)
-                        window.app.library.setAiFilter(galleryAiItem.modelData.category, "")
-                    checked = Qt.binding(function() { return aiMenu.applied === galleryAiItem.modelData.category })
-                }
-            }
-            onObjectAdded: (index, object) => aiMenu.insertItem(index + 1, object)
-            onObjectRemoved: (index, object) => aiMenu.removeItem(object)
-        }
-        FlatMenuSeparator {}
-        FlatMenuItem {
-            objectName: "galleryAiManage"
-            text: "AI 태그 관리…"
-            onTriggered: aiTagManagerDialog.open()
-        }
-        FlatMenuItem {
-            objectName: "galleryAiClassify"
-            text: window.app && window.app.library.aiScanning ? "분류 중단" : "AI 자동분류 실행"
-            enabled: !!window.app && (window.app.library.aiScanning || !window.app.library.busy)
-            onTriggered: {
-                if (!window.app)
-                    return
-                if (window.app.library.aiScanning)
-                    window.app.library.cancelAiScan()
-                else if (window.app.library.scanAiTags())
-                    window.flashNotice("AI 자동분류 중…")
-            }
-        }
-        FlatMenuItem {
-            objectName: "galleryAiClear"
-            text: "AI 태그 초기화…"
-            enabled: !!window.app && !window.app.library.busy
-            onTriggered: aiClearConfirm.open()
-        }
-    }
-
-    FlatMenu {
-        id: teachMenu
-        objectName: "galleryTeachMenu"
-        property string targetKey: ""
-        property bool singleOnly: false
-        readonly property bool batchTarget: !singleOnly && !!window.app && window.app.library.selectionMode
-            && window.app.library.selectedCount > 1 && window.app.library.isSelected(targetKey)
-        FlatMenuItem {
-            visible: !window.app || window.app.library.aiCategories.length === 0
-            enabled: false
-            text: "켜져 있는 AI 태그가 없습니다"
-        }
-        Instantiator {
-            model: window.app ? window.app.library.aiCategories : []
-            FlatMenuItem {
-                required property string modelData
-                text: "#" + modelData
-                enabled: !!window.app && !window.app.library.tagsLocked
-                onTriggered: {
-                    if (!window.app || window.app.library.tagsLocked)
-                        return
-                    if (teachMenu.batchTarget)
-                        window.teachCategory(modelData, true)
-                    else
-                        window.app.library.teachOne(teachMenu.targetKey, modelData)
-                }
-            }
-            onObjectAdded: (index, object) => teachMenu.insertItem(index + 1, object)
-            onObjectRemoved: (index, object) => teachMenu.removeItem(object)
-        }
-        FlatMenuSeparator {}
-        FlatMenuItem {
-            text: "AI 태그 모두 아님"
-            enabled: !!window.app && !window.app.library.tagsLocked
-            onTriggered: {
-                if (!window.app || window.app.library.tagsLocked)
-                    return
-                if (teachMenu.batchTarget)
-                    window.teachCategory("", true)
-                else
-                    window.app.library.teachOne(teachMenu.targetKey, "")
-            }
-        }
-        FlatMenuItem {
-            text: "AI 태그 관리…"
-            onTriggered: aiTagManagerDialog.open()
         }
     }
 
@@ -3995,16 +3606,6 @@ ApplicationWindow {
         id: savedSearchDialog
         parent: popupHost
         app: window.app
-    }
-
-    BatchTagDialog {
-        id: tagBatchPopup
-        objectName: "tagBatchPopup"
-        inputObjectName: "batchTagInput"
-        parent: popupHost
-        locked: !!window.app && window.app.library.tagsLocked
-        lockTip: window.app && window.app.library.tagsLocked ? window.app.library.holdReason : ""
-        onSubmitRequested: tag => tagBatchPopup.submitTo(window.app ? window.app.library : null, tag)
     }
 
     SaveReviewDialog {
@@ -4099,12 +3700,6 @@ ApplicationWindow {
                 runHistoryDialog.close()
                 statisticsDialog.close()
                 shortcutHelp.close()
-                tagBatchPopup.close()
-                aiClearConfirm.close()
-                aiTagManagerDialog.close()
-                teachPopup.close()
-                teachMenu.close()
-                aiMenu.close()
                 storageDialog.close()
                 repairDialog.close()
                 folderDialog.close()

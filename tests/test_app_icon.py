@@ -78,14 +78,17 @@ class AppIconTests(unittest.TestCase):
                 with image.ico.getimage(size) as rendered:
                     self.assertEqual(rendered.getpixel((0, 0))[3], 0)
 
-    def test_the_dark_square_fills_the_icon_and_the_heart_keeps_its_original_proportions(self):
+    def test_cobalt_icon_keeps_the_white_heart_centered_and_filled(self):
         with Image.open(ICONS / "luvbox.png") as image:
-            self.assertEqual(image.getpixel((0, image.height // 2)), (18, 18, 18, 255))
-            self.assertEqual(image.getpixel((image.width - 1, image.height // 2)), (18, 18, 18, 255))
+            self.assertEqual(image.getpixel((0, image.height // 2)), (39, 87, 194, 255))
+            self.assertEqual(image.getpixel((image.width - 1, image.height // 2)), (39, 87, 194, 255))
             pixels = [(x, y) for y in range(image.height) for x in range(image.width)
-                      if self.is_heart_red(image.getpixel((x, y)))]
+                      if self.is_heart_white(image.getpixel((x, y)))]
             width = max(x for x, _ in pixels) - min(x for x, _ in pixels) + 1
-            self.assertIn(width, range(93, 100))
+            self.assertIn(width, range(148, 153))
+            self.assertGreaterEqual(len(pixels), 12000)
+            for values in zip(*pixels):
+                self.assertLessEqual(abs(max(values) + min(values) - 255), 2)
 
     def test_heart_is_visible_at_tray_and_extension_toolbar_size(self):
         paths = [ROOT / "assets" / "browser-extension" / browser / "icons" / "icon-16.png"
@@ -100,14 +103,13 @@ class AppIconTests(unittest.TestCase):
     def assert_heart_visible(self, image):
         self.assertEqual(image.getpixel((0, image.height // 2))[3], 255)
         pixels = [(x, y) for y in range(image.height) for x in range(image.width)
-                  if self.is_heart_red(image.getpixel((x, y)))]
-        self.assertGreaterEqual(len(pixels), 8)
-        self.assertLessEqual(max(x for x, _ in pixels) - min(x for x, _ in pixels) + 1, 8)
+                  if self.is_heart_white(image.getpixel((x, y)))]
+        self.assertGreaterEqual(len(pixels), 32)
+        self.assertLessEqual(max(x for x, _ in pixels) - min(x for x, _ in pixels) + 1, 10)
 
     @staticmethod
-    def is_heart_red(color):
-        red, green, _blue, alpha = color
-        return red >= 100 and green < red * 0.67 and alpha > 100
+    def is_heart_white(color):
+        return min(color) >= 192
 
 
 if __name__ == "__main__":

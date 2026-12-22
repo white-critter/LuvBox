@@ -114,8 +114,7 @@ class SaveFailureTests(unittest.TestCase):
     def daily(self, rows):
         """The scheduled task's own run_saved, over these likes; yields the failure dialog mock."""
         settings = {"account": "MyAccount", "output_dir": str(self.output), "folder_mode": "author",
-                    "include_videos": False, "include_gifs": False, "separate_accounts": True,
-                    "auto_classify": False}
+                    "include_videos": False, "include_gifs": False, "separate_accounts": True}
         with patch("luvbox.scheduled.load_settings", return_value=settings), \
                 patch("luvbox.scheduled.log_directory", return_value=self.base / "logs"), \
                 patch("luvbox.scheduled.last_run_path", return_value=self.base / "last-scheduled.json"), \

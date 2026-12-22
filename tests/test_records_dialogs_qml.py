@@ -235,7 +235,7 @@ def scene():
 
             # There is no management screen or menu any more.
             assert window.findChild(QObject, "managementNavigation") is None
-            assert not any(text in ("관리", "삭제 이력", "통계") for text in visible_texts()), visible_texts()
+            assert not any(text in ("관리", "삭제 이력") for text in visible_texts()), visible_texts()
             # The save screen points at media that were not saved, and says what its counters count.
             summary = find("saveUnsavedSummary")
             assert summary.property("visible"), "unsaved summary"
@@ -330,16 +330,16 @@ def scene():
             QTest.qWait(80)
 
             # Settings → advanced reaches automatic save, run history and unsaved media.
-            click_text("설정")
+            click("settingsButton")
             preferences = find("preferencesDialog")
             wait(lambda: preferences.property("visible"), "settings open")
-            automatic = find("autoClassifySwitch")
-            reveal(automatic)
-            automatic.forceActiveFocus()
+            save_gifs = find("saveGifsSwitch")
+            reveal(save_gifs)
+            save_gifs.forceActiveFocus()
             QTest.qWait(100)
-            old_value = automatic.property("checked")
+            old_value = save_gifs.property("checked")
             scroll = find("preferencesScroll").property("contentItem")
-            geometry = (preferences.property("height"), automatic.mapToScene(QPointF()), scroll.property("contentY"))
+            geometry = (preferences.property("height"), save_gifs.mapToScene(QPointF()), scroll.property("contentY"))
             update = controller._settings.update
             release = Event()
 
@@ -351,13 +351,13 @@ def scene():
             with (patch.object(controller._settings, "update", side_effect=slow_update),
                   patch.object(controller._accounts, "_identity", {"handle": "offline", "user_id": "100"})):
                 try:
-                    click(automatic)
+                    click(save_gifs)
                     QTest.qWait(160)
                     assert controller.busy and not controller.operationBusy
-                    assert automatic.property("checked") != old_value and automatic.property("enabled")
+                    assert save_gifs.property("checked") != old_value and save_gifs.property("enabled")
                     assert not find("preferencesBusyNote").property("visible")
                     assert not find("saveReadinessHint").property("visible")
-                    assert geometry == (preferences.property("height"), automatic.mapToScene(QPointF()),
+                    assert geometry == (preferences.property("height"), save_gifs.mapToScene(QPointF()),
                                         scroll.property("contentY"))
                 finally:
                     release.set()
@@ -371,7 +371,9 @@ def scene():
                 assert find(name).property("visible"), name
             # Settings and gallery count the two failed saves and one missing file, excluding deliberate skips.
             assert find("preferencesUnsavedButton").property("text") == "저장 못 한 미디어 (3)"
-            assert find("galleryUnsavedButton").property("text") == "저장 못 한 미디어 3"
+            assert find("galleryUnsavedButton").property("text") == "저장 못 한 미디어"
+            assert find("galleryUnsavedButton").property("badge") == "3"
+            assert find("galleryUnsavedButton").property("description") == "저장 못 한 미디어 3개"
             assert "예약이 없어요" in find("preferencesScheduleSummary").property("text")
             shot(f"{tag}-settings-advanced")
             # While a save runs the records stay readable; only the changeable options are locked.
@@ -492,7 +494,7 @@ def scene():
             assert any("설정 › 고급에서 크기 제한을 올린 뒤" in text for text in texts), texts
             assert all(not row["preview"] for row in controller.records.unsavedRows)
             # The page uses the window, not a small box in it.
-            assert page.width() >= width - 60 and page.height() >= height - 140, (page.width(), page.height())
+            assert page.width() >= width - window.property("sideWidth") - 60 and page.height() >= height - 140, (page.width(), page.height())
             assert find("unsavedViewFailed").property("text") == "저장하지 못함 (2)"
             assert find("unsavedViewMissing").property("text") == "없어진 파일 (1)"
             assert find("unsavedViewExcluded").property("text") == "직접 제외 (1)"
@@ -563,7 +565,7 @@ def scene():
             wait(lambda: not controller.busy, "limit saved")
             window.setProperty("currentScreen", 1)
             chip = find("galleryUnsavedButton")
-            wait(lambda: chip.property("visible") and chip.property("text") == "저장 못 한 미디어 3", "gallery button")
+            wait(lambda: chip.property("visible") and chip.property("badge") == "3", "gallery button")
             click(chip)
             wait(lambda: window.property("currentScreen") == 2 and controller.records.unsavedView == "unsaved"
                  and controller.records.retryableCount == 2 and not controller.records.unsavedBusy, "both retryable")
@@ -592,7 +594,7 @@ def scene():
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: window.property("currentScreen") == 1, "back to the gallery")
             window.setProperty("currentScreen", 0)
-            click_text("설정")
+            click("settingsButton")
             wait(lambda: preferences.property("visible"), "settings for the schedule")
 
             # Automatic save is a dialog of the settings now; a confirmation still guards a change.

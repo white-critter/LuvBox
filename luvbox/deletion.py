@@ -21,7 +21,7 @@ class _DeletionMessageError(ValueError):
 
 _NO_OTHER_COPY = "같은 내용의 다른 파일이 남는지 확인하지 못해 그대로 두었습니다."
 _NEAR_ONLY = ("‘비슷한 사진도 검사’로 묶인 사진은 내용이 완전히 같은 파일이 남을 때만 사본으로 보냅니다. "
-              "‘비슷함’ 사진은 ‘비슷함 차례로 비교’를 누르면 남길 사진과 나란히 비교한 뒤 한 장씩 보낼 수 있습니다.")
+              "‘비슷함’ 사진은 ‘비슷한 사진 비교’를 누르면 남길 사진과 나란히 비교한 뒤 한 장씩 보낼 수 있습니다.")
 _ALIKE_NOT_KEPT = "남길 사진이 그대로 있고 같은 사진인지 다시 확인하지 못해 그대로 두었습니다."
 _CLOUD_ONLY = "클라우드에만 있는 파일은 옮기지 않습니다. 파일을 이 PC에 내려받은 뒤 다시 시도해 주세요."
 
@@ -43,7 +43,7 @@ def _same_content(first: Path, second: Path) -> bool:
 _ORIGINAL_SAME_CONTENT = _same_content
 
 
-def kept_copy(store: HistoryStore, path: str, signature, keepers) -> str:
+def kept_copy(store: HistoryStore, path: str, signature, keepers, *, stop=None) -> str:
     """A different file with the same bytes that exists right now, or ''.
 
     A file sent away as "a copy" must leave such a file behind. Another record
@@ -53,8 +53,10 @@ def kept_copy(store: HistoryStore, path: str, signature, keepers) -> str:
     from .duplicates import compute_file_hash
 
     own = os.path.normcase(os.path.realpath(path))
-    matching = []
+    own_hash = ""
     for keeper in keepers if isinstance(keepers, (list, tuple)) else ():
+        if stop is not None and stop.is_set():
+            return ""
         try:
             if not isinstance(keeper, str) or not keeper or not store.is_media_path(keeper):
                 continue
@@ -65,31 +67,19 @@ def kept_copy(store: HistoryStore, path: str, signature, keepers) -> str:
                 continue
             if other[1] and signature[1] and other[:2] == tuple(signature[:2]):
                 continue                            # the same file number on the same volume
-            matching.append((keeper, other))
-        except (OSError, ValueError, TypeError):
-            continue
-    if not matching:
-        return ""
-    if _same_content is not _ORIGINAL_SAME_CONTENT or len(matching) == 1:
-        for keeper, other in matching:
-            try:
-                if file_signature(path) != tuple(signature):
-                    return ""                       # the file to move changed meanwhile
-                if _same_content(Path(path), Path(keeper)) and file_signature(keeper) == other:
-                    return keeper
-            except (OSError, ValueError, TypeError):
-                continue
-        return ""
-    own_hash = ""
-    for keeper, other in matching:
-        try:
             if file_signature(path) != tuple(signature):
-                return ""                           # the file to move changed meanwhile
-            if not own_hash:
-                own_hash = compute_file_hash(Path(path))
+                return ""
+            if len(keepers) == 1 or _same_content is not _ORIGINAL_SAME_CONTENT:
+                same = _same_content(Path(path), Path(keeper))
+            else:
+                # Reuse this read only during the current decision. Do not inspect
+                # thousands of other paths once a live matching file is found.
+                if not own_hash:
+                    own_hash = compute_file_hash(Path(path))
                 if not own_hash or file_signature(path) != tuple(signature):
                     return ""
-            if own_hash == compute_file_hash(Path(keeper)) and file_signature(keeper) == other:
+                same = own_hash == compute_file_hash(Path(keeper))
+            if same and file_signature(keeper) == other and file_signature(path) == tuple(signature):
                 return keeper
         except (OSError, ValueError, TypeError):
             continue
@@ -318,7 +308,9 @@ def run_deletion(location: StoragePaths | Path, rows: list[dict], keep_deleted: 
                     processed += 1
                     progress(f"{Path(path).name}: {_ALIKE_NOT_KEPT}")
                     continue
-            elif "_copy_keepers" in row and not kept_copy(store, path, signature, row.get("_copy_keepers")):
+            elif "_copy_keepers" in row and not kept_copy(store, path, signature, row.get("_copy_keepers"), stop=stop):
+                if stop.is_set():
+                    break
                 # Nothing is recorded: the file and its records stay as they are.
                 result["protected"] += 1
                 near_kept = near_kept or row.get("_copy_rule") == "near"

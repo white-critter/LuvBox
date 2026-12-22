@@ -246,7 +246,7 @@ def scene(shots=None):
         similar = every("duplicateTile", near_card)[2]
         assert attached(similar, "Accessible.name").startswith("비슷한 사진 "), attached(similar, "Accessible.name")
         tip = every("duplicateRole", near_card)[2].property("tip")
-        assert "크기·화질" in tip and "‘비교’" in tip, tip
+        assert "작은 글씨나 무늬가 다를 수 있습니다" in tip and "‘비교’" in tip, tip
         shot("1-near-and-exact-groups")
 
         # The badge of the similar photo says why when the pointer rests on it, instead of the tile's line.
@@ -298,7 +298,7 @@ def scene(shots=None):
         wait(lambda: confirmation.property("visible"), "delete confirmation")
         summary = find("deleteSummaryText").property("text")
         assert "같은 파일이 남는 경우에만" in summary, summary
-        assert "‘비슷함’ 1장은 그대로 둡니다. ‘비슷함 차례로 비교’로 한 장씩 보낼 수 있습니다." in summary, summary
+        assert "‘비슷함’ 1장은 그대로 둡니다. ‘비슷한 사진 비교’로 한 장씩 보낼 수 있습니다." in summary, summary
         shot("4-confirmation")
         click("confirmRecycle")
         wait(lambda: not controller.management.mutating and not model.busy and not library.duplicatesSettling

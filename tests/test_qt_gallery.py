@@ -546,6 +546,26 @@ class SafeThumbnailProviderTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertFalse(results[0].isNull())
 
+    def test_link_detected_after_decode_discards_the_result_without_link_creation_privileges(self):
+        redirected = Event()
+        original = Path.is_symlink
+
+        def after_decode(path):
+            return redirected.is_set() if path == self.path else original(path)
+
+        def decoder(path, dimensions):
+            result = thumbnail(path, dimensions)
+            redirected.set()
+            return result
+
+        provider = SafeThumbnailProvider(decoder=decoder)
+        self.addCleanup(provider.close)
+        provider.register("photo", self.path)
+        with patch.object(Path, "is_symlink", after_decode):
+            self.assertTrue(self.request(provider=provider).isNull())
+        self.assertTrue(redirected.is_set())
+        self.assertEqual(provider.snapshot()["cache_count"], 0)
+
     def test_file_redirected_during_decode_is_not_returned_or_cached(self):
         original = self.path.with_name("original.png")
         supported = self.folder / "link-probe.png"

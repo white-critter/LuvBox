@@ -94,9 +94,8 @@ class MovedFolderTests(unittest.TestCase):
 
     def test_the_photos_stay_connected_and_what_was_marked_after_the_last_save_comes_along(self):
         self.library()
-        # After the last save: a tag, one more favourite, and one favourite taken back.
+        # After the last save: one more favourite and one favourite taken back.
         with self.store(self.output) as store:
-            store.add_tag("flat", "1002", 1, "photo", "keep")
             store.toggle_favorite("flat", "1003", 1, "photo")
             store.toggle_favorite("flat", "1001", 1, "photo")
         moved = self.move()
@@ -110,7 +109,6 @@ class MovedFolderTests(unittest.TestCase):
             rows = store.records()
             self.assertEqual(len(rows), 17)                               # 12 files, 5 of them twice
             self.assertTrue(all(Path(row["path"]).is_relative_to(moved) for row in rows))
-            self.assertEqual([(row["tag"], row["count"]) for row in store.user_tags()], [("keep", 1)])
             favourites = {row["tweet_id"] for row in store.records() if store.is_favorite(
                 row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])}
             self.assertEqual(favourites, {"1000", "1003"})
@@ -133,7 +131,6 @@ class MovedFolderTests(unittest.TestCase):
             store.import_legacy(refresh=True)
         migrate_records(resolve_storage(older, "myaccount"), resolve_storage(self.output, "myaccount"))
         with self.store(self.output) as store:
-            store.add_tag("flat", "1002", 1, "photo", "keep")
             store.toggle_favorite("flat", "1003", 1, "photo")
             store.toggle_favorite("flat", "1001", 1, "photo")
         moved = self.move()
@@ -144,22 +141,16 @@ class MovedFolderTests(unittest.TestCase):
         self.assertIn("options", prepared)
         self.assertEqual(self.gallery(moved), (13, 12, 1, 2))
         with self.store(moved) as store:
-            self.assertEqual([(row["tag"], row["count"]) for row in store.user_tags()], [("keep", 1)])
             favourites = {row["tweet_id"] for row in store.records() if store.is_favorite(
                 row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])}
             self.assertEqual(favourites, {"1000", "1003"})
 
     def test_marks_added_and_removed_in_both_locations_survive(self):
         options = self.library()
-        with self.store(self.output) as store:
-            self.assertTrue(store.add_tag("flat", "1005", 1, "photo", "remove-old"))
-            self.assertTrue(store.add_tag("flat", "1006", 1, "photo", "remove-new"))
         self.save(replace(options, scan_mode="quick"))
         with self.store(self.output) as store:
             self.assertFalse(store.toggle_favorite("flat", "1001", 1, "photo"))
             self.assertTrue(store.toggle_favorite("flat", "1003", 1, "photo"))
-            self.assertTrue(store.remove_tag("flat", "1005", 1, "photo", "remove-old"))
-            self.assertTrue(store.add_tag("flat", "1002", 1, "photo", "old-side"))
 
         moved = self.move()
         with self.store(moved) as store:
@@ -170,13 +161,10 @@ class MovedFolderTests(unittest.TestCase):
                                       separate_accounts=False))
         self.assertFalse(repository.toggle_favorite("g1_flat_1000_1_photo", 1))
         self.assertTrue(repository.toggle_favorite("g1_flat_1004_1_photo", 1))
-        self.assertTrue(repository.remove_tag("g1_flat_1006_1_photo", 1, "remove-new"))
-        self.assertTrue(repository.add_tag("g1_flat_1004_1_photo", 1, "new-side"))
 
         self.assertIn("options", self.chosen(moved, {"relocate"}))
         self.assertEqual(self.gallery(moved), (12, 12, 0, 2))
         with self.store(moved) as store:
-            self.assertEqual({row["tag"] for row in store.user_tags()}, {"old-side", "new-side"})
             favourites = {row["tweet_id"] for row in store.records() if store.is_favorite(
                 row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])}
             self.assertEqual(favourites, {"1003", "1004"})
@@ -218,36 +206,6 @@ class MovedFolderTests(unittest.TestCase):
         self.assertIn("options", self.chosen(other, {"relocate"}))
         with self.store(other) as store:
             self.assertEqual([row["tweet_id"] for row in store.records()], ["2000"])
-
-    def test_adopt_moved_folder_ignores_ai_guesses_keeps_user_source_and_newer_feedback(self):
-        self.library()
-        with self.store(self.output) as store:
-            store.add_tag("flat", "1001", 1, "photo", "고양이")
-            store.set_tag_feedback([("flat", "1002", 1, "photo")], "인물", True)
-            store._db.execute(
-                "UPDATE ai_tag_feedback SET updated_at='2099-01-01T00:00:00' WHERE tweet_id='1002' AND tag='인물'"
-            )
-            store._db.commit()
-        moved = self.move()
-        with self.store(moved) as store:
-            store.replace_ai_tags([("flat", "1003", 1, "photo", ["동물"])])
-            store._db.execute(
-                "INSERT INTO media_tags(folder_mode,tweet_id,num,media_type,tag,source,created_at) "
-                "VALUES ('flat','1001',1,'photo','고양이','confirmed','2099-01-01') "
-                "ON CONFLICT(folder_mode,tweet_id,num,media_type,tag) DO UPDATE SET source='confirmed'"
-            )
-            store.set_tag_feedback([("flat", "1002", 1, "photo")], "인물", False)
-            store._db.execute(
-                "UPDATE ai_tag_feedback SET updated_at='2020-01-01T00:00:00' WHERE tweet_id='1002' AND tag='인물'"
-            )
-            store._db.commit()
-        self.assertIn("options", self.chosen(moved, {"relocate"}))
-        with self.store(moved) as store:
-            self.assertEqual(store.ai_tags_of("flat", "1003", 1, "photo"), [])
-            tags_1001 = store.item_tags("flat", "1001", 1, "photo")
-            self.assertEqual([t["source"] for t in tags_1001 if t["tag"] == "고양이"], ["user"])
-            self.assertEqual(store.tag_feedback([("flat", "1002", 1, "photo")])[("flat", "1002", 1, "photo")]["인물"], 1)
-
 
 if __name__ == "__main__":
     unittest.main()

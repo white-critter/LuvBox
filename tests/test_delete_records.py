@@ -63,7 +63,7 @@ class DeleteRecordTests(unittest.TestCase):
 
     def test_verified_success_updates_actual_counts_but_preserves_history(self):
         row = self.media()
-        self.store.record_tweets([("100", "preserved tweet", ["tag"])])
+        self.store.record_tweets([("100", "preserved tweet")])
         run = self.store.start_run("flat")
         self.store.finish_run(run, "finished", saved=1)
         ident = self.begin(row)
@@ -219,6 +219,7 @@ class DeleteRecordTests(unittest.TestCase):
         removed, retained, manually_missing = self.media(), self.media("200"), self.media("300")
         ident = self.begin(removed)
         self.store.finish_deletion(ident, "recycled", recycle_path=self.recycle(removed))
+        self.assertTrue(Path(retained["path"]).is_file())
         Path(manually_missing["path"]).unlink()
         self.store.import_legacy(refresh=True)
         visible = self.store.record_page(page_size=1, include_deleted=False)

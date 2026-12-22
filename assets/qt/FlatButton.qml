@@ -12,6 +12,7 @@ import QtQuick.Controls
 //   soft     an action worth noticing on a screen whose main action is another one
 Button {
     id: control
+    property string glyph: ""
     property string tone: "quiet"
     // The full-width main action of a page is taller than buttons in a row.
     property bool large: false
@@ -19,6 +20,7 @@ Button {
     property bool compact: false
     // A chip whose filter is applied without the button itself being checkable.
     property bool chosen: false
+    property bool understated: false
     // False for a chip that only opens something: being open is not a filter being on.
     property bool checkLights: true
     readonly property bool lit: tone === "soft" || (tone === "chip" && ((checked && checkLights) || chosen))
@@ -62,8 +64,8 @@ Button {
     background: Rectangle {
         id: face
         readonly property bool primary: control.tone === "primary"
-        radius: control.tone === "chip" ? height / 2 : Theme.radiusControl
-        border.width: control.visualFocus ? 2 : (control.tone === "chip" || control.tone === "soft" ? 1 : 0)
+        radius: Theme.radiusControl
+        border.width: control.visualFocus ? 2 : control.understated ? 0 : (control.tone === "chip" || control.tone === "soft" ? 1 : 0)
         border.color: control.visualFocus ? Theme.focus : (control.lit ? Theme.accentLine : Theme.line)
         // The main action is lit from above, like the heart on the startup screen.
         gradient: primary && control.enabled && !control.down ? primaryLight : null
@@ -78,7 +80,7 @@ Button {
                     return Theme.fieldDisabled
                 if (control.lit)
                     return control.hovered ? Theme.accentSoftHover : Theme.accentSoft
-                return control.down || control.hovered ? Theme.raised : Theme.field
+                return control.down || control.hovered ? Theme.hover : control.understated ? "transparent" : Theme.field
             }
             if (control.tone === "nav") {
                 if (control.down)
@@ -106,7 +108,7 @@ Button {
         // Two soft rings of red light around the main action and around a filter that is on.
         // The main action's rings are narrower and fainter: it is already the brightest thing on the page.
         Repeater {
-            model: (face.primary || control.lit) && control.enabled ? 2 : 0
+            model: (face.primary || control.lit) && !control.understated && control.enabled ? 2 : 0
             Rectangle {
                 required property int index
                 readonly property int step: face.primary ? Theme.mainGlowStep : 3
@@ -155,23 +157,35 @@ Button {
             onPaint: {
                 const ctx = getContext("2d")
                 ctx.reset()
-                ctx.moveTo(0, 1)
-                ctx.lineTo(width, 1)
-                ctx.lineTo(width / 2, height)
-                ctx.closePath()
-                ctx.fillStyle = stroke
-                ctx.fill()
+                ctx.beginPath()
+                ctx.moveTo(1, 1)
+                ctx.lineTo(width / 2, height - 1)
+                ctx.lineTo(width - 1, 1)
+                ctx.lineWidth = 1.25
+                ctx.lineJoin = "round"
+                ctx.strokeStyle = stroke
+                ctx.stroke()
             }
         }
     }
     contentItem: Text {
         id: label
+        leftPadding: control.glyph.length ? 22 : 0
+        Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: control.glyph
+            color: label.color
+            font.family: Theme.iconFamily
+            font.pixelSize: Theme.fontBody
+            visible: text.length > 0
+        }
         text: control.text
         textFormat: Text.PlainText
         font: control.font
         color: {
             if (!control.enabled)
-                return Theme.textDisabled
+                return control.tone === "primary" ? Theme.textMuted : Theme.textDisabled
             if (control.tone === "primary")
                 return "white"
             if (control.tone === "danger")

@@ -5,16 +5,17 @@ import QtQuick.Window
 
 ComboBox {
     id: control
+    property string glyph: ""
     readonly property var hostWindow: Window.window
     readonly property Item windowFocusItem: Window.activeFocusItem
     property int minimumPopupWidth: 0
     // A dim word in front of the choice ("정렬  최근 저장"), for lists whose
     // choices do not say what they are a choice of.
     property string label: ""
-    // A filter chip: pill-shaped, and lit while `chosen`.
+    // A filter chip: lit while `chosen`.
     property bool chip: false
     property bool chosen: false
-    readonly property real labelWidth: label.length ? prefix.implicitWidth + 8 : 0
+    readonly property real labelWidth: label.length || glyph.length ? prefix.implicitWidth + 8 : 0
     // Esc on the closed list hands the keys to this item (the gallery's lists: to the grid).
     property Item escapeFocus: null
     // Letters typed quickly one after another find a row together ("bo" finds "@bob"), and
@@ -115,15 +116,15 @@ ComboBox {
     }
 
     background: Rectangle {
-        radius: control.chip ? height / 2 : Theme.radiusControl
+        radius: Theme.radiusControl
         color: {
             if (!control.enabled)
                 return Theme.fieldDisabled
             if (control.chip && control.chosen)
                 return control.hovered ? Theme.accentSoftHover : Theme.accentSoft
-            return control.chip && (control.hovered || control.popup.visible) ? Theme.raised : Theme.field
+            return control.chip ? ((control.hovered || control.popup.visible) ? Theme.hover : "transparent") : Theme.field
         }
-        border.width: control.visualFocus ? 2 : 1
+        border.width: control.visualFocus ? 2 : control.chip ? 0 : 1
         border.color: {
             if (control.visualFocus)
                 return Theme.focus
@@ -137,12 +138,13 @@ ComboBox {
         implicitWidth: control.labelWidth + value.implicitWidth
         Text {
             id: prefix
-            visible: control.label.length > 0
+            visible: control.label.length > 0 || control.glyph.length > 0
             anchors.verticalCenter: parent.verticalCenter
-            text: control.label
+            text: control.glyph || control.label
             textFormat: Text.PlainText
-            font: control.font
-            color: control.enabled ? Theme.textFaint : Theme.textDisabled
+            font.family: control.glyph ? Theme.iconFamily : control.font.family
+            font.pixelSize: control.font.pixelSize
+            color: !control.enabled ? Theme.textDisabled : control.glyph ? Theme.text : Theme.textFaint
         }
         Text {
             id: value
@@ -164,6 +166,7 @@ ComboBox {
 
     indicator: Canvas {
         id: canvasIndicator
+        rotation: control.popup.visible ? 180 : 0
         width: 10
         height: 6
         x: control.width - width - 14
@@ -174,12 +177,14 @@ ComboBox {
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            ctx.moveTo(0, 1)
-            ctx.lineTo(width, 1)
-            ctx.lineTo(width / 2, height)
-            ctx.closePath()
-            ctx.fillStyle = stroke
-            ctx.fill()
+            ctx.beginPath()
+            ctx.moveTo(1, 1)
+            ctx.lineTo(width / 2, height - 1)
+            ctx.lineTo(width - 1, 1)
+            ctx.lineWidth = 1.25
+            ctx.lineJoin = "round"
+            ctx.strokeStyle = stroke
+            ctx.stroke()
         }
     }
 

@@ -250,6 +250,38 @@ def scene(shots=None):
         assert "완전히 같은 사진 5장" in library.status, library.status
         shot("1-exact-groups")
 
+        # Keyboard and mouse operate on the focused star without adding the tile
+        # to the recycle selection. Check both stars when a group already has one.
+        def star_at(index, keyboard, count):
+            target = every("duplicateTile")[index]
+            target.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+            star = target.findChild(QObject, "duplicateFavorite")
+            wait(lambda: star.isVisible() and star.property("enabled"), "star is available on focus")
+            if keyboard:
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QCoreApplication.postEvent(window, QKeyEvent(kind, Qt.Key.Key_F, Qt.KeyboardModifier.NoModifier))
+            else:
+                press(star)
+            wait(lambda: not model.busy and not library.duplicatesSettling and len(every("duplicateTile")) == 5
+                 and sum(item["favorite"] for item in library.duplicateGroups[0]["items"]) == count,
+                 "star updated on the first card")
+            assert library.selectedCount == 0
+
+        star_at(0, True, 1)
+        press(every("duplicateTile")[1])
+        wait(lambda: library.selectedCount == 1, "pick before starring")
+        star_at(1, False, 2)
+        assert "즐겨찾기 1장 제외" in library.duplicateSummary
+        assert every("duplicateGroupSelect")[0].property("text") == "사본 1장 선택"
+        library.selectLoaded()
+        assert library.selectedCount == 2
+        assert not any(library.isSelected(item["key"]) for group in library.duplicateGroups
+                       for item in group["items"] if item["favorite"])
+        library.clearSelection()
+        star_at(1, True, 1)
+        star_at(0, False, 0)
+        assert "즐겨찾기" not in library.duplicateSummary
+
         # At the largest photo size, a group can be taller than the list. Tab and
         # Shift+Tab must reveal the focused photo inside that group.
         window.resize(680, 480)
@@ -366,7 +398,7 @@ def scene(shots=None):
         resized = [group for group in library.duplicateGroups
                    if {item["key"].split("_")[2] for item in group["items"]} == {"301", "302"}]
         assert resized and resized[0]["items"][0]["key"].split("_")[2] == "301", "the larger file is kept"
-        assert "크기·화질만 다른 것 포함" in library.status
+        assert "중복 후보 4장을 찾았습니다." in library.status
         shot("3-near-groups")
 
         # "중복 아님": the group leaves the view, stays out after another scan, and can be taken back.
@@ -385,7 +417,7 @@ def scene(shots=None):
         assert all(path.exists() for path in files.values() if path.name not in {"user_101_1.jpg", "user_102_1.jpg"})
         shot("4-marked-not-duplicates")
         click("galleryScanDuplicates")
-        wait(lambda: not library.busy and "같은 사진" in library.status and not model.busy and model.count == 2
+        wait(lambda: not library.busy and "중복 후보 2장" in library.status and not model.busy and model.count == 2
              and library.duplicateCount == 2, "another scan leaves the marked group out")
         assert {item["key"].split("_")[2] for group in library.duplicateGroups for item in group["items"]} == left
         click("galleryUndoDistinct")

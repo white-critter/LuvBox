@@ -39,7 +39,7 @@ class MovedPhotoTests(unittest.TestCase):
                 selected, _ = relink.compare(store, self.key, self.moved_path)
                 self.assertEqual(selected.path, self.moved_path)
 
-    def test_direct_pick_and_undo_restore_exact_paths_tags_and_cached_hashes(self):
+    def test_direct_pick_and_undo_restore_exact_paths_favorites_and_cached_hashes(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             self.moved(store)
             altered = self.moved_path.rename(self.moved_path.with_name("2026_1.png"))
@@ -108,14 +108,13 @@ class MovedPhotoTests(unittest.TestCase):
                     self.assertEqual(relink.search(store, self.key), ([], False))
                 decode.assert_not_called()
 
-    def test_undo_restores_multiple_layouts_and_distinct_tags(self):
+    def test_undo_restores_multiple_layouts_and_favorites(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             self.moved(store)
             self.source.write_bytes(self.original)
             second = self.moved_path.with_name("다른 위치.png")
             second.write_bytes(self.original)
             store.record_media("author", dict(tweet_id="10", num=1, type="photo"), second)
-            store.add_tag("author", *self.key, "휴가")
             self.source.unlink()
             second.unlink()
             before = relink._state(store, self.key)
@@ -123,7 +122,6 @@ class MovedPhotoTests(unittest.TestCase):
             change = relink.connect(store, item)
             self.assertEqual(sum(bool(row["path"]) for row in change.after["media"]), 1)
             current = next(row["folder_mode"] for row in change.after["media"] if row["path"])
-            self.assertEqual({r["tag"] for r in store.item_tags(current, *self.key)}, {"여행", "휴가"})
             self.assertTrue(any(r["folder_mode"] == current for r in change.after["favorites"]))
             self.assertFalse(store._lost_targets([self.key]))
             relink.undo(store, change)
@@ -140,11 +138,10 @@ class MovedPhotoTests(unittest.TestCase):
             with self.assertRaises(HistoryError):
                 relink.undo(store, change)
             self.source.unlink()
-            store.add_tag("flat", *self.key, "추가")
+            self.assertFalse(store.toggle_favorite("flat", *self.key))
             with self.assertRaises(HistoryError):
                 relink.undo(store, change)
             self.assertFalse(store._lost_targets([self.key]))
-            self.assertIn("추가", [row["tag"] for row in store.item_tags("flat", *self.key)])
 
 
 class QueueTests(unittest.TestCase):

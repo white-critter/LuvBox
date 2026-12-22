@@ -1,14 +1,11 @@
-"""A favorite in the duplicate view and a tag on a selection leave the gallery where it was.
+"""A favorite in the duplicate view and a theme change preserve the gallery position.
 
 Favoriting a photo decides which photo of its group is kept, and the strip above the
 cards says so; the person does it from the preview, deep in a long list of groups. The
 cards are redrawn in place, the preview stays on the photo just favorited, and the photos
 picked in other groups stay picked.
 
-Adding a tag to a selection does not change which photos the gallery lists, so the list
-is not read again: the scroll, the selection and the confirmation stay. Only a tag named
-like the AI category the list is filtered on can change it (the photo's AI label becomes
-the person's own tag), and only then is the list read again.
+Changing the palette must keep selection, scroll and the highlighted file intact.
 """
 
 from importlib.util import find_spec
@@ -150,7 +147,6 @@ def favorite_scene():
         folder = resources.enter_context(tempfile.TemporaryDirectory(prefix="luvbox-favorite-place-"))
         resources.enter_context(patch.dict(os.environ, {"LOCALAPPDATA": folder}))
         resources.enter_context(patch("luvbox.qt_schedule.task_status", return_value={"registered": False}))
-        resources.enter_context(patch("luvbox.clip_model.model_file_present", return_value=False))
         resources.enter_context(patch(
             "luvbox.qt_library.GalleryModel",
             side_effect=lambda reader, **options: GalleryModel(reader, batch_size=BATCH, **options)))
@@ -355,7 +351,7 @@ def favorite_scene():
         resources.close()
 
 
-def tag_scene():
+def theme_scene():
     from contextlib import ExitStack, closing
     from datetime import datetime, timedelta, timezone
     from unittest.mock import patch
@@ -375,10 +371,9 @@ def tag_scene():
     controller = engine = folder = None
     resources = ExitStack()
     try:
-        folder = resources.enter_context(tempfile.TemporaryDirectory(prefix="luvbox-tag-place-"))
+        folder = resources.enter_context(tempfile.TemporaryDirectory(prefix="luvbox-theme-place-"))
         resources.enter_context(patch.dict(os.environ, {"LOCALAPPDATA": folder}))
         resources.enter_context(patch("luvbox.qt_schedule.task_status", return_value={"registered": False}))
-        resources.enter_context(patch("luvbox.clip_model.model_file_present", return_value=False))
         base = Path(folder)
         paths = resolve_storage(base / "사진 폴더", "offline")
         count = 120
@@ -390,9 +385,6 @@ def tag_scene():
                                             "author": {"name": "alice"},
                                             "date": datetime(2026, 10, 1, 12, tzinfo=timezone(timedelta(hours=9)))},
                                    path)
-            # Ten photos the AI put among people.
-            assert store.add_tags_batch([("flat", str(1000 + index), 1, "photo") for index in range(10)],
-                                        "인물", source="ai") == 10
         (base / "LuvBox").mkdir(exist_ok=True)
         (base / "LuvBox/settings.json").write_text(
             json.dumps({"account": "offline", "output_dir": str(paths.output_dir), "gallery_density": 0}),
@@ -445,18 +437,10 @@ def tag_scene():
         generation = library._generation
         del resets[:]
 
-        # 태그 추가 from the selection bar.
-        click("galleryAddTagSelected")
-        popup = find("tagBatchPopup")
-        wait(lambda: popup.property("visible"), "tag popup open")
-        field = find("batchTagInput")
-        wait(lambda: field.property("activeFocus"), "tag field focused")
-        field.setProperty("text", "#여행")
-        press_key(Qt.Key.Key_Return)
-        wait(lambda: not popup.property("visible"), "tag popup closed after adding")
-        message = "선택한 4개 사진에 #여행 태그를 추가했습니다."
-        wait(lambda: any(tag.get("tag") == "여행" for tag in library.selectedTags), "the opened photo shows the tag")
-        wait(lambda: library._user_tags_loaded, "my tags read again")
+        message = library.status
+        assert not controller.preferences["dark_mode"]
+        click("themeToggle")
+        wait(lambda: controller.preferences["dark_mode"] and not controller.busy, "dark theme")
         settle(300)
         result = {"resets": resets[:], "generation": library._generation - generation,
                   "offset": grid.property("contentY") - grid.property("originY"), "selected": library.selectedKeys,
@@ -466,22 +450,6 @@ def tag_scene():
         assert result["selected"] == chosen and library.selectionMode, result
         assert result["status"] == message, result
         assert result["opened"] == keys()[deep] and grid.property("currentIndex") == deep, result
-        assert {"tag": "여행", "count": 4} in library.userTags, library.userTags
-        assert find("galleryAddTagSelected").property("enabled"), "a second tag can go to the same photos"
-
-        # A tag typed with the name of the AI tag the list shows keeps those photos in that list:
-        # the list shows typed tags of that name too, so nothing is read again.
-        library.setAiFilter("인물", "")
-        wait(lambda: not model.busy and model.count == 10, "photos the AI put among people")
-        people = keys()[:2]
-        for key in people:
-            library.toggleSelection(key)
-        del resets[:]
-        assert library.addTagToSelection("인물") == 2
-        settle(300)
-        assert not model.busy and model.count == 10 and resets == [], (model.count, resets)
-        assert keys()[:2] == people, keys()
-
         controller.requestClose()
         wait(lambda: controller.shutdownReady, "shutdown")
         window.close()
@@ -527,12 +495,12 @@ class GalleryKeepsPlaceSceneTests(unittest.TestCase):
     def test_favoriting_in_the_duplicate_view_keeps_the_cards_the_preview_and_the_picks(self):
         self.run_scene("favorite")
 
-    def test_tagging_a_selection_keeps_the_list_the_selection_and_the_confirmation(self):
-        self.run_scene("tag")
+    def test_switching_the_theme_keeps_the_list_and_selection(self):
+        self.run_scene("theme")
 
 
 if __name__ == "__main__":
     if "--scene" in sys.argv:
-        {"favorite": favorite_scene, "tag": tag_scene}[sys.argv[sys.argv.index("--scene") + 1]]()
+        {"favorite": favorite_scene, "theme": theme_scene}[sys.argv[sys.argv.index("--scene") + 1]]()
     else:
         unittest.main()

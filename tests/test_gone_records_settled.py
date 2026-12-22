@@ -43,7 +43,6 @@ class GoneRecords(unittest.TestCase):
             # Excluded by the person, and its record still names the missing file.
             self.record(store, "flat", "301", "writer_301_1.jpg")
             store.save_image_hashes([("flat", "301", 1, PHOTO, 11, "digest-301", "", "")])
-            self.assertEqual(store.remember_unreadable([("flat", "301", 1, PHOTO, 11, 5)]), 1)
             # Excluded through the other layout's record; a second record names a missing file.
             self.record(store, "author", "302", "writer_302_1.jpg")
             self.files[("author", "302")].unlink()
@@ -66,7 +65,6 @@ class GoneRecords(unittest.TestCase):
             self.record(store, "author", "901", "writer_901_1.jpg")
             self.record(store, "flat", "901", "other_901_1.jpg")
             self.assertTrue(store.toggle_favorite("flat", "901", 1, PHOTO))
-            self.assertTrue(store.add_tag("flat", "901", 1, PHOTO, "bear"))
             # Saved under all three layouts; one file is left.
             self.record(store, "author", "951", "writer_951_1.jpg")
             self.record(store, "flat", "951", "flat_951_1.jpg")
@@ -132,8 +130,6 @@ class GoneRecords(unittest.TestCase):
                 self.assertTrue(row["missing_since"], tweet)
             # A hash of a file that is gone no longer takes part in duplicate groups.
             self.assertIsNone(store._db.execute("SELECT 1 FROM image_hashes WHERE tweet_id='301'").fetchone())
-            # Nor is it kept as a photo the classifier could not read.
-            self.assertIsNone(store._db.execute("SELECT 1 FROM ai_unreadable WHERE tweet_id='301'").fetchone())
             # The record put away earlier is as it was.
             self.assertEqual(self.row(store, "author", "302")["last_path"], str(self.files[("author", "302")]))
 
@@ -161,8 +157,6 @@ class GoneRecords(unittest.TestCase):
             self.assertEqual((row["path"], row["last_path"]), ("", str(self.files[("flat", "901")])))
             self.assertEqual(tuple(self.row(store, "author", "901")), kept)
             self.assertTrue(store.is_favorite("author", "901", 1, PHOTO))
-            self.assertEqual([tuple(tag) for tag in store._db.execute(
-                "SELECT tag,source FROM media_tags WHERE folder_mode='author' AND tweet_id='901'")], [("bear", "user")])
 
     def test_a_photo_saved_under_three_layouts_is_listed_once(self):
         with self.store() as store:

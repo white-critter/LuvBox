@@ -104,12 +104,17 @@ def scene(*, measure=False, qml_root=None, screenshot_dir=None):
             QTest.qWait(100)
             if not measure:
                 mark = find("titleBrandMark")
-                assert mark.property("paintedWidth") >= 36
-                assert mark.property("sourceSize").width() >= round(36 * window.devicePixelRatio())
+                # The 2.0 brand is a scalable heart glyph above a vertical navigation rail.
                 mark_bounds = bounds(mark)
-                assert mark_bounds[0] + mark_bounds[2] <= bounds(find("navSave"))[0]
+                assert mark.property("font").pixelSize() >= 22
+                assert mark.property("text") and mark_bounds[2] > 0 and mark_bounds[3] >= 36
+                assert mark_bounds[1] + mark_bounds[3] <= bounds(find("navSave"))[1]
                 settings_bounds = bounds(find("settingsButton"))
-                assert settings_bounds[0] + settings_bounds[2] <= bounds(find("windowMinimizeButton"))[0]
+                assert settings_bounds[0] + settings_bounds[2] < bounds(find("searchBox"))[0]
+                assert settings_bounds[1] + settings_bounds[3] <= height
+                theme = bounds(find("themeToggle"))
+                assert theme[0] >= bounds(find("searchBox"))[0] + bounds(find("searchBox"))[2]
+                assert theme[0] + theme[2] <= bounds(find("windowMinimizeButton"))[0]
             label = next(item for item in visual_items(window.contentItem())
                          if item.property("visible") and item.property("text") == error_text)
             refresh = next(item for item in visual_items(window.contentItem())
@@ -120,7 +125,9 @@ def scene(*, measure=False, qml_root=None, screenshot_dir=None):
             screenshot(f"error-{width}x{height}")
             if not measure:
                 assert not find("galleryEmptyState").property("visible")
-                assert label_bounds[0] >= 24 and label_bounds[0] + label_bounds[2] <= width - 23
+                inset = int(window.property("pageInset"))
+                assert label_bounds[0] >= window.property("sideWidth") + inset
+                assert label_bounds[0] + label_bounds[2] <= width - inset + 1
                 # The error sits in the status line, under the row that holds the refresh button.
                 assert label_bounds[1] >= refresh_bounds[1] + refresh_bounds[3]
                 assert refresh_bounds[0] + refresh_bounds[2] <= width - 23
