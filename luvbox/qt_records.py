@@ -13,6 +13,7 @@ already uses for chosen media.
 
 from collections import deque
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 import re
 import sqlite3
@@ -24,7 +25,7 @@ from PySide6.QtGui import QDesktopServices, QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 from . import save_results, thumbcache, unsaved
-from .core import RETRY_LIMIT
+from .core import RETRY_LIMIT, _key_identity
 from .history import HistoryError, HistoryStore, archive_key
 from .protection import AccountGuard, ProtectionError
 from .qt_library import _ReadOnlyHistory
@@ -43,7 +44,7 @@ _MEDIA = {"photo": "사진", "video": "영상", "animated_gif": "GIF"}
 # A file that was saved and is no longer in the folder. It is not a ledger reason: the catalog knows it.
 MISSING = "missing"
 _REASON = {unsaved.FAILED: "저장 실패", unsaved.SIZE: "용량 제한", unsaved.EXCLUDED: "직접 제외",
-           MISSING: "파일 없음"}
+           MISSING: "파일 없음", "incomplete": "미완료", "rate": "요청 제한", "login": "로그인 필요"}
 # The three views: media the app could not store, media the person excluded, and saved files that are gone.
 _KINDS = {"unsaved": (unsaved.FAILED, unsaved.SIZE), "excluded": (unsaved.EXCLUDED,), "missing": (MISSING,)}
 _UNSAVED_PAGE = 100
@@ -241,8 +242,11 @@ class RecordsController(QObject):
         self._report = {}
         self._report_busy = False
         self._report_serial = 0
-        self._report_keys = ()
+        self._report_retry = {}
+        self._report_members = {}
         self._relink_serial = 0
+        self._undo_link = None
+        self._photo_info = {}
         self._relink_rows = []
         self._candidates = {}
         self._finding = False
@@ -266,6 +270,7 @@ class RecordsController(QObject):
         # not been handed to a save yet. Failed earlier keys cannot starve them.
         self._retry_rounds = {}
         self._retry_undo = None
+        self.retry_evidence = None
         self._counts = {reason: 0 for reason in unsaved.REASONS}
         self._missing_count = 0
         self._unsaved_selected = set()
@@ -384,6 +389,7 @@ class RecordsController(QObject):
             self._context = context
         self._retry_serial += 1
         self._retry_rounds.clear()
+        self._undo_link = None
         self.closeResults()
         self.clearCandidates()
         self._retry_undo = None
@@ -409,6 +415,8 @@ class RecordsController(QObject):
             self._retryable_total = None
             self._retry_serial += 1
             self._retry_busy = False
+            if self._report.get("id"):
+                self._read_report(self._report["id"], self._report["filter"], self._report["page"])
             self._rebuild_unsaved()
             self.unsavedSelectionChanged.emit()
             if self._unsaved_pages > 1:
@@ -478,7 +486,7 @@ class RecordsController(QObject):
     def closeResults(self):
         self._report_serial += 1
         self._report_busy = False
-        self._report, self._report_keys = {}, ()
+        self._report, self._report_retry, self._report_members = {}, {}, {}
         self.resultChanged.emit()
         self.changed.emit()
 
@@ -488,7 +496,7 @@ class RecordsController(QObject):
         if token and not self._run_matches(row):
             return
         self.closeResults()
-        self._read_report(0, "all", 0, run=row.get("history_run_id", 0))
+        self._read_report(row.get("kept_result", 0), "all", 0, run=row.get("history_run_id", 0))
         self.resultsRequested.emit()
 
     def _run_matches(self, row):
@@ -499,61 +507,111 @@ class RecordsController(QObject):
 
     @Slot(int, str, int)
     def showResult(self, receipt, reason, page):
-        if reason in ("all", "failed", "size", "waiting"):
+        if reason in ("all", "failed", "size", "waiting", "incomplete"):
             self._read_report(receipt, reason, page)
 
     @Slot()
     def eraseResult(self):
-        if not self._report_busy and self._report.get("id"):
+        if not self._report_busy and self._report.get("id", 0) > 0 and not self._report.get("running"):
             self._read_report(self._report["id"], "all", 0, forget=True)
 
     @Slot("QVariantList", result="QVariantList")
     def keepResultPicks(self, selected):
-        eligible = set(self._report_keys)
-        return [key for key in selected if isinstance(key, str) and key in eligible][:RETRY_LIMIT]
+        return [p for p in selected if isinstance(p, str) and p in self._report_members][:RETRY_LIMIT]
+
+    @Slot("QVariantList", result=int)
+    def countResultPicks(self, selected):
+        return sum(p in self._report_retry for p in self.keepResultPicks(selected))
+
+    @Slot("QVariantList")
+    def dismissResultPicks(self, selected):
+        if self._report_busy or self._report.get("id") != -1:
+            return
+        keys = self.keepResultPicks(selected)
+        if keys:
+            remove = {_key_identity(self._report_members[p]): p.split("/", 1)[0] for p in keys}
+            self._read_report(-1, self._report["filter"], self._report["page"], remove=remove)
 
     @Slot("QVariantList")
     def resumeResult(self, selected):
-        if self._report_busy or not self._report.get("id"):
+        if self._report_busy or not self._report.get("id") or self._report.get("running"):
             return
-        wanted = {key for key in selected if isinstance(key, str)}
-        keys = tuple(k for k in self._report_keys if not selected or k in wanted)[:RETRY_LIMIT]
-        if keys:
-            self._read_report(self._report["id"], self._report["filter"], self._report["page"], resume=keys)
+        wanted = set(self.keepResultPicks(selected))
+        picks = tuple(islice((p for p in self._report_retry if not selected or p in wanted), RETRY_LIMIT))
+        if picks:
+            self._read_report(self._report["id"], self._report["filter"], self._report["page"], resume=picks)
 
-    def _read_report(self, receipt, reason, page, *, run=0, forget=False, resume=()):
+    def _read_report(self, receipt, reason, page, *, run=0, forget=False, resume=(), remove=None):
         if self._closing:
             return
         self._report_busy = True
         self._report_serial += 1
-        self._enqueue("report", (self._report_serial, receipt, run, reason, page, self._limit_mb, forget, resume), replace=True)
+        self._enqueue("report", (self._report_serial, receipt, run, reason, page, self._limit_mb,
+                                 forget, resume, remove), replace=True)
         self.changed.emit()
 
+    @staticmethod
+    def _recover_report(paths, library):
+        # A scheduled save can own the account even when the window is idle.
+        guard = AccountGuard(paths.account, sleep=lambda *_: None)
+        try:
+            guard.acquire(respect_cooldown=False)
+        except ProtectionError:
+            return False
+        try:
+            with closing(_ReadOnlyHistory(paths)) as store:
+                save_results.recover(library, store)
+            return True
+        finally:
+            guard.close()
+
     def _report_page(self, account, output, separate, payload):
-        _, receipt, run, reason, page, limit, forget, resume = payload
+        serial, receipt, run, reason, page, limit, forget, resume = payload[:8]
+        remove = payload[8] if len(payload) > 8 else None
         library = save_results.scope(account, output, separate)
         if forget:
             save_results.forget(library, receipt)
             receipt = 0
+        removed = save_results.dismiss(library, remove) if remove else 0
+        aggregate = receipt == -1
         runs, picked, rows = save_results.read(library, receipt, run)
+        paths = self._catalog(account, output, separate)
+        if (paths and any(r["status"] == "running" for r in runs)
+                and self._recover_report(paths, library)):
+            runs, picked, rows = save_results.read(library, receipt, run)
         choices = [dict(key=r["id"], title=display_time(r["stamp"]) + " · " +
                         _STATUS.get(r["status"], ("결과 확인 필요", ""))[0]) for r in runs]
-        if not picked:
+        if aggregate:
+            rows = save_results.remaining(library)
+        elif not picked:
             return dict(choices=choices, note="이 저장 결과가 없거나 보관 기간이 지났습니다." if receipt or run
                         else "이 보관함에서 저장한 뒤 결과를 볼 수 있습니다.")
-        paths = self._catalog(account, output, separate)
         if rows and not paths:
             raise HistoryError("저장 기록을 찾지 못했습니다. 보관함을 확인해 주세요.")
+        running = not aggregate and picked["status"] == "running"
         pending = []
         excluded = False
-        if rows:
-            with closing(_ReadOnlyHistory(paths)) as store:
-                with store._read_snapshot():
-                    ignored = store.ignored_media()
-                    excluded = any((r["tweet"], r["num"], r["kind"]) in ignored for r in rows)
-                    pending = save_results.available(rows, store, limit, ignored=ignored)
-        filtered = [r for r in pending if reason == "all" or r["reason"] == reason]
-        keys = tuple(r["key"] for r in filtered if r["eligible"])
+
+        def cancelled():
+            return self._closing or serial < self._report_serial
+
+        if rows and not running and not cancelled():
+            with closing(_ReadOnlyHistory(paths)) as store, store._read_snapshot():
+                ignored = store.ignored_media()
+                excluded = any((r["tweet"], r["num"], r["kind"]) in ignored for r in rows)
+                # Only the explicit request needs a full path check. The rest
+                # are being redrawn and can share display-only folder checks.
+                actions = {_key_identity(token.split("/", 1)[1]) for token in resume}
+                pending = save_results.available(rows, store, limit, ignored=ignored,
+                                                 cancelled=cancelled, actions=actions)
+        if cancelled():
+            return {}
+        for row in pending:
+            row["group"] = "incomplete" if row["reason"] in save_results.INTERRUPTED else row["reason"]
+            row["pick"] = row["version"] + "/" + row["key"]
+        filtered = [r for r in pending if reason == "all" or r["group"] == reason]
+        members = {r["pick"]: r["key"] for r in filtered}
+        retry = {r["pick"]: r["key"] for r in filtered if r["eligible"]}
         pages = max(1, (len(filtered) + 49) // 50)
         page = min(max(0, page), pages-1)
         items = filtered[page*50:page*50+50]
@@ -562,17 +620,33 @@ class RecordsController(QObject):
             row["caption"] = " · ".join(x for x in (
                 "@" + row["author"] if row["author"] else "", _MEDIA[row["kind"]],
                 row["tweet"] + " / " + str(row["number"]), size_text(row["size"])) if x)
-        allowed = set(keys) if resume else set()
-        return dict(id=picked["id"], choices=choices, filter=reason, page=page, pages=pages, rows=items,
-                    summary=(f"저장 {picked['saved']:,}개 · 이미 저장 {picked['skipped']:,}개 · "
-                             f"실패 {picked['failed']:,}개 · 용량 제한 {picked['limited']:,}개 · 미시도 {picked['waiting']:,}개"),
-                    totals=[len(pending)] + [sum(r["reason"] == k for r in pending)
-                                             for k in ("failed", "size", "waiting")],
-                    eligible=len(keys), keys=keys, resume=tuple(k for k in resume if k in allowed),
-                    note=("다시 받을 수 있는 항목이 없습니다. 최신 결과를 확인해 주세요." if resume and not allowed.intersection(resume)
-                          else "크기 제한을 올리면 더 받을 수 있습니다." if len(filtered) > len(keys)
-                          else "직접 제외한 항목은 직접 제외 목록에서 다시 받으세요." if excluded
-                          else "처리할 항목이 없습니다." if not filtered else ""))
+        selected = {retry[p]: p.split("/", 1)[0] for p in resume if p in retry}
+        if aggregate:
+            summary = (f"중복을 뺀 {len(pending):,}개 · 현재 목록에서 {len(retry):,}개 가능 · "
+                       f"{len(filtered) - len(retry):,}개 제한")
+        else:
+            summary = (f"저장 {picked['saved']:,}개 · 이미 저장 {picked['skipped']:,}개 · "
+                       f"실패 {picked['failed']:,}개 · 용량 제한 {picked['limited']:,}개 · 미시도 {picked['waiting']:,}개")
+            if picked["incomplete"]:
+                summary += f" · 미완료 {picked['incomplete']:,}개"
+            if picked["recovered"] or running:
+                summary = f"저장 {picked['saved']:,}개 · 이미 저장 {picked['skipped']:,}개 · 확인이 필요한 항목 {len(pending):,}개"
+        note = ("저장이 끝나면 결과를 다시 열어 주세요." if running
+                else "선택한 항목의 상태가 바뀌었습니다. 목록을 다시 확인해 주세요." if resume and not selected
+                else "선택한 항목의 상태가 바뀌었습니다. 목록을 다시 확인해 주세요." if remove and not removed
+                else f"{removed:,}개를 대기 목록에서 뺐습니다. 파일과 다음 저장에는 영향이 없습니다." if removed
+                else "크기 제한을 올리면 더 받을 수 있습니다." if len(filtered) > len(retry)
+                else "직접 제외한 항목은 직접 제외 목록에서 다시 받으세요." if excluded
+                else "남은 항목이 없습니다." if not filtered
+                else "중단 전에 확인하지 못한 항목은 미완료로 표시합니다." if not aggregate and picked["recovered"]
+                else "한 번에 2,000개씩 받습니다. 나머지는 남은 항목 모아보기에서 이어받으세요." if len(retry) > RETRY_LIMIT
+                else "")
+        return dict(id=-1 if aggregate else picked["id"], choices=choices, filter=reason, page=page, pages=pages,
+                    rows=items, summary=summary, running=running, photos=0 if aggregate else picked["photos"],
+                    date="" if aggregate else display_time(picked["stamp"]),
+                    totals=[len(pending)] + [sum(r["group"] == k for r in pending)
+                                             for k in ("failed", "size", "waiting", "incomplete")],
+                    eligible=len(retry), members=members, retry=retry, resume=selected, removed=removed, note=note)
 
     # -- run history ---------------------------------------------------------------------
 
@@ -705,13 +779,15 @@ class RecordsController(QObject):
         """Take one missing file out of the gallery and stop downloading it again. Its record stays."""
         row = self._unsaved_tokens.get(token)
         if row and row.get("reason") == MISSING:
-            self._mutate_unsaved("exclude", [(row["tweet_id"], row["num"], row["media_type"])])
+            key = (row["tweet_id"], row["num"], row["media_type"])
+            if key in self._scope:
+                self._mutate_unsaved("exclude", {key: self._scope[key]})
 
     @Slot()
     def excludeAll(self):
         if self._unsaved_view != "missing":
             return
-        self._mutate_unsaved("exclude", tuple(self._scope))
+        self._mutate_unsaved("exclude", self._scope)
 
     @Property(bool, notify=changed)
     def findingPhoto(self):
@@ -726,23 +802,54 @@ class RecordsController(QObject):
     def relinkRows(self):
         return self._relink_rows
 
+    @Property("QVariantMap", notify=changed)
+    def photoInfo(self):
+        return self._photo_info
+
+    @Property(bool, notify=changed)
+    def canUndoLink(self):
+        return self._undo_link is not None
+
+    @Slot()
+    def undoLink(self):
+        if self._undo_link and self._unsaved_view == "missing" and not self._unsaved_busy:
+            self._mutate_unsaved("unlink", self._undo_link)
+
     @Slot()
     def clearCandidates(self):
+        if self._photo_info or self._finding or self._candidates:
+            self._photo_info = {}
+            self._reset_choices()
+            self.changed.emit()
+
+    def _reset_choices(self):
         self._relink_serial += 1
         self._finding = False
         self._relink_rows = []
         self._candidates = {}
-        self.changed.emit()
 
     @Slot()
     def findPhoto(self):
+        self._request_photo()
+
+    @Slot(QUrl)
+    def choosePhoto(self, url):
+        if not url.isLocalFile() or url.hasQuery() or url.hasFragment() or not url.toLocalFile():
+            self._reset_choices()
+            self._unsaved_error = "저장 폴더 안의 사진을 선택해 주세요."
+            self.changed.emit()
+            return
+        self._request_photo(Path(url.toLocalFile()))
+
+    def _request_photo(self, manual=None):
         if self._closing or self.unsavedMutating or not self.canLocatePhoto:
             return
         row = self._chosen()[0]
-        self.clearCandidates()
+        self._reset_choices()
         self._finding = True
         self._unsaved_error = self._unsaved_status = ""
-        self._enqueue("locate", (self._relink_serial, (row["tweet_id"], row["num"], row["media_type"])), replace=True)
+        identity = (row["tweet_id"], row["num"], row["media_type"])
+        self._enqueue("locate", (self._relink_serial, identity, manual), replace=True)
         self.changed.emit()
 
     @Slot(str)
@@ -753,10 +860,13 @@ class RecordsController(QObject):
             if item.identity == (row["tweet_id"], row["num"], row["media_type"]):
                 self._mutate_unsaved("relink", item)
 
-    def _locate(self, paths, identity, serial):
+    def _locate(self, paths, identity, serial, manual=None):
         import base64
         import io
-        from .relink import candidates
+        from . import relink
+
+        def cancelled():
+            return self._closing or serial != self._relink_serial
 
         def picture(image):
             if image is None:
@@ -769,25 +879,35 @@ class RecordsController(QObject):
         if not paths:
             raise HistoryError(_CATALOG_ERROR)
         with closing(_ReadOnlyHistory(paths)) as store:
-            found = candidates(store, identity, lambda: self._closing or serial != self._relink_serial)
-        original = picture(thumbcache.recall(paths.account, identity)) if found else ""
+            if manual is not None:
+                found, more = [relink.compare(store, identity, manual, cancelled)], False
+            else:
+                found, more = relink.search(store, identity, cancelled)
+            if cancelled():
+                return {}
+            source_rows = found[0][0].original if found else relink._source(store, identity)
+            if not source_rows:
+                raise HistoryError("사진의 위치나 기록이 바뀌었습니다. 목록을 새로 고쳐 주세요.")
+        original = picture(thumbcache.recall(paths.account, identity))
+        _, path, last_path, filename, *_ = source_rows[0]
+        source = Path(path or last_path or filename)
+        label = source.relative_to(paths.media_dir).as_posix() if source.is_relative_to(paths.media_dir) else source.name
+        info = dict(before=original, original=label, folder=QUrl.fromLocalFile(str(paths.media_dir)), more=more)
         for item, image in found:
+            if cancelled():
+                return {}
             token = uuid.uuid4().hex
             choices[token] = item
-            _, path, last_path, filename, *_ = item.original[0]
-            source = Path(path or last_path or filename)
-            label = source.relative_to(paths.media_dir).as_posix() if source.is_relative_to(paths.media_dir) else source.name
             rows.append(dict(token=token, name=item.path.relative_to(paths.media_dir).as_posix(),
-                             original=label, reason=item.reason, size=size_text(item.signature[2]),
-                             before=original, after=picture(image)))
-        return dict(choices=choices, rows=rows)
+                             reason=item.reason, size=size_text(item.signature[2]), after=picture(image)))
+        return dict(choices=choices, rows=rows, info=info)
 
     # -- the chosen tiles of the open page ---------------------------------------------
 
     def _set_selection(self, tokens):
         tokens = set(tokens)
         if tokens != self._unsaved_selected:
-            if self._finding or self._candidates:
+            if self._finding or self._candidates or self._photo_info:
                 self.clearCandidates()
             self._unsaved_selected = tokens
             self._unsaved_model.pick(tokens)
@@ -896,12 +1016,8 @@ class RecordsController(QObject):
         if self._closing or self.unsavedMutating:
             return
         selected = tuple((row["tweet_id"], row["num"], row["media_type"]) for row in rows if self._can_retry(row))
-        if selected and self._unsaved_view == "missing":
+        if selected:
             self._request_retry(selected)
-            return
-        keys = tuple(archive_key(*identity) for identity in selected)
-        if keys:
-            self.retryRequested.emit(keys)
         else:
             self._unsaved_status = "고른 것 가운데 다시 저장할 수 있는 미디어가 없습니다."
             self.changed.emit()
@@ -915,7 +1031,7 @@ class RecordsController(QObject):
         if self._unsaved_view == "excluded":
             self._mutate_unsaved("release", {k: self._scope[k] for k in items if k in self._scope})
         elif self._unsaved_view == "missing":
-            self._mutate_unsaved("exclude", items)
+            self._mutate_unsaved("exclude", {k: self._scope[k] for k in items if k in self._scope})
         else:
             self._mutate_unsaved("dismiss", ({key: self._scope[key] for key in items if key in self._scope}, None))
 
@@ -944,12 +1060,16 @@ class RecordsController(QObject):
 
     def _can_retry(self, row, limit_mb=None):
         limit = self._limit_mb if limit_mb is None else limit_mb
-        # A size-limited file only fits after the limit was raised since it was skipped.
-        if row["reason"] != unsaved.SIZE or limit == 0:
-            return True
-        size_bytes = row.get("size_bytes") or 0
-        return (row["limit_mb"] > 0 and limit > row["limit_mb"]
-                and (size_bytes == 0 or size_bytes <= limit * 1024 * 1024))
+        return unsaved.fits_limit(row["reason"], row.get("size_bytes") or 0, row.get("limit_mb") or 0, limit)
+
+    def _dispatch_retry(self, keys, view, versions):
+        # The existing signal carries keys. Its synchronous receiver also copies
+        # the version proof for the worker, before any asynchronous preparation.
+        self.retry_evidence = (self._context, view, tuple(versions[key] for key in keys))
+        try:
+            self.retryRequested.emit(keys)
+        finally:
+            self.retry_evidence = None
 
     def _rebuild_unsaved(self):
         self._unsaved_rows = [self._unsaved_row(token, row) for token, row in self._unsaved_tokens.items()]
@@ -987,7 +1107,7 @@ class RecordsController(QObject):
             if kind == "tail":
                 payload = (self._context, *payload)
             item = (kind, self._generation, payload)
-            prioritized = kind in {"runs", "dismiss", "release", "exclude", "retry_keys", "tail", "relink", "locate", "report"} or (
+            prioritized = kind in {"runs", "dismiss", "release", "exclude", "retry_keys", "tail", "relink", "unlink", "locate", "report"} or (
                 kind == "unsaved" and payload[4] == "append")
             if prioritized:
                 # Run history, user actions, and cached appends run before background full-library counts.
@@ -1024,14 +1144,20 @@ class RecordsController(QObject):
                         try:
                             runs = save_results.kept_runs(save_results.scope(account, output_dir, separate))
                         except OSError:
-                            runs = set()
+                            runs = {}
                         for row in result.get("rows", []):
-                            row["kept_result"] = row.get("history_run_id") in runs
+                            row["kept_result"] = save_results.matching_result(runs, row)
                 elif kind == "unsaved":
                     view, page, serial, limit_mb, mode = payload[:5]
                     round_keys = payload[5] if len(payload) > 5 else None
                     if view != "missing" or mode == "replace":
                         self._missing_snapshot = None
+
+                    failures = None
+                    if view == "unsaved":
+                        paths = self._catalog(account, output_dir, separate)
+                        if paths:
+                            failures = self._failures(account, output_dir, paths, display=True)
 
                     def read(number, read_mode=mode):
                         if view == "excluded":
@@ -1039,6 +1165,14 @@ class RecordsController(QObject):
                         if view == "missing":
                             return self._missing_page(account, output_dir, separate, number,
                                                       mode=read_mode, generation=generation)
+                        if failures is not None:
+                            total = len(failures)
+                            pages = (total + _UNSAVED_PAGE - 1) // _UNSAVED_PAGE
+                            index = min(number, max(0, pages - 1))
+                            start = index * _UNSAVED_PAGE
+                            return dict(rows=list(failures.values())[start:start+_UNSAVED_PAGE], total=total,
+                                        page=index, pages=pages, page_size=_UNSAVED_PAGE,
+                                        scope={k: r["last_seen"] for k, r in failures.items()})
                         return unsaved.page(account, output_dir, _KINDS[view], number, _UNSAVED_PAGE, True)
 
                     if mode == "through" and view == "missing":
@@ -1074,8 +1208,9 @@ class RecordsController(QObject):
                                 found["page"] = following.get("page", number)
                     result = dict(found, serial=serial, view=view, mode=mode)
                     if view == "unsaved" and result.get("pages", 0) > 1:
-                        result.update(retryable_total=unsaved.retryable_count(account, output_dir, limit_mb),
-                                      retryable_limit=limit_mb)
+                        total = (unsaved.retryable_count(account, output_dir, limit_mb) if failures is None
+                                 else sum(self._can_retry(row, limit_mb) for row in failures.values()))
+                        result.update(retryable_total=total, retryable_limit=limit_mb)
                     if round_keys is None and view in ("missing", "excluded") and mode != "append":
                         try:
                             tail = save_results.read_tail(save_results.scope(account, output_dir, separate), view)
@@ -1095,6 +1230,12 @@ class RecordsController(QObject):
                 elif kind == "counts":
                     self._missing_snapshot = None
                     result = unsaved.counts(account, output_dir) if account else {}
+                    if result.get(unsaved.FAILED) or result.get(unsaved.SIZE):
+                        paths = self._catalog(account, output_dir, separate)
+                        if paths:
+                            failures = self._failures(account, output_dir, paths, display=True)
+                            for reason in _KINDS["unsaved"]:
+                                result[reason] = sum(r["reason"] == reason for r in failures.values())
                     result[unsaved.EXCLUDED] = self._excluded_total(account, output_dir, separate)
                     paired_serial = payload
                     if paired_serial is not None:
@@ -1109,7 +1250,10 @@ class RecordsController(QObject):
                     save_results.remember_tail(save_results.scope(*payload[0]), *payload[1:])
                     result = {}
                 elif kind == "locate":
-                    result = self._locate(self._catalog(account, output_dir, separate), payload[1], payload[0])
+                    result = self._locate(self._catalog(account, output_dir, separate), payload[1], payload[0], payload[2])
+                elif kind == "unlink":
+                    self._missing_snapshot = None
+                    result = {"linked": self._edit_missing(account, output_dir, separate, None, undo=payload)}
                 elif kind == "relink":
                     self._missing_snapshot = None
                     result = {"linked": self._edit_missing(account, output_dir, separate, None, candidate=payload)}
@@ -1133,10 +1277,15 @@ class RecordsController(QObject):
                     round_keys, selected = payload[4:6] if isinstance(payload, tuple) and len(payload) >= 6 else (None, None)
                     scope = payload[6] if isinstance(payload, tuple) and len(payload) > 6 else None
                     checks = selected if selected is not None else scope
+                    if selected is not None and isinstance(scope, dict):
+                        checks = {k: scope[k] for k in selected if k in scope}
                     keys = self._retry_keys(account, output_dir, separate, view, limit_mb, selected=checks)
                     if round_keys and selected is None:
                         keys = tuple(key for key in keys if key in round_keys)
-                    result = {"keys": keys[:RETRY_LIMIT], "was_active": was_active}
+                    batch = keys[:RETRY_LIMIT]
+                    versions = ({key: checks[_key_identity(key)] for key in batch}
+                                if isinstance(checks, dict) else dict.fromkeys(batch, ""))
+                    result = {"keys": batch, "was_active": was_active, "versions": versions}
                     if selected is None:
                         result["remaining"] = frozenset(keys[RETRY_LIMIT:])
                     if retry_serial is not None:
@@ -1244,7 +1393,8 @@ class RecordsController(QObject):
             start = 0 if through else page * _UNSAVED_PAGE
             end = (page + 1) * _UNSAVED_PAGE
             found = {"rows": items[start:end], "total": total, "page": page, "pages": pages,
-                     "scope": tuple((r["tweet_id"], r["num"], r["media_type"]) for r in items) if mode != "append" else (),
+                     "scope": {(r["tweet_id"], r["num"], r["media_type"]): r["version"]
+                               for r in items} if mode != "append" else {},
                      "page_size": _UNSAVED_PAGE}
         found["rows"] = [dict(tweet_id=row["tweet_id"], num=row["num"], media_type=row["media_type"],
                               reason=MISSING, author=row["author"], posted_at=row["posted_at"],
@@ -1264,7 +1414,7 @@ class RecordsController(QObject):
             except (MigrationError, OSError, sqlite3.Error, ValueError):
                 pass
 
-    def _edit_missing(self, account, output_dir, separate, items, *, candidate=None):
+    def _edit_missing(self, account, output_dir, separate, items, *, candidate=None, undo=None):
         paths = self._catalog(account, output_dir, separate)
         if paths is None:
             return 0
@@ -1276,16 +1426,34 @@ class RecordsController(QObject):
             try:
                 store = HistoryStore.for_storage(paths, protected=True, create_media=False)
                 try:
-                    if candidate is not None:
+                    if undo is not None:
+                        from . import relink
+                        relink.undo(store, undo)
+                        changed, resolved = True, ()
+                    elif candidate is not None:
                         from .relink import connect
-                        connect(store, candidate)
-                        changed = 1
+                        changed = connect(store, candidate)
+                        resolved = [candidate.identity]
                     else:
-                        changed = store.exclude_lost(items)
+                        previous = store.ignored_media()
+                        changed = store.exclude_lost(items, versions=items if isinstance(items, dict) else None)
+                        resolved = (store.ignored_media() - previous).intersection(items) if changed else ()
                 finally:
                     store.close()
                 if changed:
                     self._finish_catalog_edit(paths)
+                    if not resolved:
+                        return changed
+                    try:
+                        save_results.resolve(save_results.scope(account, output_dir, separate), resolved)
+                    except unsaved.UnsavedError:
+                        pass
+                    try:
+                        unsaved.remove(account, output_dir, items=resolved, kinds=_KINDS["unsaved"])
+                    except unsaved.UnsavedError:
+                        # The catalog edit is durable. Display and retry checks
+                        # independently suppress an obsolete failure.
+                        pass
                 return changed
             finally:
                 output_guard.close()
@@ -1322,6 +1490,13 @@ class RecordsController(QObject):
             unsaved.remove(account, output_dir, items=items, kinds=(unsaved.EXCLUDED,))
         return released
 
+    @staticmethod
+    def _failures(account, output, paths, *, display=False):
+        if not paths:
+            return save_results.failure_rows(account, output, None)
+        with closing(_ReadOnlyHistory(paths)) as store, store._read_snapshot():
+            return save_results.failure_rows(account, output, store, display=display)
+
     def _retry_keys(self, account, output_dir, separate, view, limit_mb=0, *, selected=None):
         if view in ("excluded", "missing"):
             paths = self._storage(account, output_dir, separate)
@@ -1334,22 +1509,13 @@ class RecordsController(QObject):
                                      if selected.get(k) == stamp)
                     return tuple(archive_key(*identity) for identity in store._excluded_identities())
                 if selected is not None:
-                    return tuple(archive_key(*identity) for identity in store._lost_targets(selected))
+                    versions = selected if isinstance(selected, dict) else None
+                    return tuple(archive_key(*identity) for identity in store._lost_targets(selected, versions=versions))
                 return tuple(item["archive_key"] for item in store._lost_items())
-        keys = []
-        page = 0
-        while len(keys) < RETRY_LIMIT:
-            found = unsaved.page(account, output_dir, _KINDS[view], page, 200)
-            for row in found["rows"]:
-                if isinstance(selected, dict) and selected.get(
-                        (row["tweet_id"], row["num"], row["media_type"])) != row["last_seen"]:
-                    continue
-                if self._can_retry(row, limit_mb):
-                    keys.append(archive_key(row["tweet_id"], row["num"], row["media_type"]))
-            page += 1
-            if page >= found["pages"]:
-                break
-        return tuple(keys[:RETRY_LIMIT])
+        rows = self._failures(account, output_dir, self._catalog(account, output_dir, separate))
+        return tuple(archive_key(*identity) for identity, row in rows.items()
+                     if (selected is None or selected.get(identity) == row["last_seen"])
+                     and self._can_retry(row, limit_mb))
 
     @Slot(object)
     def _accept(self, event):
@@ -1419,12 +1585,13 @@ class RecordsController(QObject):
             self._report_busy = False
             if result.pop("forgot", False) and "runs" in self._active:
                 self.loadRuns(self._run_page)
-            self._report_keys = result.pop("keys", ())
+            self._report_retry = result.pop("retry", {})
+            self._report_members = result.pop("members", {})
             resume = result.pop("resume", ())
             self._report = {"note": error} if error else result
             self.resultChanged.emit()
             if resume:
-                self.retryRequested.emit(resume)
+                self._dispatch_retry(tuple(resume), "result", resume)
         elif kind == "tail":
             if error:
                 self._unsaved_error = "다음 묶음의 순서를 보관하지 못했습니다."
@@ -1435,19 +1602,20 @@ class RecordsController(QObject):
             self._unsaved_error = error
             self._candidates = result.get("choices", {})
             self._relink_rows = result.get("rows", [])
-            if self._relink_rows:
+            if not error:
+                self._photo_info = result.get("info", {})
                 self.changed.emit()
                 self.relinkReady.emit()
                 return
-            if not error:
-                self._unsaved_status = "일치하는 사진을 찾지 못했습니다. 현재 저장 폴더와 사진 위치를 확인해 주세요."
-        elif kind == "relink":
+        elif kind in ("relink", "unlink"):
             self._unsaved_mutating = False
             self._unsaved_error = error
             if error:
                 self._unsaved_status = ""
             elif result.get("linked"):
-                self._unsaved_status = "사진을 다시 연결했습니다. 사진 파일은 옮기지 않았습니다."
+                self._undo_link = result["linked"] if kind == "relink" else None
+                self._unsaved_status = ("사진을 다시 연결했습니다. 사진 파일은 옮기지 않았습니다." if kind == "relink"
+                                        else "마지막 연결을 되돌렸습니다. 사진 파일은 그대로 있습니다.")
                 self.refresh()
                 self.catalogChanged.emit()
             else:
@@ -1501,10 +1669,10 @@ class RecordsController(QObject):
                     self._retry_undo = (self._unsaved_view, self._retry_rounds.get(self._unsaved_view))
                     self._retry_rounds[self._unsaved_view] = result["remaining"]
                 if result["keys"]:
-                    self.retryRequested.emit(result["keys"])
+                    self._dispatch_retry(result["keys"], self._unsaved_view, result["versions"])
                 else:
                     self._retry_undo = None
-                    self._unsaved_status = "다시 저장할 수 있는 미디어가 없습니다."
+                    self._unsaved_status = "목록이나 저장 조건이 바뀌었습니다. 새로 고친 뒤 다시 선택해 주세요."
         self.changed.emit()
 
     def retry_start_result(self, started):

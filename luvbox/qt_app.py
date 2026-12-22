@@ -125,6 +125,9 @@ class ApplicationController(QObject):
         self._repair_target = None
         self._overlap_generation = 0
         self._local_refresh_pending = False
+        self._search_review = None
+        self._search_serial = 0
+        self._search_error = ""
         self._settings_revision = 0
         self._settings_failure_revision = 0
         self._pending_settings = {}
@@ -282,6 +285,13 @@ class ApplicationController(QObject):
     def preferences(self):
         return {name: self._preferences[name] for name in _PUBLIC_PREFERENCES}
 
+    @Slot(result=bool)
+    def viewResultPhotos(self):
+        report = self._records.saveResult
+        if self._closing or self._records.resultBusy or not report.get("photos"):
+            return False
+        return self._library.show_result(report["id"], report["date"])
+
     def _search_scope(self):
         return (self._account.strip().lstrip("@").lower() + "|" +
                 str(int(self._preferences["separate_accounts"])) + "|" + os.path.normcase(os.path.normpath(self._output)))
@@ -291,9 +301,60 @@ class ApplicationController(QObject):
         searches = groups.get(self._search_scope()) if isinstance(groups, dict) else None
         return searches if isinstance(searches, dict) else {}
 
+    @Property(str, notify=changed)
+    def searchError(self):
+        return self._search_error
+
     @Property("QStringList", notify=changed)
     def savedSearchNames(self):
-        return [key for key in self._saved_searches() if isinstance(key, str) and 0 < len(key) <= 40]
+        return [key for key in self._saved_searches()
+                if isinstance(key, str) and 0 < len(key) <= 40 and key.isprintable() and key == key.strip()]
+
+    @Slot(str, result=str)
+    def searchSummary(self, name):
+        if not name and self._library.showingResult:
+            return "이번에 저장한 사진을 보는 중입니다. 필터를 지우면 검색을 저장할 수 있습니다."
+        saved = self._saved_searches().get(name) if name else self._library.search_settings()
+        return self._library.describe_search(saved)
+
+    @Slot(str, result="QVariantMap")
+    def reviewSearch(self, name):
+        if name not in self.savedSearchNames or self._closing:
+            return {}
+        self._search_serial += 1
+        saved = self._saved_searches()[name]
+        current = self._library.search_settings()
+        self._search_review = (self._search_scope(), name, saved, current, self._library.showingResult)
+        return dict(token=self._search_serial, name=name, saved=self.searchSummary(name),
+                    current=self.searchSummary(""), canReplace=self._library.can_replace_search(saved, current))
+
+    @Slot(int, str, str, result=str)
+    def changeSearch(self, token, action, value):
+        """A confirmation applies only to the pair of conditions just previewed."""
+        stale = "검색 또는 보관함이 바뀌었습니다. 목록에서 다시 선택해 주세요."
+        if self._closing or not self._search_review or token != self._search_serial:
+            return stale
+        scope, name, saved, current, scoped = self._search_review
+        searches = dict(self._saved_searches())
+        if scope != self._search_scope() or name not in searches or searches[name] != saved:
+            return stale
+        if action == "rename":
+            value = value.strip()
+            if not value or len(value) > 40 or not value.isprintable():
+                return "검색 이름을 40자 이내로 입력해 주세요."
+            if value in searches:
+                return "같은 이름의 검색이 있습니다. 다른 이름을 입력해 주세요."
+            searches = {value if key == name else key: entry for key, entry in searches.items()}
+        elif action == "replace":
+            if (scoped or current != self._library.search_settings()
+                    or not self._library.can_replace_search(saved, current)):
+                return stale
+            searches[name] = current
+        elif action == "delete":
+            del searches[name]
+        else:
+            return stale
+        return self._commit_searches(searches)
 
     @Slot(str, bool, result=str)
     def editSearch(self, name, remove):
@@ -305,12 +366,18 @@ class ApplicationController(QObject):
         searches = dict(self._saved_searches())
         if remove:
             searches.pop(name, None)
+        elif self._library.showingResult:
+            return "이번에 저장한 사진을 보는 중입니다. 필터를 지운 뒤 검색을 저장해 주세요."
         else:
             if name in searches:
                 return "같은 이름의 검색이 있습니다. 다른 이름을 입력해 주세요."
             if len(searches) >= 50:
                 return "저장한 검색이 50개입니다. 쓰지 않는 검색을 먼저 지워 주세요."
             searches[name] = self._library.search_settings()
+        return self._commit_searches(searches)
+
+    def _commit_searches(self, searches):
+        self._search_review = None
         groups = self._preferences.get("saved_searches")
         groups = dict(groups) if isinstance(groups, dict) else {}
         if searches:
@@ -517,6 +584,8 @@ class ApplicationController(QObject):
         if pending is None:
             return
         changes, fields = pending
+        if "saved_searches" in changes and self._settings_versions.get("saved_searches") == revision:
+            self._search_error = "" if success else "검색을 저장하지 못해 이전 조건을 유지했습니다. 다시 시도해 주세요."
         if success:
             self._committed_preferences.update(changes)
             if self._error == _SETTINGS_ERROR and revision > self._settings_failure_revision:
@@ -886,6 +955,15 @@ class ApplicationController(QObject):
             return
         snapshot = {**self._preferences, "account": self._account, "output_dir": self._output,
                     "targets": tuple(targets)}
+        proof = self._records.retry_evidence
+        if proof:
+            context, view, marks = proof
+            if context != (_normal_account(self._account), self._output, self._preferences["separate_accounts"]):
+                self._records.retry_start_result(False)
+                self._error = "보관함이 바뀌었습니다. 목록을 새로 고친 뒤 다시 선택해 주세요."
+                self.changed.emit()
+                return
+            snapshot.update(retry_view=view, retry_marks=marks)
         self._begin_manual_outcome()
         self._preparing = True
         self._message = self._error = ""
@@ -931,7 +1009,8 @@ class ApplicationController(QObject):
         options = JobOptions(**{name: snapshot[name] for name in (
             "account", "output_dir", "folder_mode", "scan_mode", "include_videos", "include_gifs",
             "max_video_mb", "separate_accounts", "gif_format", "gif_size", "confirm_each")},
-            targets=tuple(snapshot.get("targets", ())), unsaved_previews=True).validate()
+            targets=tuple(snapshot.get("targets", ())), unsaved_previews=True,
+            retry_view=snapshot.get("retry_view", ""), retry_marks=snapshot.get("retry_marks", ())).validate()
         destination = resolve_storage(options.output_dir, options.account, options.separate_accounts)
         locations = snapshot.get("record_locations", {})
         previous = locations.get(options.account) if isinstance(locations, dict) else None

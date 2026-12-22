@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 
 FlatDialog {
     id: dialog
@@ -9,26 +10,46 @@ FlatDialog {
     property var app: null
     readonly property var records: app ? app.records : null
     readonly property var options: records ? records.relinkRows : []
+    readonly property var info: records ? records.photoInfo : ({})
+    readonly property bool checking: !!records && records.findingPhoto
     property int index: 0
     readonly property var choice: options.length > index ? options[index] : null
     title: "옮긴 사진 확인"
-    subtitle: "같은 사진인지 확인한 뒤 연결하세요. 파일은 옮기지 않고 즐겨찾기와 태그를 유지합니다."
+    subtitle: info.more ? "일치하는 사진이 더 있습니다. 처음 20장에 없다면 직접 고르세요."
+                        : "현재 저장 폴더 안에서 같은 사진을 확인하세요. 연결해도 파일은 옮기지 않습니다."
     preferredWidth: 650
     Connections {
         target: dialog.records
         function onRelinkReady() {
             dialog.index = 0
-            dialog.open()
+            if (!dialog.visible) dialog.open()
         }
     }
-    onChoiceChanged: if (visible && !choice) close()
+    Dialogs.FileDialog {
+        id: picker
+        objectName: "relinkPicker"
+        title: "옮긴 사진 선택"
+        nameFilters: ["사진 (*.jpg *.jpeg *.png *.webp)"]
+        onAccepted: if (dialog.records) dialog.records.choosePhoto(selectedFile)
+    }
+    onInfoChanged: if (visible && !info.folder) close()
     onClosed: if (records) records.clearCandidates()
     footer: DialogButtons {
+        FlatButton {
+            objectName: "chooseMovedPhoto"
+            text: "직접 선택"
+            enabled: !dialog.checking && !!dialog.records && !!dialog.info.folder
+            onClicked: {
+                picker.currentFolder = dialog.info.folder
+                picker.open()
+            }
+        }
         FlatButton {
             objectName: "confirmRelink"
             text: "이 사진 연결"
             tone: "primary"
-            enabled: !!dialog.choice && !!dialog.app && !dialog.app.operationBusy && !dialog.records.unsavedMutating
+            enabled: !!dialog.choice && !dialog.checking && !!dialog.app && !dialog.app.operationBusy
+                     && !dialog.records.unsavedMutating && dialog.records.canLocatePhoto
             onClicked: {
                 dialog.records.linkPhoto(dialog.choice.token)
                 dialog.close()
@@ -63,7 +84,8 @@ FlatDialog {
                             anchors.fill: parent
                             anchors.margins: 4
                             fillMode: Image.PreserveAspectFit
-                            source: !dialog.choice ? "" : column.index ? dialog.choice.after : dialog.choice.before
+                            source: column.index ? (dialog.choice ? dialog.choice.after : "")
+                                                 : dialog.info.before || ""
                         }
                         Label {
                             anchors.centerIn: parent
@@ -74,7 +96,10 @@ FlatDialog {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: !dialog.choice ? "" : column.index ? dialog.choice.name : dialog.choice.original
+                        text: column.index ? (dialog.choice ? dialog.choice.name : "") : dialog.info.original || ""
+                        ToolTip.visible: hover.hovered && truncated
+                        ToolTip.text: text
+                        HoverHandler { id: hover }
                         textFormat: Text.PlainText
                         elide: Text.ElideMiddle
                         font.pixelSize: Theme.fontSmall
@@ -86,19 +111,27 @@ FlatDialog {
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
-                text: dialog.choice ? dialog.choice.reason + " · " + dialog.choice.size : ""
+                text: dialog.checking ? "사진을 확인하는 중…"
+                      : dialog.records && dialog.records.unsavedError ? dialog.records.unsavedError
+                      : dialog.choice ? dialog.choice.reason + " · " + dialog.choice.size
+                      : "자동으로 찾은 사진이 없습니다. 옮긴 사진을 직접 선택하세요."
                 font.pixelSize: Theme.fontSmall
                 wrapMode: Text.WordWrap
                 color: Theme.textMuted
             }
             FlatButton {
+                visible: dialog.options.length > 1
                 text: "이전"
                 tone: "ghost"
                 enabled: dialog.index > 0
                 onClicked: dialog.index--
             }
-            Label { text: (dialog.index + 1) + " / " + dialog.options.length }
+            Label {
+                visible: dialog.options.length > 1
+                text: (dialog.index + 1) + " / " + dialog.options.length
+            }
             FlatButton {
+                visible: dialog.options.length > 1
                 text: "다음"
                 tone: "ghost"
                 enabled: dialog.index + 1 < dialog.options.length

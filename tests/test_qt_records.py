@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from tests import app_data_isolation  # Never open the user's app data.
 from PySide6.QtCore import QCoreApplication
-from luvbox import activity, unsaved
+from luvbox import activity, save_results, unsaved
+from luvbox.protection import AccountGuard
 from luvbox.history import HistoryStore
 from luvbox.qt_records import RecordsController
 from luvbox.storage import resolve_storage
@@ -85,6 +86,102 @@ class RecordsControllerTests(unittest.TestCase):
         self.records.setUnsavedView(view)
         self.wait(lambda: not self.records.unsavedBusy)
 
+    def test_a_reused_catalog_run_id_never_opens_another_saves_photos(self):
+        paths = resolve_storage(self.output, "alice")
+        store = HistoryStore.for_storage(paths)
+        self.addCleanup(store.close)
+        scope = save_results.scope("alice", self.output, False)
+        receipts = []
+        for day, tweet in ((1, "100"), (2, "200")):
+            stamp = f"2026-12-0{day}T10:00:"
+            with patch.object(save_results, "_now", return_value=stamp + "12.100000+09:00"):
+                receipt, _ = save_results.begin(scope, 1, ())
+            receipts.append(receipt)
+            save_results.finish(scope, receipt, "finished", 1, 0, {}, set(), photos={("flat", tweet, 1, "photo")})
+            activity.record_outcome({"run_id": tweet, "status": "finished", "saved": 1, "history_run_id": 1,
+                                     "finished_at": stamp + "12+09:00"}, origin="scheduled", account="alice",
+                                    output_dir=str(self.output), started_at=stamp + "10+09:00")
+        r = self.records
+        r.setLibrary("alice", str(self.output), False)
+        r.loadRuns(0)
+        self.wait(lambda: not r.runBusy and r.runTotal == 2)
+        for row, receipt in zip(r.runRows, reversed(receipts)):
+            self.assertTrue(row["hasResult"])
+            r.openResults(row["token"])
+            self.wait(lambda: not r.resultBusy)
+            self.assertEqual(r.saveResult["id"], receipt)
+            r.closeResults()
+        save_results.forget(scope, receipts[0])
+        r.openResults(r.runRows[1]["token"])
+        self.wait(lambda: not r.resultBusy)
+        self.assertFalse(r.saveResult.get("id"))
+        r.loadRuns(0)
+        self.wait(lambda: not r.runBusy)
+        self.assertEqual([row["hasResult"] for row in r.runRows], [True, False])
+
+    def test_scheduled_result_cannot_be_discarded_or_retried_until_done(self):
+        paths = resolve_storage(self.output, "alice")
+        scope = save_results.scope("alice", self.output, False)
+        key = ("100", 1, "photo")
+        guard = AccountGuard("alice", sleep=lambda *_: None)
+        guard.acquire(respect_cooldown=False)
+        self.addCleanup(guard.close)
+        store = HistoryStore.for_storage(paths)
+        self.addCleanup(store.close)
+        run = store.start_run("flat")
+        receipt, _ = save_results.begin(scope, run, [key])
+        r = self.records
+        r.setLibrary("alice", str(self.output), False)
+        r.openResults("")
+        self.wait(lambda: not r.resultBusy)
+        self.assertTrue(r.saveResult["running"])
+        self.assertEqual(r.saveResult["eligible"], 0)
+        r.eraseResult()
+        r.resumeResult([])
+        self.assertFalse(r.resultBusy)
+        self.assertEqual(self.retries, [])
+        self.assertEqual(save_results.read(scope)[1]["id"], receipt)
+        store.finish_run(run, "error", saved=0, skipped=0)
+        guard.close()
+        r.openResults("")
+        self.wait(lambda: not r.resultBusy)
+        self.assertFalse(r.saveResult["running"])
+        self.assertEqual(r.saveResult["totals"], [1, 0, 0, 0, 1])
+        self.assertEqual(r.saveResult["eligible"], 1)
+
+    def test_result_cancel_stops_the_old_read_and_never_launches_a_retry(self):
+        paths = resolve_storage(self.output, "alice")
+        store = HistoryStore.for_storage(paths)
+        self.addCleanup(store.close)
+        scope = save_results.scope("alice", self.output, False)
+        receipt, _ = save_results.begin(scope, 1, [])
+        entries = {(str(i), 1, "photo"): ("failed", "", 0, 0) for i in range(1000, 1500)}
+        save_results.finish(scope, receipt, "error", 0, 0, entries, set())
+        r = self.records
+        r.setLibrary("alice", str(self.output), False)
+        r.openResults("")
+        self.wait(lambda: not r.resultBusy)
+        calls = []
+        entered, release = Event(), Event()
+        def check(batch):
+            calls.extend(batch)
+            entered.set()
+            release.wait(5)
+            return []
+
+        with patch("luvbox.qt_records._ReadOnlyHistory.recorded_in", side_effect=check):
+            r.resumeResult([])
+            try:
+                self.assertTrue(entered.wait(3))
+                r.closeResults()
+            finally:
+                release.set()
+            r.setActive("runs", True)
+            self.wait(lambda: not r.runBusy)
+        self.assertEqual(len(calls), 250)
+        self.assertFalse(r.saveResult)
+        self.assertFalse(self.retries)
+
     def test_clear_all_does_not_erase_new_or_updated_failures(self):
         self.add([self.item('100'), self.item('101')])
         self.open_unsaved()
@@ -105,6 +202,53 @@ class RecordsControllerTests(unittest.TestCase):
         self.records.releaseAll()
         self.wait(lambda: not self.records.unsavedMutating and not self.records.unsavedBusy)
         self.assertEqual({row['tweet_id'] for row in self.records._unsaved_tokens.values()}, {'200', '300'})
+
+    def check_no_stale_retry(self):
+        records = self.records
+        for request in (records.retrySelected, lambda: records.retry(records.unsavedRows[0]['token']),
+                        records.retryAll):
+            request()
+            self.wait(lambda: not records.unsavedMutating)
+            self.assertEqual(self.retries, [])
+            self.assertIn('새로', records.unsavedStatus)
+
+    def test_removed_failure_cannot_be_retried_from_an_old_tile(self):
+        self.add([self.item('101')])
+        self.open_unsaved()
+        self.records.selectUnsavedPage()
+        unsaved.remove('alice', self.output, [('101', 1, 'photo')])
+        self.check_no_stale_retry()
+
+    def test_replaced_failure_cannot_bypass_the_size_limit(self):
+        self.add([self.item('102', media_type='video')])
+        self.records.setVideoLimit(200)
+        self.open_unsaved()
+        self.records.selectUnsavedPage()
+        self.add([self.item('102', unsaved.SIZE, media_type='video', size_bytes=340*MIB, limit_mb=200)])
+        self.check_no_stale_retry()
+
+    def test_only_the_current_explicit_exclusion_can_be_retried(self):
+        self.exclude('103')
+        self.open_unsaved('excluded')
+        self.records.selectUnsavedPage()
+        self.exclude('103')
+        self.check_no_stale_retry()
+        self.records.refreshUnsaved()
+        self.wait(lambda: not self.records.unsavedBusy)
+        self.records.retry(self.records.unsavedRows[0]['token'])
+        self.wait(lambda: not self.records.unsavedMutating)
+        self.assertEqual(self.retries, [('103_animated_gif_1',)])
+
+    def test_a_new_exclusion_hides_the_failure_from_retry_pages_and_badge(self):
+        self.add([self.item('104')])
+        self.open_unsaved()
+        self.records.selectUnsavedPage()
+        self.exclude('104', media_type='photo')
+        self.check_no_stale_retry()
+        self.records.refresh()
+        self.wait(lambda: not self.records.unsavedBusy and self.records.excludedCount == 1)
+        self.assertEqual((self.records.unsavedCount, self.records.unsavedTotal, self.records.retryableCount),
+                         (0, 0, 0))
 
     def test_a_count_refresh_does_not_replace_the_loaded_page(self):
         self.add([self.item('100')])
@@ -155,6 +299,7 @@ class RecordsControllerTests(unittest.TestCase):
         self.assertEqual(self.records.retryableCount, 2)
         self.assertEqual(self.records.selectedRetryableCount, 2)
         self.records.retry({row['reason']: row for row in self.records.unsavedRows}['size']['token'])
+        self.wait(lambda: not self.records.unsavedMutating)
         self.assertEqual(self.retries, [('200_video_1',)])
 
     def test_retry_all_collects_every_page_and_skips_what_cannot_succeed(self):

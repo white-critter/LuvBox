@@ -336,15 +336,30 @@ Item {
                     wrapMode: Text.Wrap
                     font.pixelSize: Theme.fontSmall
                 }
-                Label {
-                    objectName: "unsavedMessage"
+                RowLayout {
                     Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: review.records ? (review.records.unsavedError || review.records.unsavedStatus) : ""
-                    color: review.records && review.records.unsavedError ? Theme.error : Theme.textMuted
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    font.pixelSize: Theme.fontSmall
+                    visible: message.text.length > 0 || undoLink.visible
+                    Label {
+                        id: message
+                        objectName: "unsavedMessage"
+                        Layout.fillWidth: true
+                        text: review.records ? (review.records.unsavedError || review.records.unsavedStatus) : ""
+                        color: review.records && review.records.unsavedError ? Theme.error : Theme.textMuted
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    FlatButton {
+                        id: undoLink
+                        objectName: "undoPhotoLink"
+                        visible: review.view === "missing" && !!review.records && review.records.canUndoLink
+                        compact: true
+                        text: "연결 되돌리기"
+                        tip: "보관함을 바꾸거나 앱을 닫기 전에 마지막 연결만 되돌릴 수 있습니다."
+                        enabled: !!review.records && !review.records.unsavedBusy && !review.records.unsavedMutating
+                                 && !review.app.operationBusy
+                        onClicked: review.records.undoLink()
+                    }
                 }
             }
         }

@@ -28,7 +28,7 @@ def scene():
     from unittest.mock import patch
 
     from PIL import Image
-    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, Qt, qInstallMessageHandler
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, Qt, QUrl, qInstallMessageHandler
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
     from PySide6.QtTest import QTest
@@ -173,6 +173,7 @@ def scene():
                        started_at="2026-10-30T09:00:00+09:00")
         record_outcome({"run_id": "manual-fixture", "status": "finished", "saved": 12, "skipped": 340,
                         "size_skipped": 1, "failed_media": 1, "history_run_id": run_id,
+                        "finished_at": "2026-10-31T21:08:00+09:00",
                         "message": "X가 보여 주는 좋아요 목록을 모두 확인했습니다. 삭제된 게시물은 빠질 수 있습니다."},
                        origin="manual", account="offline", output_dir=str(paths.output_dir),
                        started_at="2026-10-31T21:05:00+09:00")
@@ -190,12 +191,13 @@ def scene():
         ]
         unsaved.record(fixture_rows, account="offline", output_dir=str(paths.output_dir))
         scope = save_results.scope("offline", paths.output_dir, False)
-        receipt, _ = save_results.begin(scope, run_id, ())
+        with patch.object(save_results, "_now", return_value="2026-10-31T21:05:01+09:00"):
+            receipt, _ = save_results.begin(scope, run_id, ())
         save_results.finish(scope, receipt, "stopped", 1, 0, {
             ("100", 1, "photo"): ("waiting", "", 0, 0),  # already saved
             ("300", 1, "photo"): ("failed", "carol", 0, 0),
             ("301", 2, "video"): ("size", "carol", 340 * 1048576, 200),
-            ("303", 1, "photo"): ("waiting", "", 0, 0)}, set())
+            ("303", 1, "photo"): ("waiting", "", 0, 0)}, set(), photos={("flat", "101", 1, "photo")})
         preview_cache = thumbcache.Cache("offline")
         try:
             preview_cache.put(("302", 1, "animated_gif"), Image.new("RGB", (48, 32), (20, 80, 200)))
@@ -246,8 +248,40 @@ def scene():
             results = find("saveResultDialog")
             wait(lambda: results.property("visible") and not controller.records.resultBusy, "results")
             report = controller.records.saveResult
-            assert report.get("totals") == [3, 1, 1, 1], report
+            assert report.get("totals") == [3, 1, 1, 1, 0], report
             shot(f"{tag}-results")
+            click("showResultPhotos")
+            wait(lambda: window.property("currentScreen") == 1 and not results.property("visible")
+                 and controller.library.showingResult and controller.library.model.total == 1
+                 and controller.library.model.rowCount() == 1, "only newly saved photos")
+            assert "_101_1_photo" in controller.library.model._rows[0]["key"]
+            def new_tiles():
+                return [tile for tile in items(window.contentItem()) if tile.objectName() == "galleryTile"
+                        and tile.property("visible") and tile.property("activeTile") and tile.property("imageReady")
+                        and "_101_1_photo" in tile.property("key")]
+
+            wait(lambda: len(new_tiles()) == 1, "new photo loaded")
+            shot(f"{tag}-new-photos")
+            # At the minimum window height the middle of a tall card can
+            # be clipped. Double-click the visible portion of the photo.
+            tile = new_tiles()[0]
+            point = tile.mapToScene(QPointF(tile.width() / 2, 60)).toPoint()
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+            QTest.qWait(80)
+            QTest.mouseDClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+            preview_dialog = find("previewDialog")
+            wait(lambda: preview_dialog.property("visible") and "_101_1_photo" in controller.library.selectedKey
+                 and not controller.library.busy and controller.library.selectedPreviewUrl, "preview new photo")
+            assert not controller.library.canNext and not controller.library.canPrevious
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            wait(lambda: not preview_dialog.property("visible"), "back to the same result")
+            assert controller.library.showingResult and controller.library.model.total == 1
+            click("galleryEndResult")
+            wait(lambda: not controller.library.showingResult and controller.library.model.total > 1, "all photos")
+            window.setProperty("currentScreen", 0)
+            reveal(find("saveResultsButton"))
+            click("saveResultsButton")
+            wait(lambda: results.property("visible") and not controller.records.resultBusy, "reopen latest")
             click_text("미시도 1")
             wait(lambda: controller.records.saveResult.get("filter") == "waiting", "remaining only")
             click(next(item for item in inside(results) if item.objectName() == "pickResultRow"))
@@ -265,8 +299,33 @@ def scene():
             click("saveCurrentSearch")
             wait(lambda: "내 사진 " + tag in controller.savedSearchNames and not controller.busy, "named search")
             shot(f"{tag}-searches")
-            click_text("내 사진 " + tag)
-            wait(lambda: not searches.property("visible"), "search applied")
+            def manage(name):
+                row = next(item for item in inside(searches) if item.objectName() == "applySavedSearch"
+                           and item.property("text") == name)
+                click(next(item for item in row.parentItem().childItems() if item.objectName() == "manageSavedSearch"))
+                wait(lambda: searches.property("managing"), "manage search")
+
+            manage("내 사진 " + tag)
+            find("renameSearchField").setProperty("text", "다시 볼 사진 " + tag)
+            click("renameSearchButton")
+            wait(lambda: "다시 볼 사진 " + tag in controller.savedSearchNames and not controller.busy, "rename search")
+            controller.library.setFavoriteOnly(True)
+            manage("다시 볼 사진 " + tag)
+            conditions = {item.objectName(): item.property("text") for item in inside(searches)
+                          if item.objectName().endswith("SearchConditions")}
+            assert "즐겨찾기" in conditions["currentSearchConditions"]
+            assert "즐겨찾기" not in conditions["savedSearchConditions"]
+            click("replaceSearch")
+            shot(f"{tag}-search-change")
+            click("cancelSearchEdit")
+            assert "즐겨찾기" not in controller.searchSummary("다시 볼 사진 " + tag)
+            click("replaceSearch")
+            click("confirmSearchEdit")
+            wait(lambda: not controller.busy and not searches.property("managing"), "replace search")
+            controller.library.setFavoriteOnly(False)
+            click_text("다시 볼 사진 " + tag)
+            wait(lambda: not searches.property("visible") and controller.library.filterFavoriteOnly, "search applied")
+            controller.library.resetFilters()
             window.setProperty("currentScreen", 0)
             QTest.qWait(80)
 
@@ -581,6 +640,32 @@ def scene():
              and controller.records.missingCount == 0, "linked moved photo")
         assert moved.is_file() and not gone.exists()
         assert {path: path.read_bytes() for path in files} == original
+        assert controller.records.canUndoLink
+        content = moved.read_bytes()
+        shot("connected")
+        click("undoPhotoLink")
+        wait(lambda: not controller.records.unsavedBusy and not controller.records.unsavedMutating
+             and controller.records.missingCount == 1 and len(tiles()) == 1, "undo last link")
+        assert moved.read_bytes() == content and not gone.exists() and not controller.records.canUndoLink
+        click(tiles()[0])
+        click("locatePhoto")
+        wait(lambda: relink.property("visible") and find("chooseMovedPhoto").property("enabled"), "pick moved photo")
+        controller.records.choosePhoto(QUrl.fromLocalFile(str(paths.media_dir.parent / "outside.png")))
+        wait(lambda: not controller.records.findingPhoto and controller.records.unsavedError, "outside blocked")
+        assert not find("confirmRelink").property("enabled")
+        controller.records.choosePhoto(QUrl.fromLocalFile(str(moved)))
+        wait(lambda: not controller.records.findingPhoto and find("confirmRelink").property("enabled"), "preview choice")
+        controller.records.choosePhoto(QUrl("invalid"))
+        wait(lambda: not find("confirmRelink").property("enabled"), "clear invalid selection")
+        assert relink.property("visible") and find("chooseMovedPhoto").property("enabled")
+        controller.records.choosePhoto(QUrl.fromLocalFile(str(moved)))
+        wait(lambda: not controller.records.findingPhoto and find("confirmRelink").property("enabled"), "pick again")
+        shot("manual-photo")
+        click("confirmRelink")
+        wait(lambda: not controller.records.unsavedBusy and not controller.records.unsavedMutating
+             and controller.records.missingCount == 0, "manually linked moved photo")
+        assert moved.read_bytes() == content and not gone.exists()
+
         # Paging must not turn a one-photo retry into a request for everything.
         window.setProperty("currentScreen", 0)
         large, _ = save_results.begin(scope, old_run, ())
@@ -597,6 +682,35 @@ def scene():
         click("resumeSaveResult")
         wait(lambda: started and not controller.busy, "one selected across pages")
         assert started[0].targets == ("600_1",), started[0].targets
+        assert started[0].retry_view == "result" and started[0].retry_marks == (str(large),)
+        started.clear()
+        click("saveResultsButton")
+        wait(lambda: controller.records.saveResult.get("id") == large, "reopen result")
+        click(next(item for item in inside(results) if item.objectName() == "pickResultRow"))
+        other, _ = save_results.begin(scope, old_run + 100, ())
+        save_results.finish(scope, other, "finished", 1, 0, {}, {("600", 1, "photo")})
+        click("resultNextPage")
+        wait(lambda: controller.records.saveResult.get("page") == 1, "selection resolved")
+        assert not find("resumeSaveResult").property("enabled")
+        assert find("clearResultPicks").property("text") == "전체로 전환" and not started
+        shot("resolved-pick")
+        click("clearResultPicks")
+        wait(lambda: "100개" in find("resumeSaveResult").property("text"), "explicit return to all")
+        click("showRemaining")
+        wait(lambda: controller.records.saveResult.get("id") == -1, "all pending")
+        before = len(save_results.remaining(scope))
+        click(next(item for item in inside(results) if item.objectName() == "pickResultRow"))
+        click("removePending")
+        shot("queue-remove")
+        click("removePending")
+        wait(lambda: not controller.records.resultBusy and len(save_results.remaining(scope)) == before - 1,
+             "dismiss only the selected pending item")
+        assert not find("resumeSaveResult").property("enabled")
+        assert "1개를 대기 목록" in controller.records.saveResult["note"]
+        click("refreshSaveResult")
+        wait(lambda: not controller.records.resultBusy, "refresh keeps selection empty")
+        assert not find("resumeSaveResult").property("enabled")
+        assert not started and {path: path.read_bytes() for path in files} == original
 
         controller.requestClose()
         wait(lambda: controller.shutdownReady, "shutdown")

@@ -221,6 +221,16 @@ def counts(account, output_dir) -> dict:
     return {reason: found.get(reason, 0) for reason in REASONS}
 
 
+def failures(account, output_dir):
+    """One consistent, bounded snapshot for joining failures to current media."""
+    return _read("SELECT * FROM unsaved WHERE account=? AND folder=? AND reason IN (?,?) "
+                 "ORDER BY last_seen DESC,rowid DESC", (*_scope(account, output_dir), FAILED, SIZE))
+
+
+def fits_limit(reason, size, old_limit, limit):
+    return reason != SIZE or not limit or (old_limit > 0 and limit > old_limit and size <= limit * 1048576)
+
+
 def retryable_count(account, output_dir, limit_mb) -> int:
     """Failed rows, plus size-limited rows the current limit can now accept.
 

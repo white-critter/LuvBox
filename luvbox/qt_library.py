@@ -155,6 +155,22 @@ def _format_size(size_bytes: int | None) -> str:
 
 
 class _ReadOnlyHistory(ReadOnlyHistory):
+    _photo_selection = None
+
+    def restrict_photos(self, request):
+        """A private, read-only gallery connection for exactly one receipt."""
+        from . import save_results
+        library = save_results.scope(request.account, request.output_dir, request.separate_accounts)
+        self._photo_selection = save_results.photo_filter(self._db, library, request.receipt)
+
+    def _filter_clause(self, *args, **kwargs):
+        where, params = super()._filter_clause(*args, **kwargs)
+        if self._photo_selection is not None:
+            clause, extra = self._photo_selection
+            where += (" AND " if where else " WHERE ") + clause
+            params = (*params, *extra)
+        return where, params
+
     @staticmethod
     def _records_root():
         return records_root()
@@ -179,6 +195,7 @@ class _Request:
     duplicate_only: bool = False
     ai_category: str = ""
     ai_origin: str = ""
+    receipt: int = 0
 
     def location(self):
         return resolve_storage(self.output_dir, self.account, self.separate_accounts)
@@ -255,6 +272,8 @@ class LibraryRepository:
                 # does. The thumbnail provider checks each file again (link
                 # and resolved path) before and after decoding it.
                 store._folder_cache = {}
+                if getattr(request, "receipt", 0):
+                    store.restrict_photos(request)
                 period = ((request.date_field, request.date_from, request.date_to)
                           if request.date_from or request.date_to else None)
                 # Continue from the last row this view already accepted. An
@@ -1103,12 +1122,16 @@ class LibraryRepository:
         period = ((request.date_field, request.date_from, request.date_to)
                   if request.date_from or request.date_to else None)
         media_type = "all" if request.duplicate_only else request.media_type
+        if getattr(request, "receipt", 0):
+            media_type = "photo"  # avoid the unfiltered, whole-gallery fast path
         filtered = (media_type != "all" or bool(request.query) or period is not None
                     or bool(request.author) or bool(request.hashtag) or bool(request.favorite_only)
                     or bool(request.user_tag) or bool(getattr(request, "ai_category", ""))
                     or bool(getattr(request, "ai_origin", "")))
         try:
             with closing(_ReadOnlyHistory(request.location())) as store:
+                if getattr(request, "receipt", 0):
+                    store.restrict_photos(request)
                 if hasattr(store, "duplicate_copy_identities"):
                     stored = (store.duplicate_copy_identities(
                                   media_type, request.query, period=period, author=request.author,
@@ -1591,7 +1614,7 @@ class LibraryController(QObject):
                         self._query, self._media_type, self._order, self._author,
                         self._date_field, self._date_from, self._date_to, self._hashtag,
                         self._favorite_only, self._user_tag, self._duplicate_only,
-                        self._ai_category, self._ai_origin)
+                        self._ai_category, self._ai_origin, self._receipt)
 
     def _teach_identity(self, key):
         """``(what the repository's teach_tag names this tile by, is it a photo)``; None for another list's key."""
@@ -1618,6 +1641,8 @@ class LibraryController(QObject):
         self._output_dir = ""
         self._separate_accounts = False
         self._query = ""
+        self._receipt = 0
+        self._receipt_label = ""
         self._media_type = "all"
         self._order = "saved"
         self._author = ""
@@ -1986,9 +2011,15 @@ class LibraryController(QObject):
     def dateTo(self):
         return self._date_to
 
+    @Property(bool, notify=changed)
+    def showingResult(self):
+        return bool(self._receipt)
+
     @Property(str, notify=changed)
     def filterSummary(self):
         parts = []
+        if self._receipt:
+            parts.append("이번에 저장한 사진 · " + self._receipt_label)
         if self._query:
             parts.append("검색: " + self._query)
         if self._author:
@@ -2345,7 +2376,8 @@ class LibraryController(QObject):
                     basis=self._date_field, first=self._date_from, last=self._date_to, days=self._recent_days,
                     kind=self._media_type, order=self._order)
 
-    def restore_search(self, saved):
+    def _search_dates(self, saved):
+        """Validate without changing the gallery, including relative dates."""
         if self._closed or not isinstance(saved, dict):
             return False
         for name, default in self.search_settings().items():
@@ -2368,6 +2400,53 @@ class LibraryController(QObject):
                 return False
         except ValueError:
             return False
+        return first, last
+
+    def can_replace_search(self, saved, current):
+        """Compare the actual filters, not the day a relative search was saved."""
+        if self._receipt or not self._search_dates(current):
+            return False
+        if not self._search_dates(saved):
+            return True
+
+        def effective(settings):
+            values = dict(settings)
+            if values["days"]:
+                values["first"] = values["last"] = ""
+            elif not (values["first"] or values["last"]):
+                values["basis"] = ""
+            if values["duplicates"]:
+                values["kind"] = values["order"] = ""
+            return values
+
+        return effective(saved) != effective(current)
+
+    def describe_search(self, saved):
+        if not self._search_dates(saved):
+            return "저장한 조건을 확인할 수 없습니다."
+        kind = {"all": "전체", "photo": "사진", "video": "영상", "animated_gif": "GIF"}
+        order = {"saved": "최근 저장", "posted": "최신 게시물", "posted_oldest": "오래된 게시물", "liked": "좋아요순"}
+        parts = (["중복 사진"] if saved["duplicates"] else [kind[saved["kind"]], order[saved["order"]]])
+        for field, prefix in (("query", "검색어 "), ("author", "작성자 @"), ("hashtag", "해시태그 "),
+                              ("tag", "내 태그 "), ("ai", "AI 분류 ")):
+            if saved[field]:
+                parts.append(prefix + saved[field])
+        if saved["favorites"]:
+            parts.append("즐겨찾기")
+        basis = "게시일 " if saved["basis"] == "posted" else "저장일 "
+        if saved["days"]:
+            parts.append(f"{basis}최근 {saved['days']}일")
+        elif saved["first"] or saved["last"]:
+            parts.append(basis + (saved["first"] or "처음") + " ~ " + (saved["last"] or "끝"))
+        return " · ".join(parts)
+
+    def restore_search(self, saved):
+        dates = self._search_dates(saved)
+        if not dates:
+            return False
+        first, last = dates
+        days = saved["days"]
+        self._receipt, self._receipt_label = 0, ""
         self._query, self._author, self._hashtag = saved["query"], saved["author"], saved["hashtag"]
         self._user_tag, self._ai_category, self._ai_origin = saved["tag"], saved["ai"], ""
         self._favorite_only, self._duplicate_only = saved["favorites"], saved["duplicates"]
@@ -2382,12 +2461,21 @@ class LibraryController(QObject):
         self._refresh(reload_authors=False)
         return True
 
+    def show_result(self, receipt, label):
+        if self._closed or not self._account or not self._output_dir or receipt <= 0:
+            return False
+        self._clear_filters()
+        self._receipt, self._receipt_label = receipt, label
+        self._refresh(reload_authors=False)
+        return True
+
     @Slot()
     def resetFilters(self):
         self._clear_filters()
         self._refresh(reload_authors=False)
 
     def _clear_filters(self):
+        self._receipt, self._receipt_label = 0, ""
         self._recent_days = 0
         author_changed = self._author != ""
         hashtag_changed = self._hashtag != ""

@@ -259,6 +259,105 @@ class SettingsCommitTests(unittest.TestCase):
         self.assertEqual(app.editSearch("이번 주", True), "")
         self.assertEqual(app.savedSearchNames, [])
 
+    def test_a_new_day_does_not_make_a_relative_search_a_different_search(self):
+        from datetime import date, timedelta
+        app = self.controller
+        self.wait_for(lambda: not app.busy)
+        library = app.library
+        library.recentDays(7)
+        self.assertEqual(app.editSearch("최근", False), "")
+        self.wait_for(lambda: not app.busy)
+        saved = app._saved_searches()["최근"]
+        for name, offset in (("first", 10), ("last", 4)):
+            saved[name] = (date.today() - timedelta(days=offset)).isoformat()
+        review = app.reviewSearch("최근")
+        self.assertEqual(review["current"], review["saved"])
+        self.assertFalse(review["canReplace"])
+        self.assertTrue(app.changeSearch(review["token"], "replace", ""))
+        library.recentDays(30)
+        self.assertTrue(app.reviewSearch("최근")["canReplace"])
+
+    def test_failed_replace_retains_the_saved_conditions_and_the_current_gallery(self):
+        app = self.controller
+        self.wait_for(lambda: not app.busy)
+        library = app.library
+        library.search("이전")
+        self.assertEqual(app.editSearch("검색", False), "")
+        self.wait_for(lambda: not app.busy)
+        library.search("현재")
+        review = app.reviewSearch("검색")
+        self.settings.update.side_effect = OSError("private")
+        self.assertEqual(app.changeSearch(review["token"], "replace", ""), "")
+        self.wait_for(lambda: not app.busy)
+        self.assertNotIn("private", app.searchError)
+        self.assertTrue(app.searchError)
+        self.assertIn("이전", app.searchSummary("검색"))
+        self.assertIn("현재", app.searchSummary(""))
+        self.assertTrue(app.reviewSearch("검색")["canReplace"])
+
+    def test_rename_preview_and_overwrite_never_change_the_active_filters(self):
+        app = self.controller
+        self.wait_for(lambda: not app.busy)
+        library = app.library
+        library.search("봄날")
+        library.recentDays(30)
+        self.assertEqual(app.editSearch("기존", False), "")
+        self.wait_for(lambda: not app.busy)
+        library.resetFilters()
+        library.setFilters("photo", "posted", "new")
+        library.setFavoriteOnly(True)
+        self.assertEqual(app.editSearch("중복", False), "")
+        self.wait_for(lambda: not app.busy)
+        snapshot = app.reviewSearch("기존")
+        self.assertIn("봄날", snapshot["saved"])
+        self.assertIn("최근 30일", snapshot["saved"])
+        self.assertIn("작성자 @new", snapshot["current"])
+        self.assertTrue(snapshot["canReplace"])
+        requested = library.search_settings()
+        for name in ("", "중복", "김" * 41):
+            self.assertTrue(app.changeSearch(snapshot["token"], "rename", name))
+        self.assertFalse(app.changeSearch(snapshot["token"], "rename", "바꾼 이름"))
+        self.wait_for(lambda: not app.busy)
+        self.assertEqual(app.savedSearchNames, ["바꾼 이름", "중복"])
+        self.assertIn("봄날", app.searchSummary("바꾼 이름"))
+        self.assertTrue(app.changeSearch(snapshot["token"], "replace", ""))
+        current = app.reviewSearch("바꾼 이름")
+        self.assertEqual(app.changeSearch(current["token"], "replace", ""), "")
+        self.wait_for(lambda: not app.busy)
+        self.assertEqual(library.search_settings(), requested)
+        library.resetFilters()
+        self.assertTrue(app.openSearch("바꾼 이름"))
+        self.assertEqual(library.search_settings(), requested)
+
+    def test_stale_previews_and_failed_writes_preserve_the_saved_conditions(self):
+        app = self.controller
+        self.wait_for(lambda: not app.busy)
+        self.assertFalse(app.editSearch("원본", False))
+        self.wait_for(lambda: not app.busy)
+        app.library.search("새 조건")
+        review = app.reviewSearch("원본")
+        app.library.search("다른 조건")
+        self.assertTrue(app.changeSearch(review["token"], "replace", ""))
+        original = app._output
+        app._output += "2"
+        self.assertTrue(app.changeSearch(review["token"], "delete", ""))
+        app._output = original
+        current = app.reviewSearch("원본")
+        self.settings.update.side_effect = OSError("private")
+        self.assertFalse(app.changeSearch(current["token"], "rename", "신규"))
+        self.wait_for(lambda: not app.busy)
+        self.assertEqual(app.savedSearchNames, ["원본"])
+        self.assertNotIn("private", app.searchError)
+        self.assertIn("이전", app.searchError)
+        self.settings.update.side_effect = None
+        self.assertTrue(app.openSearch("원본"))
+        self.assertEqual(app.library.search_settings()["query"], "")
+        review = app.reviewSearch("원본")
+        self.assertFalse(app.changeSearch(review["token"], "delete", ""))
+        self.wait_for(lambda: not app.busy)
+        self.assertFalse(app.searchError)
+        self.assertFalse(app.savedSearchNames)
+
     def test_close_cancels_a_download_waiting_for_settings_commit(self):
         options = JobOptions("example", self.controller.outputFolder)
         self.patch("luvbox.qt_app.ApplicationController._prepare_save",

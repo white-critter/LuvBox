@@ -369,6 +369,9 @@ class JobOptions:
     # unsaved list can show it. The app turns this on; code that builds
     # options itself (and every test) makes no such request.
     unsaved_previews: bool = False
+    # Proof of which version of each entry the person chose. Not a preference.
+    retry_view: str = ""
+    retry_marks: tuple = ()
 
     @property
     def media_signature(self) -> str:
@@ -400,7 +403,16 @@ class JobOptions:
             raise UserValueError("동영상·GIF 크기 제한은 0 이상의 숫자(MB)로 입력해 주세요. 0은 제한 없음입니다.")
         if not isinstance(self.targets, (list, tuple)):
             raise UserValueError("다시 받을 파일 목록을 확인해 주세요.")
+        if not all(isinstance(key, str) for key in self.targets):
+            raise UserValueError("다시 받을 파일 목록을 확인해 주세요.")
         targets = tuple(dict.fromkeys(self.targets))
+        if (self.retry_view not in ("", "unsaved", "missing", "excluded", "result")
+                or not isinstance(self.retry_marks, (list, tuple))
+                or (self.retry_view and (not targets or len(self.retry_marks) != len(targets)))
+                or (not self.retry_view and self.retry_marks)
+                or not all(isinstance(mark, str) and 0 < len(mark) <= 256
+                           for mark in self.retry_marks)):
+            raise UserValueError("다시 받을 파일 목록을 새로 고친 뒤 다시 선택해 주세요.")
         if len(targets) > RETRY_LIMIT:
             raise UserValueError(f"다시 받을 파일은 한 번에 {RETRY_LIMIT:,}개까지 고를 수 있습니다.")
         if not all(isinstance(key, str) and _RETRY_KEY.fullmatch(key) and
@@ -415,7 +427,7 @@ class JobOptions:
         except (OSError, RuntimeError):
             raise UserValueError("저장 폴더 경로를 확인해 주세요.") from None
         return replace(self, account=account, output_dir=str(output),
-                       folder_mode=folder_mode, scan_mode=scan_mode, targets=targets)
+                       folder_mode=folder_mode, scan_mode=scan_mode, targets=targets, retry_marks=tuple(self.retry_marks))
 
 
 # Match whole terms: a plain substring test would read gallery-dl's
@@ -781,6 +793,7 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
     last_tweet_id = last_posted_at = ""
     # Media this run could not store, and earlier unsaved media it did store.
     # Both are written once at the end, as (tweet_id, num, media_type).
+    saved_photos = set()
     receipt_id = None
     receipt_scope = None
     outstanding = {}
@@ -1076,7 +1089,8 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             active_job.last_output = ("existing", str(path))
 
     class PhotoJob(job.DownloadJob):
-        def __init__(self, url):
+        def __init__(self, url, retry_keys=()):
+            self.retry_keys = retry_keys
             super().__init__(url)
             self.out = EventsOutput()
             self.current_media = {}
@@ -1199,6 +1213,12 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             if not self.extractor.cookies_check(("auth_token",)):
                 raise exception.AuthRequired("authenticated cookies")
             check_stop()
+            # From here on the post is being checked. A stop while reading
+            # it must not be reported like a post we never reached.
+            for key in self.retry_keys:
+                identity = _key_identity(key)
+                if outstanding.get(identity, (None,))[0] == save_results.WAITING:
+                    outstanding[identity] = (save_results.INCOMPLETE, "", 0, 0)
 
         def initialize(self, kwdict=None):
             super().initialize(kwdict)
@@ -1484,6 +1504,8 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
                             history.record_media(normalized.folder_mode, kwdict, media_path, status=media_status)
                         except HistoryError as exc:
                             raise _catalog_unavailable(exc) from None
+                        if media_status == "saved" and media_type == "photo":
+                            saved_photos.add((normalized.folder_mode, *identity))
                         failed_media.discard(identity)
                         size_limited_media.discard(identity)
                         unsaved_items.pop(identity, None)
@@ -2040,6 +2062,27 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         history.reconcile_deletions()
         if selected_pending:
             raise UserValueError("선택한 파일의 휴지통 이동이 중단됐습니다. 삭제 이력과 파일 상태를 확인한 뒤 다시 선택해 주세요.")
+        receipt_scope = save_results.scope(normalized.account, normalized.output_dir, normalized.separate_accounts)
+        try:
+            save_results.recover(receipt_scope, history)
+        except (OSError, sqlite3.Error):
+            emit({"type": "log", "level": "warning", "message": "이전 저장 결과를 확인하지 못했습니다."})
+        if normalized.retry_view:
+            check_stop()
+            requested = dict(zip(map(_key_identity, normalized.targets), normalized.retry_marks))
+            try:
+                current = save_results.recheck(receipt_scope, history, normalized.retry_view,
+                                               requested, normalized.max_video_mb)
+            except unsaved.UnsavedError:
+                raise UserValueError("다시 받을 목록을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택해 주세요.") from None
+            if not current:
+                raise UserValueError("저장 상태가 바뀌어 다시 받을 항목이 없습니다. 목록을 새로 고쳐 주세요.")
+            if len(current) != len(requested):
+                emit({"type": "log", "level": "info",
+                      "message": f"저장 상태가 바뀐 {len(requested) - len(current):,}개를 건너뜁니다."})
+                accepted = tuple(k for k in normalized.targets if _key_identity(k) in current)
+                normalized = replace(normalized, targets=accepted,
+                                     retry_marks=tuple(requested[_key_identity(k)] for k in accepted))
         targets = frozenset(normalized.targets)
         ignored = history.ignored_media()
         try:
@@ -2077,7 +2120,6 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         run_id = history.start_run(normalized.folder_mode,
                                    scan_mode="retry" if targets else "quick" if quick_scan else "full",
                                    media_signature=normalized.media_signature)
-        receipt_scope = save_results.scope(normalized.account, normalized.output_dir, normalized.separate_accounts)
         outstanding = {_key_identity(k): (save_results.WAITING, "", 0, 0) for k in normalized.targets}
         try:
             receipt_id, previous_pending = save_results.begin(receipt_scope, run_id, outstanding)
@@ -2107,11 +2149,19 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
                 try:
                     for tweet_id, keys in _retry_groups(normalized.targets):
                         check_stop()
-                        active_job = PhotoJob(f"https://x.com/i/web/status/{tweet_id}")
+                        active_job = PhotoJob(f"https://x.com/i/web/status/{tweet_id}", keys)
                         active_job.run()
                         if catalog_damaged:
                             raise CatalogDamaged(catalog_error)
                         if guard.failure or handler.fatal or handler.rate_limited:
+                            reason = ("rate" if guard.retry_at or handler.rate_limited else
+                                      "login" if auth_response_rejected or handler.error_kind == "authentication"
+                                      else save_results.INCOMPLETE)
+                            for key in keys:
+                                identity = _key_identity(key)
+                                state = outstanding.get(identity, (None,))[0]
+                                if state in (save_results.WAITING, save_results.INCOMPLETE):
+                                    outstanding[identity] = (reason, "", 0, 0)
                             exit_code = 1
                             break
                         # A stop while this tweet was handled is not its outcome.
@@ -2262,7 +2312,8 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             try:
                 for key in review_declined:
                     outstanding.pop(_key_identity(key), None)
-                save_results.finish(receipt_scope, receipt_id, status, saved, skipped, outstanding, resolved_pending)
+                save_results.finish(receipt_scope, receipt_id, status, saved, skipped, outstanding,
+                                    resolved_pending, photos=saved_photos)
             except OSError:
                 emit({"type": "log", "level": "warning", "message": "저장 결과를 갱신하지 못했습니다. 실행 기록을 확인해 주세요."})
         if history is not None:

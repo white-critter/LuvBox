@@ -350,6 +350,20 @@ class ControllerTests(LostCatalog):
         self.assertEqual([set(request) for request in self.retries],
                          [{archive_key(*self.identity(tweet)) for tweet in ("202", "203")}])
 
+    def test_a_new_missing_record_for_the_same_item_needs_a_new_choice(self):
+        self.open()
+        self.records.selectUnsavedPage()
+        with self.store() as store, store._db:
+            store._db.execute("UPDATE media SET updated_at='2030-01-01' WHERE tweet_id='201'")
+        self.records.retrySelected()
+        self.wait(lambda: not self.records.unsavedMutating)
+        self.assertEqual(set(self.retries[0]), {"202_1", "203_1"})
+        self.records.settleSelected()
+        self.wait(lambda: not self.records.unsavedMutating and not self.records.unsavedBusy)
+        self.assertEqual(self.records.missingCount, 1)
+        with self.store() as store:
+            self.assertNotIn(self.identity("201"), store.ignored_media())
+
     def test_bulk_work_never_adds_newly_missing_files_even_when_the_total_is_unchanged(self):
         self.open()
         self.files["201"].write_bytes(b"restored")

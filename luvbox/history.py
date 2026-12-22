@@ -1331,6 +1331,17 @@ class HistoryStore:
             (*modes, tweet_id, number, media_type)).fetchone() is not None
 
     @_safe
+    def recorded_in(self, batch):
+        """Look up a bounded batch of identities through the layout-first index."""
+        if not batch or len(batch) > 250:
+            raise HistoryError(_HISTORY_HELP)
+        marks = ",".join("(?,?,?)" for _ in batch)
+        return [tuple(row) for row in self._db.execute(
+            f"WITH wanted(t,n,k) AS (VALUES {marks}) SELECT t,n,k FROM wanted WHERE EXISTS ("
+            f"SELECT 1 FROM media WHERE folder_mode IN {_MODE_LIST} AND tweet_id=t AND num=n AND media_type=k)",
+            [value for identity in batch for value in identity])]
+
+    @_safe
     def media_record(self, folder_mode: str, metadata: dict) -> dict | None:
         """Look up a single layout/media identity without changing its record."""
         tweet_id, number = self._key(metadata)
@@ -2014,7 +2025,11 @@ class HistoryStore:
         rows, _, _, found = self._file_snapshot(verify_files=verify_files)
         return self._missing(rows, found)
 
-    def _missing(self, rows: list[dict], found: set) -> list[dict]:
+    @staticmethod
+    def _missing_version(group):
+        return "|".join(sorted(row["folder_mode"] + "/" + row["updated_at"] for row in group))
+
+    def _missing(self, rows: list[dict], found: set, *, with_versions=False) -> list[dict]:
         """One entry per media without any present file, newest save first.
 
         Each carries what is known across its layouts, whether the user chose
@@ -2052,6 +2067,8 @@ class HistoryStore:
             item["removed"] = ("declined" if group[0]["record_source"] == "declined" else
                                removed.get((*identity, item["missing_since"]), ""))
             item["archive_key"] = archive_key(*identity)
+            if with_versions:
+                item["version"] = self._missing_version(group)
             items.append(item)
         items.sort(key=lambda item: (item["saved_at"] or item["posted_at"] or "", item["tweet_id"], item["num"]),
                    reverse=True)
@@ -2188,7 +2205,21 @@ class HistoryStore:
             raise ValueError("invalid excluded key limit")
         return tuple(archive_key(*identity) for identity in self._excluded_identities(limit))
 
-    def _confirmed_missing(self, path: str, parents: dict | None = None) -> bool:
+    def _stable_missing_folders(self, approved):
+        # Recheck the directories whose validation a read-only pass shared.
+        # Substitution, an inaccessible path or an unplugged drive invalidates it.
+        if not self._available_media_folder():
+            return False
+        try:
+            for folder, version in (approved or {}).items():
+                current = folder.lstat()
+                if (current.st_dev, current.st_ino) != version or not self._real_folders(folder):
+                    return False
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _confirmed_missing(self, path: str, parents: dict | None = None, *, approved=None) -> bool:
         """A missing name is actionable only under our current, reachable root.
 
         Never treat a failed stat, a directory, a link or an old location as
@@ -2213,6 +2244,23 @@ class HistoryStore:
             try:
                 candidate.lstat()
             except FileNotFoundError:
+                # Each file gets its own lstat. Only for ordinary generated
+                # names can the remaining root checks be shared with a sibling.
+                # Actions always take the full path below.
+                if approved is not None and _FILENAME.fullmatch(candidate.name):
+                    if folder in approved:
+                        return not self._drive_disconnected(path)
+                    checked = self._path_in_root(candidate, self.output_dir)
+                    if checked is None:
+                        return False
+                    if checked == candidate:
+                        try:
+                            stamp = folder.lstat()
+                        except FileNotFoundError:
+                            pass  # a missing subfolder is not a reusable check
+                        else:
+                            approved[folder] = (stamp.st_dev, stamp.st_ino)
+                    return not self._drive_disconnected(path)
                 return self.is_download_path(path) and not self._drive_disconnected(path)
         except (OSError, ValueError):
             return False
@@ -2235,6 +2283,7 @@ class HistoryStore:
         where, params = self._filter_clause("all", "", include_deleted=False)
         blocked = self._ignored()
         lost = set()
+        approved = {}
         parents = {}
         checked = set()
         for row in self._db.execute(
@@ -2242,7 +2291,7 @@ class HistoryStore:
             identity = (row[0], row[1], row[2])
             if identity in blocked:
                 continue
-            if self._confirmed_missing(row[3] or row[4], parents):
+            if self._confirmed_missing(row[3] or row[4], parents, approved=approved):
                 lost.add(identity)
                 if not row[3]:
                     checked.add((identity, row[4]))
@@ -2256,9 +2305,9 @@ class HistoryStore:
                     "SELECT tweet_id,num,media_type,last_path FROM media WHERE path='' AND last_path!=''"):
                 identity = (row[0], row[1], row[2])
                 if (identity in lost and (identity, row[3]) not in checked
-                        and not self._confirmed_missing(row[3], parents)):
+                        and not self._confirmed_missing(row[3], parents, approved=approved)):
                     lost.discard(identity)
-        return lost if self._available_media_folder() else set()
+        return lost if self._stable_missing_folders(approved) else set()
 
     def _available_media_folder(self) -> bool:
         try:
@@ -2280,7 +2329,7 @@ class HistoryStore:
                     f"WITH wanted(t,n,k) AS (VALUES {marks}) SELECT media.* FROM wanted CROSS JOIN media "
                     f"ON media.folder_mode IN {_MODE_LIST} AND media.tweet_id=t AND media.num=n "
                     "AND media.media_type=k", [v for identity in batch for v in identity]))
-            return self._missing(rows, set())
+            return self._missing(rows, set(), with_versions=True)
 
     @_safe
     def lost_count(self) -> int:
@@ -2312,7 +2361,7 @@ class HistoryStore:
             raise ValueError("invalid lost key limit")
         return tuple(item["archive_key"] for item in self._lost_items()[:limit])
 
-    def _lost_targets(self, chosen: list[tuple]) -> list[tuple]:
+    def _lost_targets(self, chosen: list[tuple], *, cancelled=None, versions=None) -> list[tuple]:
         """Subset of ``chosen`` that currently match ``_lost_items`` without scanning every file."""
         if not chosen or not self._available_media_folder():
             return []
@@ -2323,21 +2372,27 @@ class HistoryStore:
                       "AND media.media_type=? LIMIT 1")
         targets = []
         parents = {}
-        for identity in chosen:
+        approved = {} if self._folder_cache is not None else None
+        for index, identity in enumerate(chosen):
+            if cancelled and index % 64 == 0 and cancelled():
+                return []
             if identity in ignored or self._db.execute(listed_sql, (*params, *identity)).fetchone() is None:
                 continue
-            if all(self._confirmed_missing(row["path"] or row["last_path"], parents)
-                   for row in self._lost_locations(identity)):
+            locations = self._lost_locations(identity)
+            if versions is not None and versions.get(identity) != self._missing_version(locations):
+                continue
+            if locations and all(self._confirmed_missing(row["path"] or row["last_path"], parents, approved=approved)
+                                 for row in locations):
                 targets.append(identity)
-        return targets
+        return targets if self._stable_missing_folders(approved) else []
 
     def _lost_locations(self, identity):
         return self._db.execute(
-            f"SELECT folder_mode,path,last_path FROM media WHERE folder_mode IN {_MODE_LIST} "
+            f"SELECT folder_mode,path,last_path,updated_at FROM media WHERE folder_mode IN {_MODE_LIST} "
             "AND tweet_id=? AND num=? AND media_type=?", identity).fetchall()
 
     @_safe
-    def exclude_lost(self, items=None) -> int:
+    def exclude_lost(self, items=None, *, versions=None) -> int:
         """Take lost media out of the gallery and stop downloading them again. Records stay.
 
         ``items`` is ``(tweet_id, num, media_type)``, or ``None`` for every lost
@@ -2358,7 +2413,7 @@ class HistoryStore:
                         or media_type not in _TYPES):
                     raise HistoryError(_HISTORY_HELP)
                 chosen.append((tweet_id, number, media_type))
-            targets = self._lost_targets(list(dict.fromkeys(chosen)))
+            targets = self._lost_targets(list(dict.fromkeys(chosen)), versions=versions)
         if not targets:
             return 0
         stamp = _now()
@@ -2368,6 +2423,7 @@ class HistoryStore:
                 rows = self._lost_locations(identity)
                 # Recheck at the point of the change, even for the whole-list action.
                 if (not rows or not self._available_media_folder()
+                        or (versions is not None and versions.get(identity) != self._missing_version(rows))
                         or not all(self._confirmed_missing(row["path"] or row["last_path"]) for row in rows)):
                     continue
                 for row in rows:
