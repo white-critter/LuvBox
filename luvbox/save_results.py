@@ -11,7 +11,7 @@ import sqlite3
 from . import unsaved
 from .activity import _now, _plain
 from .file_mutex import file_mutex
-from .history import archive_key
+from .history import _MODE_LIST, _SAME_TEXT, archive_key
 from .settings import app_directory
 
 KEEP = 20
@@ -208,14 +208,29 @@ def photo_filter(db, library, receipt):
                                 "WHERE type='table' AND name IN ('saved_photos','results')").fetchone()[0]
             if tables != 2:
                 return "0", ()
+            versioned = any(row[1] == "photo_stamp" for row in db.execute("PRAGMA main.table_info(media)"))
     except (OSError, ValueError, sqlite3.Error):
         raise unsaved.UnsavedError(_ERROR) from None
-    # Start with this receipt even in a very large library. Enforce the
-    # account and folder again on every page, including duplicate selection.
+    # Keep the original membership. Another layout may now represent that
+    # exact file, either at the same path or after a verified rename. A
+    # matching post and attachment alone would also pick up separate copies.
+    match = f"m.folder_mode=src.folder_mode OR (src.path!='' AND m.path=src.path{_SAME_TEXT})"
+    if versioned:
+        match += (
+            " OR (src.path='' AND src.last_path!='' AND src.missing_since!='' AND src.photo_stamp!='' "
+            "AND m.path!='' AND m.photo_stamp=src.photo_stamp AND NOT EXISTS ("
+            f"SELECT 1 FROM main.media other WHERE other.folder_mode IN {_MODE_LIST} "
+            "AND other.tweet_id=src.tweet_id AND other.num=src.num AND other.media_type='photo' "
+            f"AND other.photo_stamp=src.photo_stamp AND other.path!='' AND other.path!=m.path{_SAME_TEXT}))"
+        )
+    # Start with this receipt even in a very large library. Enforce scope
+    # on every page, including duplicate selection. Old catalogs stay read-only.
     return ("media.rowid IN (SELECT m.rowid FROM receipts.results r CROSS JOIN receipts.saved_photos p "
-            "CROSS JOIN main.media m WHERE r.id=? AND r.account=? AND r.folder=? AND r.separate=? AND p.id=r.id "
-            "AND m.folder_mode=p.mode AND m.tweet_id=p.tweet AND m.num=p.num "
-            "AND m.media_type='photo' AND p.kind='photo')", (receipt, *library))
+            "CROSS JOIN main.media src CROSS JOIN main.media m "
+            "WHERE r.id=? AND r.account=? AND r.folder=? AND r.separate=? AND p.id=r.id AND p.kind='photo' "
+            "AND src.folder_mode=p.mode AND src.tweet_id=p.tweet AND src.num=p.num AND src.media_type='photo' "
+            f"AND m.folder_mode IN {_MODE_LIST} AND m.tweet_id=p.tweet AND m.num=p.num AND m.media_type='photo' "
+            f"AND ({match}))", (receipt, *library))
 
 
 def saved_items(library, receipt):

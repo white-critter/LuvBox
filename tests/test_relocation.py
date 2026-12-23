@@ -251,6 +251,20 @@ class RelocationTests(unittest.TestCase):
         chosen = _merge_media(old, recent)
         self.assertEqual(chosen["author_metadata_status"], "embedded")
 
+    def test_merge_never_borrows_a_different_or_removed_photos_file_version(self):
+        from luvbox.storage import _merge_media
+        current, backup = self.record(self.a, 100), self.record(self.b, 100)
+        self.assertTrue(backup["photo_stamp"])
+        Path(backup["path"]).unlink()
+        original = current.pop("photo_stamp")
+        self.assertFalse(_merge_media(current, backup).get("photo_stamp"))
+        self.assertFalse(_merge_media(backup, dict(current, photo_stamp=""))["photo_stamp"])
+        current["photo_stamp"] = original
+        self.assertEqual(_merge_media(backup, current)["photo_stamp"], original)
+        removed = dict(backup, path="", last_path=backup["path"], photo_stamp="",
+                       updated_at="2099-01-01T00:00:00+00:00")
+        self.assertFalse(_merge_media(removed, backup)["photo_stamp"])
+
     def test_same_file_old_spelling_cannot_complete_a_pending_author_change(self):
         from luvbox.storage import _merge_media
         old = self.record(self.a, 100)

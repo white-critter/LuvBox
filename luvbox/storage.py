@@ -937,6 +937,10 @@ def _merge_media(previous: dict, incoming: dict, *, allowed_roots=None) -> dict:
         # The verified status belongs to the chosen file, not another copy.
         result.setdefault("author_metadata_status", "pending")
     for key, value in second.items():
+        if key == "photo_stamp":
+            # Evidence for following a move belongs only to the chosen
+            # file. A stale backup must not give it another copy's identity.
+            continue
         if key in {"path", "filesize"} and first.get("last_path") and not first.get("path"):
             continue
         if key == "missing_since" and first.get("path"):

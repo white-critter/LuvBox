@@ -68,7 +68,7 @@ _ERRORS = {
 _COPY_ERRORS = {
     "manager": _manager_copy_error(None),
     "copy": "폴더 경로를 복사하지 못했습니다. ‘폴더 열기’를 사용해 주세요.",
-    "install": "폴더 경로를 복사하지 못했습니다. 표시된 경로를 직접 복사해 주세요.",
+    "install": "폴더 경로를 복사하지 못했습니다. ‘폴더 열기’로 위치를 확인해 주세요.",
 }
 _EXTENSION_FILES = ("manifest.json", "background.js", "profile.js", "connect.js", "connect.html",
                     "connect.css", "extension-page.js", "icons/icon-16.png", "icons/icon-32.png",
@@ -80,7 +80,7 @@ def plan_extension_launch(browser, running, folder):
     if browser is None:
         return {"status": "지원하는 브라우저를 찾지 못했습니다. Chrome·Edge·Firefox 설치 상태를 확인해 주세요."}
     if browser.name.lower() == "firefox.exe":
-        return {"status": "Firefox에서 ‘임시 부가 기능 로드’를 누른 뒤 표시된 폴더의 manifest.json 파일을 선택하세요. "
+        return {"status": "Firefox에서 ‘임시 부가 기능 로드’를 누른 뒤 열린 폴더의 manifest.json 파일을 선택하세요. "
                 "임시 확장은 Firefox를 다시 시작하면 제거됩니다."}
     return {"status": "확장은 자동으로 설치되지 않습니다. 확장 관리에서 개발자 모드를 켜고 한 번만 직접 불러와 주세요. "
             "폴더 창이 ‘문서’에서 열려도 그 폴더를 선택하지 마세요. 복사된 경로를 주소창에 붙여 넣어 "
@@ -298,15 +298,15 @@ class BrowserSetupController(QObject):
             return {"status": plan["status"], "path": str(folder), "clipboard": str(folder),
                     "reveal": str(folder)}
         if operation == "prepare":
-            return {"status": "Firefox에서는 이 폴더의 manifest.json 파일을 선택하세요." if kind == "firefox" else
-                              "아래에 표시된 폴더만 선택하세요. ‘문서’ 폴더를 고르면 확장이 불러와지지 않습니다.",
+            return {"status": "Firefox 확장 폴더를 준비했습니다." if kind == "firefox" else
+                              "‘문서’ 폴더가 열리면 ‘폴더 경로 복사’를 누른 뒤 주소창에 붙여 넣으세요.",
                     "path": str(folder)}
         if operation == "copy":
             return {"status": "확장 폴더 경로를 복사했습니다. 폴더 창 주소창에 붙여 넣고 Enter를 누르세요.",
                     "clipboard": str(folder), "path": str(folder)}
         status = ("manifest.json이 있는 폴더를 열었습니다. Firefox에서는 이 폴더 안의 manifest.json 파일을 선택하세요."
                   if kind == "firefox" else
-                  "확장 폴더를 열었습니다. 확장 불러오기 창에서는 ‘문서’가 아니라 표시된 폴더를 선택하세요.")
+                  "확장 폴더를 열었습니다. ‘문서’ 폴더가 열리면 지금 열린 확장 폴더로 이동하세요.")
         return {"status": status, "reveal": str(folder), "path": str(folder)}
 
     def _work(self):

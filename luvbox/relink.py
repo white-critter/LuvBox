@@ -45,7 +45,7 @@ _LIMIT = 20
 _UNSAFE = "이 사진을 연결할 수 없습니다. 현재 저장 폴더 안에서 다른 기록이 쓰지 않는 사진을 골라 주세요."
 _IDENTITY = " WHERE tweet_id=? AND num=? AND media_type=?"
 _RELATED = ("favorites", "image_hashes")
-_MEDIA_FIELDS = "path,filename,filesize,last_path,missing_since,updated_at"
+_MEDIA_FIELDS = "path,filename,filesize,last_path,missing_since,updated_at,photo_stamp"
 
 
 def _claimed_paths(store, owner=None, cancelled=lambda: False):
@@ -214,8 +214,9 @@ def connect(store, item):
             raise HistoryError(_CHANGED)
         before = _state(store, identity)
         store._db.execute(
-            "UPDATE media SET path=?,filename=?,filesize=?,last_path='',missing_since='',updated_at=?" + where,
-            (str(path), path.name, item.signature[2], _now(), *record))
+            "UPDATE media SET path=?,filename=?,filesize=?,last_path='',missing_since='',updated_at=?,photo_stamp=?"
+            + where, (str(path), path.name, item.signature[2], _now(),
+                      ":".join(map(str, item.signature)) if item.signature[1] else "", *record))
         store._leave_moved_records(dict(folder_mode=record[0], tweet_id=identity[0], num=identity[1],
                                         media_type=identity[2], path=str(path)))
         for mode, *_ in item.original:

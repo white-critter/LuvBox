@@ -308,6 +308,11 @@ ApplicationWindow {
                                 and "확장 설치·연결 도움말" in str(item.property("text"))), None)
             if help_toggle is None or not help_toggle.property("checked"):
                 raise AssertionError("extension silence did not expand installation help")
+            assert setup.extensionPath
+            help_text = [item.property("text") for item in dialog.findChildren(QQuickItem)
+                         if item.isVisible() and isinstance(item.property("text"), str)]
+            assert "폴더 경로 복사" in help_text and "폴더 열기" in help_text
+            assert not any(str(temporary) in text for text in help_text)
             checks.append("extension-silence-opens-help")
             help_toggle.setProperty("checked", False)
             remaining = controller.secondsRemaining

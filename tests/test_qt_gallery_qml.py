@@ -73,6 +73,12 @@ def check_scene(scenario):
 
     def assert_visible_scheduled(label, since):
         settle()
+        # The first software-rendered frame after a large resize can take the
+        # entire settling interval. Give the queued Qt.callLater(updateFocus)
+        # its event turn, still requiring a new request for every visible tile.
+        deadline = time.monotonic() + 1.0
+        while len(provider.calls) <= since and time.monotonic() < deadline:
+            settle(0.01)
         visible = visible_keys()
         if not visible:
             raise AssertionError(f"{label}: no visible delegates")

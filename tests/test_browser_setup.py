@@ -112,6 +112,14 @@ class BrowserSetupTests(unittest.TestCase):
         self.assertEqual(result["path"], str(folder))
         self.assertIn("문서", result["status"])
         self.assertNotIn("url", result)
+        with patch.object(BrowserSetupController, "_extension_folder", return_value=folder):
+            copied = controller._perform("copy")
+            prepared = controller._perform("prepare")
+        self.assertEqual(copied["clipboard"], str(folder))
+        self.assertNotIn(str(folder), copied["status"])
+        self.assertIn("폴더 경로 복사", prepared["status"])
+        self.assertNotIn("표시된 폴더", prepared["status"])
+        self.assertNotIn(str(folder), prepared["status"])
 
     def test_reveal_selects_manifest_json(self):
         folder = self.folder / "chromium"

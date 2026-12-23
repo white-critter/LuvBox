@@ -140,6 +140,7 @@ def scene():
         resources.enter_context(patch("luvbox.download_service.DownloadService.start",
                                       side_effect=AssertionError("network must remain unused")))
         base = Path(folder)
+        resources.enter_context(patch.object(Path, "home", return_value=base))
         paths = resolve_storage(base / "사진 폴더", "offline")
         files = []
         with closing(HistoryStore.for_storage(paths)) as store:
@@ -603,6 +604,9 @@ def scene():
             schedule = find("scheduleDialog")
             wait(lambda: schedule.property("visible"), "schedule dialog")
             assert "예약이 없어요" in find("scheduleSummary").property("text")
+            assert controller.outputFolder == str(paths.output_dir)
+            assert any("저장 폴더: 내 폴더 › 사진 폴더" in text for text in visible_texts())
+            assert not any(str(base) in text for text in visible_texts())
             save = find("scheduleSaveButton")
             reveal(save)
             shot(f"{tag}-schedule")

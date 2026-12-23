@@ -444,10 +444,10 @@ Item {
                                     compact: true
                                     focusPolicy: Qt.TabFocus
                                     elideMode: Text.ElideMiddle
-                                    text: recentRow.modelData
+                                    text: view.app ? view.app.displayFolder(recentRow.modelData) : ""
                                     ToolTip.visible: hovered && recentButtonItem.truncated
                                     ToolTip.delay: 500
-                                    ToolTip.text: recentRow.modelData
+                                    ToolTip.text: recentButtonItem.text
                                     onClicked: if (view.folder) view.folder.openFolder(recentRow.modelData)
                                 }
                                 // Off the list, and the folder's record too when asked (forgetDialog).
@@ -478,600 +478,607 @@ Item {
         spacing: Theme.gapSmall
         visible: view.opened
 
-        // Folder bar: opened path and folder-level switches, regular size matching Gallery chrome.
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.gapSmall
-            Label {
-                id: folderPathLabel
-                objectName: "localFolderPath"
+        // Keep the list and the bottom actions in view even with update notes open.
+        GalleryTools {
+            objectName: "localFolderTools"
+            rowSpacing: parent.spacing
+            // Folder bar: opened path and folder-level switches, regular size matching Gallery chrome.
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 80
-                text: view.folder ? view.folder.folderPath : ""
-                elide: Text.ElideMiddle
-                color: Theme.text
-                font.bold: true
-                textFormat: Text.PlainText
-                HoverHandler { id: folderPathHover }
-                ToolTip.visible: folderPathHover.hovered && folderPathLabel.truncated
-                ToolTip.delay: 500
-                ToolTip.text: folderPathLabel.text
-            }
-            FlatSwitch {
-                objectName: "localFolderSubfolders"
-                text: "하위 폴더 포함"
-                focusPolicy: Qt.TabFocus
-                checked: !!view.folder && view.folder.includeSubfolders
-                enabled: !!view.folder && !view.folder.busy
-                onToggled: {
-                    if (view.folder)
-                        view.folder.setIncludeSubfolders(checked)
-                    checked = Qt.binding(function() { return !!view.folder && view.folder.includeSubfolders })
+                spacing: Theme.gapSmall
+                Label {
+                    id: folderPathLabel
+                    objectName: "localFolderPath"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 80
+                    text: view.app ? view.app.displayFolder(view.folderPath) : ""
+                    elide: Text.ElideMiddle
+                    color: Theme.text
+                    font.bold: true
+                    textFormat: Text.PlainText
+                    HoverHandler { id: folderPathHover }
+                    ToolTip.visible: folderPathHover.hovered && folderPathLabel.truncated
+                    ToolTip.delay: 500
+                    ToolTip.text: folderPathLabel.text
+                }
+                FlatSwitch {
+                    objectName: "localFolderSubfolders"
+                    text: "하위 폴더 포함"
+                    focusPolicy: Qt.TabFocus
+                    checked: !!view.folder && view.folder.includeSubfolders
+                    enabled: !!view.folder && !view.folder.busy
+                    onToggled: {
+                        if (view.folder)
+                            view.folder.setIncludeSubfolders(checked)
+                        checked = Qt.binding(function() { return !!view.folder && view.folder.includeSubfolders })
+                    }
+                }
+                FlatButton {
+                    id: recentButton
+                    objectName: "localFolderRecentButton"
+                    text: "최근 폴더"
+                    dropdown: true
+                    dropdownOpen: recentMenu.visible
+                    focusPolicy: Qt.TabFocus
+                    enabled: !!view.folder && !view.folder.busy
+                    onClicked: recentMenu.popup(recentButton, 0, recentButton.height + 4)
+                }
+                FlatButton {
+                    objectName: "localFolderChange"
+                    text: "폴더 변경"
+                    focusPolicy: Qt.TabFocus
+                    enabled: !!view.folder && !view.folder.busy
+                    onClicked: view.openFolderPicker()
                 }
             }
-            FlatButton {
-                id: recentButton
-                objectName: "localFolderRecentButton"
-                text: "최근 폴더"
-                dropdown: true
-                dropdownOpen: recentMenu.visible
-                focusPolicy: Qt.TabFocus
-                enabled: !!view.folder && !view.folder.busy
-                onClicked: recentMenu.popup(recentButton, 0, recentButton.height + 4)
-            }
-            FlatButton {
-                objectName: "localFolderChange"
-                text: "폴더 변경"
-                focusPolicy: Qt.TabFocus
-                enabled: !!view.folder && !view.folder.busy
-                onClicked: view.openFolderPicker()
-            }
-        }
 
-        // Row 1: Search, sort, media type, and thumbnail density — matching Gallery's toolbar.
-        RowLayout {
-            objectName: "localFolderSearchRow"
-            Layout.fillWidth: true
-            spacing: Theme.gapSmall
-            FlatField {
-                id: searchField
-                objectName: "localFolderSearch"
+            // Row 1: Search, sort, media type, and thumbnail density — matching Gallery's toolbar.
+            RowLayout {
+                objectName: "localFolderSearchRow"
                 Layout.fillWidth: true
-                Layout.minimumWidth: 120
-                placeholderText: "파일명 검색"
-                Accessible.name: "파일명 검색"
-                selectByMouse: true
-                rightPadding: searchClearButton.visible ? 36 : 14
-                onTextEdited: {
-                    if (localWheel)
-                        localWheel.reset()
-                    searchDelay.restart()
-                }
-                onPreeditTextChanged: {
-                    if (activeFocus)
+                spacing: Theme.gapSmall
+                FlatField {
+                    id: searchField
+                    objectName: "localFolderSearch"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 120
+                    placeholderText: "파일명 검색"
+                    Accessible.name: "파일명 검색"
+                    selectByMouse: true
+                    rightPadding: searchClearButton.visible ? 36 : 14
+                    onTextEdited: {
+                        if (localWheel)
+                            localWheel.reset()
                         searchDelay.restart()
-                }
-                onAccepted: {
-                    if (localWheel)
-                        localWheel.reset()
-                    searchDelay.stop()
-                    if (view.folder)
-                        view.folder.search(displayText)
-                }
-                Keys.onEscapePressed: event => {
-                    if (displayText.length > 0) {
+                    }
+                    onPreeditTextChanged: {
+                        if (activeFocus)
+                            searchDelay.restart()
+                    }
+                    onAccepted: {
                         if (localWheel)
                             localWheel.reset()
                         searchDelay.stop()
-                        clearText()
                         if (view.folder)
-                            view.folder.search("")
-                        event.accepted = true
-                    } else {
-                        view.takeFocus()
-                        event.accepted = true
+                            view.folder.search(displayText)
+                    }
+                    Keys.onEscapePressed: event => {
+                        if (displayText.length > 0) {
+                            if (localWheel)
+                                localWheel.reset()
+                            searchDelay.stop()
+                            clearText()
+                            if (view.folder)
+                                view.folder.search("")
+                            event.accepted = true
+                        } else {
+                            view.takeFocus()
+                            event.accepted = true
+                        }
+                    }
+                    ToolButton {
+                        id: searchClearButton
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 24
+                        height: 24
+                        visible: searchField.displayText.length > 0
+                        focusPolicy: Qt.NoFocus
+                        Accessible.name: "검색어 지우기"
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        contentItem: Text {
+                            text: "×"
+                            font.pixelSize: Theme.fontSection
+                            font.bold: true
+                            color: searchClearButton.hovered ? Theme.text : Theme.textMuted
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            radius: Theme.radiusCard
+                            color: searchClearButton.hovered ? Theme.raisedHover : "transparent"
+                        }
+                        onClicked: {
+                            if (localWheel)
+                                localWheel.reset()
+                            searchDelay.stop()
+                            searchField.clearText()
+                            if (view.folder)
+                                view.folder.search("")
+                            searchField.forceActiveFocus()
+                        }
                     }
                 }
-                ToolButton {
-                    id: searchClearButton
-                    anchors.right: parent.right
-                    anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 24
-                    height: 24
-                    visible: searchField.displayText.length > 0
-                    focusPolicy: Qt.NoFocus
-                    Accessible.name: "검색어 지우기"
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    contentItem: Text {
-                        text: "×"
-                        font.pixelSize: Theme.fontSection
-                        font.bold: true
-                        color: searchClearButton.hovered ? Theme.text : Theme.textMuted
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: Theme.radiusCard
-                        color: searchClearButton.hovered ? Theme.raisedHover : "transparent"
-                    }
-                    onClicked: {
-                        if (localWheel)
-                            localWheel.reset()
-                        searchDelay.stop()
-                        searchField.clearText()
-                        if (view.folder)
-                            view.folder.search("")
-                        searchField.forceActiveFocus()
-                    }
-                }
-            }
-            FlatCombo {
-                id: orderCombo
-                objectName: "localFolderOrder"
-                label: "정렬"
-                model: ["수정일순", "이름순", "크기순"]
-                enabled: !!view.folder && !view.duplicateMode
-                implicitWidth: 152
-                focusPolicy: Qt.TabFocus
-                escapeFocus: grid
-                Accessible.name: "사진 정렬"
-                readonly property var orderKeys: ["modified", "name", "size"]
-                currentIndex: {
-                    const idx = view.folder ? orderKeys.indexOf(view.folder.folderOrder) : 0
-                    return idx >= 0 ? idx : 0
-                }
-                onActivated: index => {
-                    if (view.folder && orderKeys[index])
-                        view.folder.setFolderOrder(orderKeys[index])
-                    currentIndex = Qt.binding(function() {
+                FlatCombo {
+                    id: orderCombo
+                    objectName: "localFolderOrder"
+                    label: "정렬"
+                    model: ["수정일순", "이름순", "크기순"]
+                    enabled: !!view.folder && !view.duplicateMode
+                    implicitWidth: 152
+                    focusPolicy: Qt.TabFocus
+                    escapeFocus: grid
+                    Accessible.name: "사진 정렬"
+                    readonly property var orderKeys: ["modified", "name", "size"]
+                    currentIndex: {
                         const idx = view.folder ? orderKeys.indexOf(view.folder.folderOrder) : 0
                         return idx >= 0 ? idx : 0
-                    })
+                    }
+                    onActivated: index => {
+                        if (view.folder && orderKeys[index])
+                            view.folder.setFolderOrder(orderKeys[index])
+                        currentIndex = Qt.binding(function() {
+                            const idx = view.folder ? orderKeys.indexOf(view.folder.folderOrder) : 0
+                            return idx >= 0 ? idx : 0
+                        })
+                    }
                 }
-            }
-            FlatCombo {
-                id: mediaTypeCombo
-                objectName: "localFolderMediaType"
-                label: "종류"
-                model: ["전체", "사진", "GIF"]
-                enabled: !!view.folder && !view.duplicateMode
-                implicitWidth: 116
-                focusPolicy: Qt.TabFocus
-                escapeFocus: grid
-                Accessible.name: "미디어 종류"
-                readonly property var mediaKeys: ["all", "photo", "animated_gif"]
-                currentIndex: {
-                    const idx = view.folder ? mediaKeys.indexOf(view.folder.folderMediaType) : 0
-                    return idx >= 0 ? idx : 0
-                }
-                onActivated: index => {
-                    if (view.folder && mediaKeys[index])
-                        view.folder.setFolderMediaType(mediaKeys[index])
-                    currentIndex = Qt.binding(function() {
+                FlatCombo {
+                    id: mediaTypeCombo
+                    objectName: "localFolderMediaType"
+                    label: "종류"
+                    model: ["전체", "사진", "GIF"]
+                    enabled: !!view.folder && !view.duplicateMode
+                    implicitWidth: 116
+                    focusPolicy: Qt.TabFocus
+                    escapeFocus: grid
+                    Accessible.name: "미디어 종류"
+                    readonly property var mediaKeys: ["all", "photo", "animated_gif"]
+                    currentIndex: {
                         const idx = view.folder ? mediaKeys.indexOf(view.folder.folderMediaType) : 0
                         return idx >= 0 ? idx : 0
-                    })
+                    }
+                    onActivated: index => {
+                        if (view.folder && mediaKeys[index])
+                            view.folder.setFolderMediaType(mediaKeys[index])
+                        currentIndex = Qt.binding(function() {
+                            const idx = view.folder ? mediaKeys.indexOf(view.folder.folderMediaType) : 0
+                            return idx >= 0 ? idx : 0
+                        })
+                    }
+                }
+                FlatCombo {
+                    id: densityCombo
+                    objectName: "localFolderDensity"
+                    label: "크기"
+                    model: ["작게", "보통", "크게"]
+                    currentIndex: view.densityChoice
+                    implicitWidth: 116
+                    focusPolicy: Qt.TabFocus
+                    escapeFocus: view.duplicateMode ? duplicateReview : grid
+                    Accessible.name: "사진 크기"
+                    onActivated: index => {
+                        view.densitySelected(index)
+                        currentIndex = Qt.binding(function() { return view.densityChoice })
+                    }
                 }
             }
-            FlatCombo {
-                id: densityCombo
-                objectName: "localFolderDensity"
-                label: "크기"
-                model: ["작게", "보통", "크게"]
-                currentIndex: view.densityChoice
-                implicitWidth: 116
-                focusPolicy: Qt.TabFocus
-                escapeFocus: view.duplicateMode ? duplicateReview : grid
-                Accessible.name: "사진 크기"
-                onActivated: index => {
-                    view.densitySelected(index)
-                    currentIndex = Qt.binding(function() { return view.densityChoice })
-                }
-            }
-        }
 
-        // Row 2: Quick filter chips on the left, preview/refresh/select on the right.
-        RowLayout {
-            objectName: "localFolderFilterRow"
-            Layout.fillWidth: true
-            spacing: Theme.gapSmall
-            WrapRow {
+            // Row 2: Quick filter chips on the left, preview/refresh/select on the right.
+            RowLayout {
+                objectName: "localFolderFilterRow"
                 Layout.fillWidth: true
-                Layout.alignment: Qt.AlignTop
-                FlatButton {
-                    objectName: "localFolderFavorites"
-                    focusPolicy: Qt.TabFocus
-                    tone: "chip"
-                    width: implicitWidth
-                    checkable: true
-                    checked: !!view.folder && view.folder.filterFavoriteOnly
-                    text: checked ? "★ 즐겨찾기" : "☆ 즐겨찾기"
-                    Accessible.name: "즐겨찾기 필터"
-                    tip: checked ? "즐겨찾기 필터 해제 (B)" : "즐겨찾기한 사진만 보기 (B)"
-                    onClicked: {
-                        if (view.folder)
-                            view.folder.setFavoriteOnly(!view.folder.filterFavoriteOnly)
-                        checked = Qt.binding(function() { return !!view.folder && view.folder.filterFavoriteOnly })
+                spacing: Theme.gapSmall
+                WrapRow {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    FlatButton {
+                        objectName: "localFolderFavorites"
+                        focusPolicy: Qt.TabFocus
+                        tone: "chip"
+                        width: implicitWidth
+                        checkable: true
+                        checked: !!view.folder && view.folder.filterFavoriteOnly
+                        text: checked ? "★ 즐겨찾기" : "☆ 즐겨찾기"
+                        Accessible.name: "즐겨찾기 필터"
+                        tip: checked ? "즐겨찾기 필터 해제 (B)" : "즐겨찾기한 사진만 보기 (B)"
+                        onClicked: {
+                            if (view.folder)
+                                view.folder.setFavoriteOnly(!view.folder.filterFavoriteOnly)
+                            checked = Qt.binding(function() { return !!view.folder && view.folder.filterFavoriteOnly })
+                        }
+                    }
+                    FlatButton {
+                        objectName: "localFolderDuplicates"
+                        focusPolicy: Qt.TabFocus
+                        tone: "chip"
+                        width: implicitWidth
+                        checkable: true
+                        checked: view.duplicateMode
+                        text: {
+                            const count = view.folder ? view.folder.duplicateCount : 0
+                            return count > 0 ? "중복 사진 " + count.toLocaleString() : "중복 사진"
+                        }
+                        Accessible.name: "중복 사진 필터"
+                        tip: checked ? "중복 사진 보기 끝내기 (D)" : "중복 사진 보기 및 정리 (D)"
+                        onClicked: {
+                            if (view.folder)
+                                view.folder.setDuplicateOnly(!view.duplicateMode)
+                            checked = Qt.binding(function() { return view.duplicateMode })
+                        }
+                    }
+                    FlatButton {
+                        objectName: "localFolderFilterReset"
+                        text: "× 필터 지우기"
+                        tone: "ghost"
+                        focusPolicy: Qt.TabFocus
+                        Accessible.name: "필터 초기화"
+                        visible: !!view.folder && (view.folder.filterSummary.length > 0 || searchField.displayText.length > 0
+                            || mediaTypeCombo.currentIndex > 0 || orderCombo.currentIndex > 0
+                            || view.folder.filterFavoriteOnly || view.folder.filterDuplicateOnly)
+                        onClicked: {
+                            searchDelay.stop()
+                            searchField.clearText()
+                            if (view.folder)
+                                view.folder.resetFilters()
+                        }
                     }
                 }
                 FlatButton {
-                    objectName: "localFolderDuplicates"
+                    objectName: "localFolderOpenPreview"
                     focusPolicy: Qt.TabFocus
-                    tone: "chip"
-                    width: implicitWidth
-                    checkable: true
-                    checked: view.duplicateMode
-                    text: {
-                        const count = view.folder ? view.folder.duplicateCount : 0
-                        return count > 0 ? "중복 사진 " + count.toLocaleString() : "중복 사진"
-                    }
-                    Accessible.name: "중복 사진 필터"
-                    tip: checked ? "중복 사진 보기 끝내기 (D)" : "중복 사진 보기 및 정리 (D)"
-                    onClicked: {
-                        if (view.folder)
-                            view.folder.setDuplicateOnly(!view.duplicateMode)
-                        checked = Qt.binding(function() { return view.duplicateMode })
-                    }
+                    Layout.alignment: Qt.AlignTop
+                    text: "미리보기"
+                    visible: grid.currentIndex >= 0 && !view.duplicateMode
+                    tip: "고른 사진을 크게 보기 (Enter)"
+                    onClicked: previewPopup.open()
                 }
                 FlatButton {
-                    objectName: "localFolderFilterReset"
-                    text: "× 필터 지우기"
-                    tone: "ghost"
+                    objectName: "localFolderRefresh"
                     focusPolicy: Qt.TabFocus
-                    Accessible.name: "필터 초기화"
-                    visible: !!view.folder && (view.folder.filterSummary.length > 0 || searchField.displayText.length > 0
-                        || mediaTypeCombo.currentIndex > 0 || orderCombo.currentIndex > 0
-                        || view.folder.filterFavoriteOnly || view.folder.filterDuplicateOnly)
-                    onClicked: {
-                        searchDelay.stop()
-                        searchField.clearText()
-                        if (view.folder)
-                            view.folder.resetFilters()
-                    }
+                    Layout.alignment: Qt.AlignTop
+                    tone: "quiet"
+                    text: "새로고침"
+                    enabled: !!view.folder && !view.folder.busy
+                    tip: "목록 다시 읽기 (F5)"
+                    onClicked: if (view.folder) view.folder.refreshFolder()
+                }
+                FlatButton {
+                    objectName: "localFolderSelectionToggle"
+                    focusPolicy: Qt.TabFocus
+                    Layout.alignment: Qt.AlignTop
+                    readonly property bool choosing: !!view.folder && view.folder.selectionMode
+                    tone: choosing ? "chip" : "quiet"
+                    chosen: choosing
+                    text: choosing ? "선택 끝내기" : "여러 개 선택"
+                    enabled: !!view.folder
+                    tip: choosing ? "여러 개 선택 끝내기 (Esc)" : "여러 장을 골라 한 번에 정리하기"
+                    onClicked: if (view.folder) view.folder.setSelectionMode(!view.folder.selectionMode)
                 }
             }
-            FlatButton {
-                objectName: "localFolderOpenPreview"
-                focusPolicy: Qt.TabFocus
-                Layout.alignment: Qt.AlignTop
-                text: "미리보기"
-                visible: grid.currentIndex >= 0 && !view.duplicateMode
-                tip: "고른 사진을 크게 보기 (Enter)"
-                onClicked: previewPopup.open()
-            }
-            FlatButton {
-                objectName: "localFolderRefresh"
-                focusPolicy: Qt.TabFocus
-                Layout.alignment: Qt.AlignTop
-                tone: "quiet"
-                text: "새로고침"
-                enabled: !!view.folder && !view.folder.busy
-                tip: "목록 다시 읽기 (F5)"
-                onClicked: if (view.folder) view.folder.refreshFolder()
-            }
-            FlatButton {
-                objectName: "localFolderSelectionToggle"
-                focusPolicy: Qt.TabFocus
-                Layout.alignment: Qt.AlignTop
-                readonly property bool choosing: !!view.folder && view.folder.selectionMode
-                tone: choosing ? "chip" : "quiet"
-                chosen: choosing
-                text: choosing ? "선택 끝내기" : "여러 개 선택"
-                enabled: !!view.folder
-                tip: choosing ? "여러 개 선택 끝내기 (Esc)" : "여러 장을 골라 한 번에 정리하기"
-                onClicked: if (view.folder) view.folder.setSelectionMode(!view.folder.selectionMode)
-            }
-        }
 
-        Rectangle {
-            objectName: "localFolderOverlap"
-            Layout.fillWidth: true
-            visible: !!view.folder && view.folder.overlapsXLibrary
-            implicitHeight: overlapText.implicitHeight + Theme.gap
-            radius: Theme.radiusControl
-            color: Theme.noticeSoft
-            Label {
-                id: overlapText
-                anchors.fill: parent
-                anchors.margins: Theme.gapSmall
-                verticalAlignment: Text.AlignVCenter
-                text: "이 폴더는 X 사진 저장 폴더와 겹칩니다. 여기서 휴지통으로 옮긴 사진은 갤러리에 ‘파일 없음’으로 "
-                    + "남고, 다음 저장에서 다시 받을 수 있습니다. X에서 받은 사진은 갤러리에서 정리하세요."
-                color: Theme.notice
-                wrapMode: Text.Wrap
-                font.pixelSize: Theme.fontSmall
+            Rectangle {
+                objectName: "localFolderOverlap"
+                Layout.fillWidth: true
+                visible: !!view.folder && view.folder.overlapsXLibrary
+                implicitHeight: overlapText.implicitHeight + Theme.gap
+                radius: Theme.radiusControl
+                color: Theme.noticeSoft
+                Label {
+                    id: overlapText
+                    anchors.fill: parent
+                    anchors.margins: Theme.gapSmall
+                    verticalAlignment: Text.AlignVCenter
+                    text: "이 폴더는 X 사진 저장 폴더와 겹칩니다. 여기서 휴지통으로 옮긴 사진은 갤러리에 ‘파일 없음’으로 "
+                        + "남고, 다음 저장에서 다시 받을 수 있습니다. X에서 받은 사진은 갤러리에서 정리하세요."
+                    color: Theme.notice
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.fontSmall
+                }
             }
-        }
 
-        RowLayout {
-            id: localStatusLine
-            Layout.fillWidth: true
-            Layout.minimumHeight: 28
-            spacing: Theme.gapSmall
-            readonly property bool loadFailed: !!view.folder && view.folder.folderModel.error.length > 0
-            readonly property bool working: !!view.folder && (view.checkingFolder || view.folder.folderModel.busy
-                || view.folder.scanningFolder)
-            readonly property bool isManagerError: view.keyNotice.length === 0 && view.statusSource === "manager"
-                && !!view.manager && view.manager.error.length > 0
-            Label {
-                text: !view.folder ? "0개" : Number(view.folder.folderModel.total).toLocaleString(Qt.locale(), "f", 0) + "개"
-                font.bold: true
-                color: Theme.text
-            }
-            Item {
-                implicitWidth: 20
-                implicitHeight: 20
-                visible: localStatusLine.working
-                BusyIndicator {
-                    anchors.centerIn: parent
-                    running: view.windowShown && localStatusLine.working
+            RowLayout {
+                id: localStatusLine
+                Layout.fillWidth: true
+                Layout.minimumHeight: 28
+                spacing: Theme.gapSmall
+                readonly property bool loadFailed: !!view.folder && view.folder.folderModel.error.length > 0
+                readonly property bool working: !!view.folder && (view.checkingFolder || view.folder.folderModel.busy
+                    || view.folder.scanningFolder)
+                readonly property bool isManagerError: view.keyNotice.length === 0 && view.statusSource === "manager"
+                    && !!view.manager && view.manager.error.length > 0
+                Label {
+                    text: !view.folder ? "0개" : Number(view.folder.folderModel.total).toLocaleString(Qt.locale(), "f", 0) + "개"
+                    font.bold: true
+                    color: Theme.text
+                }
+                Item {
                     implicitWidth: 20
                     implicitHeight: 20
-                }
-            }
-            Label {
-                id: localActiveFilters
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: view.folder ? view.folder.filterSummary : ""
-                visible: text.length > 0
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                color: Theme.textMuted
-                HoverHandler { id: localActiveFiltersHover }
-                ToolTip.text: text
-                ToolTip.delay: 500
-                ToolTip.visible: localActiveFiltersHover.hovered && truncated
-            }
-            Item { Layout.fillWidth: true; Layout.minimumWidth: 0; visible: !localActiveFilters.visible }
-            Label {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.maximumWidth: Math.max(160, localStatusLine.width - 220)
-                text: view.folder ? view.folder.folderModel.error : ""
-                visible: localStatusLine.loadFailed
-                color: Theme.error
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-            }
-            Label {
-                id: noticeText
-                objectName: "localFolderStatus"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.maximumWidth: Math.max(160, localStatusLine.width * 0.62)
-                text: view.statusText
-                visible: !localStatusLine.loadFailed && text.length > 0
-                horizontalAlignment: Text.AlignRight
-                wrapMode: Text.WordWrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                readonly property bool showingFolderStatus: view.keyNotice.length === 0
-                    && (view.statusSource === "folder" || view.managerText.length === 0)
-                color: localStatusLine.isManagerError ? Theme.error
-                    : (showingFolderStatus ? Theme.notice : Theme.textMuted)
-                HoverHandler { id: localNoticeHover }
-                ToolTip.text: noticeText.text
-                ToolTip.delay: 500
-                ToolTip.visible: localNoticeHover.hovered && noticeText.truncated
-                Connections {
-                    target: view.folder
-                    function onChanged() {
-                        const text = view.folder ? view.folder.status : ""
-                        if (text === view.seenFolderStatus)
-                            return
-                        view.seenFolderStatus = text
-                        if (text.length > 0) {
-                            view.flashNotice("")
-                            view.statusSource = "folder"
-                            view.seenManagerStatus = ""
-                        }
+                    visible: localStatusLine.working
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        running: view.windowShown && localStatusLine.working
+                        implicitWidth: 20
+                        implicitHeight: 20
                     }
                 }
-                Connections {
-                    target: view.manager
-                    function onChanged() {
-                        const text = view.managerText
-                        if (text === view.seenManagerStatus)
-                            return
-                        view.seenManagerStatus = text
-                        if (text.length > 0) {
-                            view.flashNotice("")
-                            view.statusSource = "manager"
-                            view.seenFolderStatus = ""
-                        }
-                    }
-                }
-            }
-            ProgressBar {
-                objectName: "localFolderProgress"
-                Layout.preferredWidth: 140
-                Layout.preferredHeight: 4
-                readonly property bool duplicateWork: !!view.folder && view.folder.duplicateProgressTotal > 0
-                readonly property bool preparingDup: !!view.folder && view.folder.copiesLocked
-                    && (!duplicateWork || view.folder.duplicateProgressCurrent >= view.folder.duplicateProgressTotal)
-                        visible: !!view.folder && view.folder.busy && (duplicateWork || preparingDup)
-                        indeterminate: view.windowShown && preparingDup
-                        from: 0
-                        to: duplicateWork ? view.folder.duplicateProgressTotal : 1
-                        value: duplicateWork ? view.folder.duplicateProgressCurrent : 0
-                Accessible.name: "작업 진행"
-            }
-            FlatButton {
-                objectName: "localFolderCancelDuplicate"
-                text: "검사 중단"
-                compact: true
-                focusPolicy: Qt.TabFocus
-                visible: !!view.folder && view.folder.copiesLocked
-                Accessible.name: "중복 검사 중단"
-                onClicked: if (view.folder) view.folder.cancelDuplicateScan()
-            }
-        }
-
-        // Duplicate tools: same layout and regular controls as Gallery's duplicateStrip.
-        Card {
-            objectName: "localFolderDuplicateTools"
-            Layout.fillWidth: true
-            visible: view.duplicateMode
-            implicitHeight: dupToolsLayout.implicitHeight + 2 * (view.height < 580 ? Theme.gapSmall : Theme.gap)
-            GridLayout {
-                id: dupToolsLayout
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Theme.gapLarge
-                anchors.rightMargin: Theme.gap
-                columns: width >= dupGuideRow.implicitWidth + dupButtonsRow.implicitWidth + columnSpacing ? 2 : 1
-                columnSpacing: Theme.gapLarge
-                rowSpacing: Theme.gapSmall
-                RowLayout {
-                    id: dupGuideRow
+                Label {
+                    id: localActiveFilters
                     Layout.fillWidth: true
-                    spacing: Theme.gapSmall
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: implicitWidth
-                        text: view.folder && view.folder.duplicateSummary
-                            ? view.folder.duplicateSummary : "같은 사진을 묶어 한 장씩 남깁니다"
-                        ToolTip.visible: guideHover.hovered
-                        ToolTip.delay: 450
-                        ToolTip.text: text + "\n즐겨찾기를 뺀 사본의 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
-                        HoverHandler { id: guideHover }
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.fontSmall
-                        color: Theme.textMuted
-                    }
-                    HelpButton {
-                        id: localDuplicateHelp
-                        objectName: "localDuplicateHelp"
-                        title: "중복 사진 정리"
-                        cardWidth: 440
-                        content: [
-                            DuplicateHelpRow {
-                                badge: "남김"; badgeColor: Theme.keepFill
-                                text: "묶음에서 보관할 사진입니다."
-                            },
-                            DuplicateHelpRow {
-                                badge: "사본"; badgeColor: Theme.accent
-                                text: "완전히 같은 파일입니다. 즐겨찾기는 일괄 선택에서 제외합니다."
-                            },
-                            DuplicateHelpRow {
-                                badge: "비슷함"; badgeColor: Theme.alikeFill
-                                text: "작은 글씨나 무늬가 다를 수 있습니다. ‘비슷한 사진 비교’로 확인하세요."
-                            },
-                            DuplicateHelpRow {
-                                badge: "중복 아님"; badgeColor: Theme.raised
-                                text: "묶음 전체나 선택한 사진을 중복에서 뺍니다."
-                            },
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.topMargin: Theme.gapTiny
-                                text: "클릭 선택 · 더블 클릭 미리보기"
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                font.pixelSize: Theme.fontCaption
-                                color: Theme.textFaint
-                            }
-                        ]
-                    }
-                    Item { Layout.fillWidth: true }
+                    Layout.minimumWidth: 0
+                    text: view.folder ? view.folder.filterSummary : ""
+                    visible: text.length > 0
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    HoverHandler { id: localActiveFiltersHover }
+                    ToolTip.text: text
+                    ToolTip.delay: 500
+                    ToolTip.visible: localActiveFiltersHover.hovered && truncated
                 }
-                GridLayout {
-                    id: dupButtonsRow
-                    readonly property bool compactBar: view.height < 580 || dupToolsLayout.width < 720
-                    columns: dupToolsLayout.width >= 920 ? 6
-                        : dupToolsLayout.width >= 538 && !!view.folder && view.folder.distinctDuplicateCount === 0 ? 4 : 3
-                    columnSpacing: Theme.gapSmall
-                    rowSpacing: compactBar ? Theme.gapTiny : Theme.gapSmall
-                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                    FlatButton {
-                        compact: dupButtonsRow.compactBar
-                        id: nearChip
-                        objectName: "localFolderNear"
-                        tone: "chip"
-                        focusPolicy: Qt.TabFocus
-                        enabled: !!view.folder && !view.folder.busy
-                        checkable: true
-                        checked: view.duplicateNear
-                        text: "비슷한 사진도 검사"
-                        Accessible.name: "크기나 화질이 다른 비슷한 사진도 찾기"
-                        tip: "크기·화질이 다른 같은 사진도 찾기"
-                        onClicked: {
-                            view.duplicateNear = !view.duplicateNear
-                            checked = Qt.binding(function() { return view.duplicateNear })
-                        }
-                    }
-                    FlatButton {
-                        compact: dupButtonsRow.compactBar
-                        objectName: "localFolderScanDuplicates"
-                        focusPolicy: Qt.TabFocus
-                        enabled: !!view.folder && !view.folder.busy
-                        text: "중복 검사"
-                        tip: view.duplicateNear ? "같은 사진과 비슷한 사진 찾기" : "완전히 같은 파일 찾기"
-                        onClicked: {
-                            if (view.folder && view.folder.scanDuplicates(view.duplicateNear))
-                                view.flashNotice("중복 검사 중…")
-                        }
-                    }
-                    FlatButton {
-                        compact: dupButtonsRow.compactBar
-                        objectName: "localFolderSelectDuplicates"
-                        text: "사본 일괄 선택"
-                        focusPolicy: Qt.TabFocus
-                        enabled: !!view.folder && !view.folder.copiesLocked && view.folder.folderModel.count > 0
-                        tip: view.folder && view.folder.copiesLocked ? view.folder.holdReason : "불러온 사본 중 즐겨찾기를 빼고 선택"
-                        onClicked: {
-                            if (!view.folder)
+                Item { Layout.fillWidth: true; Layout.minimumWidth: 0; visible: !localActiveFilters.visible }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: Math.max(160, localStatusLine.width - 220)
+                    text: view.folder ? view.folder.folderModel.error : ""
+                    visible: localStatusLine.loadFailed
+                    color: Theme.error
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
+                Label {
+                    id: noticeText
+                    objectName: "localFolderStatus"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: Math.max(160, localStatusLine.width * 0.62)
+                    text: view.statusText
+                    visible: !localStatusLine.loadFailed && text.length > 0
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    readonly property bool showingFolderStatus: view.keyNotice.length === 0
+                        && (view.statusSource === "folder" || view.managerText.length === 0)
+                    color: localStatusLine.isManagerError ? Theme.error
+                        : (showingFolderStatus ? Theme.notice : Theme.textMuted)
+                    HoverHandler { id: localNoticeHover }
+                    ToolTip.text: noticeText.text
+                    ToolTip.delay: 500
+                    ToolTip.visible: localNoticeHover.hovered && noticeText.truncated
+                    Connections {
+                        target: view.folder
+                        function onChanged() {
+                            const text = view.folder ? view.folder.status : ""
+                            if (text === view.seenFolderStatus)
                                 return
-                            view.folder.selectDuplicateCopies()
-                            view.flashNotice(view.folder.status)
+                            view.seenFolderStatus = text
+                            if (text.length > 0) {
+                                view.flashNotice("")
+                                view.statusSource = "folder"
+                                view.seenManagerStatus = ""
+                            }
                         }
                     }
-                    FlatButton {
-                        compact: dupButtonsRow.compactBar
-                        // Only with '비슷함' photos on the cards: each is shown beside the photo
-                        // its group keeps, one after another, and sent or kept there.
-                        objectName: "localFolderCompareAlike"
-                        text: "비슷한 사진 비교"
-                        focusPolicy: Qt.TabFocus
-                        visible: !!view.folder && view.folder.alikeCount > 0
-                        enabled: !!view.folder && !!view.manager && !view.manager.locked && !view.manager.mutating
-                            && !view.folder.filesLocked && !view.folder.duplicatesSettling
-                        tip: view.folder && view.folder.filesLocked
-                            ? view.folder.holdReason
-                            : "불러온 ‘비슷함’ 사진을 남길 사진과 한 장씩 비교"
-                        onClicked: if (view.manager) view.manager.compareAlike()
+                    Connections {
+                        target: view.manager
+                        function onChanged() {
+                            const text = view.managerText
+                            if (text === view.seenManagerStatus)
+                                return
+                            view.seenManagerStatus = text
+                            if (text.length > 0) {
+                                view.flashNotice("")
+                                view.statusSource = "manager"
+                                view.seenFolderStatus = ""
+                            }
+                        }
                     }
-                    FlatButton {
-                        compact: dupButtonsRow.compactBar
-                        objectName: "localFolderUndoDistinct"
-                        text: "중복 아님 되돌리기"
-                        focusPolicy: Qt.TabFocus
-                        visible: !!view.folder && view.folder.canUndoDistinct
-                        enabled: !!view.folder && !view.folder.copiesLocked
-                        tip: "마지막 ‘중복 아님’ 표시 취소"
-                        Accessible.name: "중복 아님 표시 되돌리기"
-                        onClicked: if (view.folder) view.folder.undoDistinct()
+                }
+                ProgressBar {
+                    objectName: "localFolderProgress"
+                    Layout.preferredWidth: 140
+                    Layout.preferredHeight: 4
+                    readonly property bool duplicateWork: !!view.folder && view.folder.duplicateProgressTotal > 0
+                    readonly property bool preparingDup: !!view.folder && view.folder.copiesLocked
+                        && (!duplicateWork || view.folder.duplicateProgressCurrent >= view.folder.duplicateProgressTotal)
+                            visible: !!view.folder && view.folder.busy && (duplicateWork || preparingDup)
+                            indeterminate: view.windowShown && preparingDup
+                            from: 0
+                            to: duplicateWork ? view.folder.duplicateProgressTotal : 1
+                            value: duplicateWork ? view.folder.duplicateProgressCurrent : 0
+                    Accessible.name: "작업 진행"
+                }
+                FlatButton {
+                    objectName: "localFolderCancelDuplicate"
+                    text: "검사 중단"
+                    compact: true
+                    focusPolicy: Qt.TabFocus
+                    visible: !!view.folder && view.folder.copiesLocked
+                    Accessible.name: "중복 검사 중단"
+                    onClicked: if (view.folder) view.folder.cancelDuplicateScan()
+                }
+            }
+
+            // Duplicate tools: same layout and regular controls as Gallery's duplicateStrip.
+            Card {
+                objectName: "localFolderDuplicateTools"
+                Layout.fillWidth: true
+                visible: view.duplicateMode
+                implicitHeight: dupToolsLayout.implicitHeight + 2 * (view.height < 580 ? Theme.gapSmall : Theme.gap)
+                GridLayout {
+                    id: dupToolsLayout
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: Theme.gapLarge
+                    anchors.rightMargin: Theme.gap
+                    columns: width >= dupGuideRow.implicitWidth + dupButtonsRow.implicitWidth + columnSpacing ? 2 : 1
+                    columnSpacing: Theme.gapLarge
+                    rowSpacing: Theme.gapSmall
+                    RowLayout {
+                        id: dupGuideRow
+                        Layout.fillWidth: true
+                        spacing: Theme.gapSmall
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: implicitWidth
+                            text: view.folder && view.folder.duplicateSummary
+                                ? view.folder.duplicateSummary : "같은 사진을 묶어 한 장씩 남깁니다"
+                            ToolTip.visible: guideHover.hovered
+                            ToolTip.delay: 450
+                            ToolTip.text: text + "\n즐겨찾기를 뺀 사본의 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
+                            HoverHandler { id: guideHover }
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.fontSmall
+                            color: Theme.textMuted
+                        }
+                        HelpButton {
+                            id: localDuplicateHelp
+                            objectName: "localDuplicateHelp"
+                            title: "중복 사진 정리"
+                            cardWidth: 440
+                            content: [
+                                DuplicateHelpRow {
+                                    badge: "남김"; badgeColor: Theme.keepFill
+                                    text: "묶음에서 보관할 사진입니다."
+                                },
+                                DuplicateHelpRow {
+                                    badge: "사본"; badgeColor: Theme.accent
+                                    text: "완전히 같은 파일입니다. 즐겨찾기는 일괄 선택에서 제외합니다."
+                                },
+                                DuplicateHelpRow {
+                                    badge: "비슷함"; badgeColor: Theme.alikeFill
+                                    text: "작은 글씨나 무늬가 다를 수 있습니다. ‘비슷한 사진 비교’로 확인하세요."
+                                },
+                                DuplicateHelpRow {
+                                    badge: "중복 아님"; badgeColor: Theme.raised
+                                    text: "묶음 전체나 선택한 사진을 중복에서 뺍니다."
+                                },
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: Theme.gapTiny
+                                    text: "클릭 선택 · 더블 클릭 미리보기"
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: Theme.fontCaption
+                                    color: Theme.textFaint
+                                }
+                            ]
+                        }
+                        Item { Layout.fillWidth: true }
                     }
-                    FlatButton {
-                        compact: dupButtonsRow.compactBar
-                        objectName: "localFolderClearDistinct"
-                        text: "중복 아님 " + (view.folder ? view.folder.distinctDuplicateCount.toLocaleString() : "0") + "개 초기화"
-                        focusPolicy: Qt.TabFocus
-                        visible: !!view.folder && view.folder.distinctDuplicateCount > 0
-                        enabled: !!view.folder && !view.folder.copiesLocked
-                        tip: "모든 ‘중복 아님’ 표시 취소"
-                        Accessible.name: "중복 아님 표시 모두 초기화"
-                        onClicked: if (view.folder) view.folder.clearDistinct()
+                    GridLayout {
+                        id: dupButtonsRow
+                        readonly property bool compactBar: view.height < 580 || dupToolsLayout.width < 720
+                        columns: dupToolsLayout.width >= 920 ? 6
+                            : dupToolsLayout.width >= 538 && !!view.folder && view.folder.distinctDuplicateCount === 0 ? 4 : 3
+                        columnSpacing: Theme.gapSmall
+                        rowSpacing: compactBar ? Theme.gapTiny : Theme.gapSmall
+                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                        FlatButton {
+                            compact: dupButtonsRow.compactBar
+                            id: nearChip
+                            objectName: "localFolderNear"
+                            tone: "chip"
+                            focusPolicy: Qt.TabFocus
+                            enabled: !!view.folder && !view.folder.busy
+                            checkable: true
+                            checked: view.duplicateNear
+                            text: "비슷한 사진도 검사"
+                            Accessible.name: "크기나 화질이 다른 비슷한 사진도 찾기"
+                            tip: "크기·화질이 다른 같은 사진도 찾기"
+                            onClicked: {
+                                view.duplicateNear = !view.duplicateNear
+                                checked = Qt.binding(function() { return view.duplicateNear })
+                            }
+                        }
+                        FlatButton {
+                            compact: dupButtonsRow.compactBar
+                            objectName: "localFolderScanDuplicates"
+                            focusPolicy: Qt.TabFocus
+                            enabled: !!view.folder && !view.folder.busy
+                            text: "중복 검사"
+                            tip: view.duplicateNear ? "같은 사진과 비슷한 사진 찾기" : "완전히 같은 파일 찾기"
+                            onClicked: {
+                                if (view.folder && view.folder.scanDuplicates(view.duplicateNear))
+                                    view.flashNotice("중복 검사 중…")
+                            }
+                        }
+                        FlatButton {
+                            compact: dupButtonsRow.compactBar
+                            objectName: "localFolderSelectDuplicates"
+                            text: "사본 일괄 선택"
+                            focusPolicy: Qt.TabFocus
+                            enabled: !!view.folder && !view.folder.copiesLocked && view.folder.folderModel.count > 0
+                            tip: view.folder && view.folder.copiesLocked ? view.folder.holdReason : "불러온 사본 중 즐겨찾기를 빼고 선택"
+                            onClicked: {
+                                if (!view.folder)
+                                    return
+                                view.folder.selectDuplicateCopies()
+                                view.flashNotice(view.folder.status)
+                            }
+                        }
+                        FlatButton {
+                            compact: dupButtonsRow.compactBar
+                            // Only with '비슷함' photos on the cards: each is shown beside the photo
+                            // its group keeps, one after another, and sent or kept there.
+                            objectName: "localFolderCompareAlike"
+                            text: "비슷한 사진 비교"
+                            focusPolicy: Qt.TabFocus
+                            visible: !!view.folder && view.folder.alikeCount > 0
+                            enabled: !!view.folder && !!view.manager && !view.manager.locked && !view.manager.mutating
+                                && !view.folder.filesLocked && !view.folder.duplicatesSettling
+                            tip: view.folder && view.folder.filesLocked
+                                ? view.folder.holdReason
+                                : "불러온 ‘비슷함’ 사진을 남길 사진과 한 장씩 비교"
+                            onClicked: if (view.manager) view.manager.compareAlike()
+                        }
+                        FlatButton {
+                            compact: dupButtonsRow.compactBar
+                            objectName: "localFolderUndoDistinct"
+                            text: "중복 아님 되돌리기"
+                            focusPolicy: Qt.TabFocus
+                            visible: !!view.folder && view.folder.canUndoDistinct
+                            enabled: !!view.folder && !view.folder.copiesLocked
+                            tip: "마지막 ‘중복 아님’ 표시 취소"
+                            Accessible.name: "중복 아님 표시 되돌리기"
+                            onClicked: if (view.folder) view.folder.undoDistinct()
+                        }
+                        FlatButton {
+                            compact: dupButtonsRow.compactBar
+                            objectName: "localFolderClearDistinct"
+                            text: "중복 아님 " + (view.folder ? view.folder.distinctDuplicateCount.toLocaleString() : "0") + "개 초기화"
+                            focusPolicy: Qt.TabFocus
+                            visible: !!view.folder && view.folder.distinctDuplicateCount > 0
+                            enabled: !!view.folder && !view.folder.copiesLocked
+                            tip: "모든 ‘중복 아님’ 표시 취소"
+                            Accessible.name: "중복 아님 표시 모두 초기화"
+                            onClicked: if (view.folder) view.folder.clearDistinct()
+                        }
                     }
                 }
             }
         }
 
         Item {
+            // Duplicate cards have a title and actions above the thumbnails.
+            Layout.minimumHeight: view.duplicateMode ? 120 : 92
             Layout.fillWidth: true
             Layout.fillHeight: true
 
@@ -1473,14 +1480,15 @@ Item {
             model: view.folder ? view.folder.recentFolders.slice(0, 8) : []
             FlatMenuItem {
                 id: recentMenuItem
+                objectName: "localFolderRecentEntry"
                 required property string modelData
                 elideMode: Text.ElideMiddle
-                text: modelData
+                text: view.app ? view.app.displayFolder(modelData) : ""
                 checkable: true
                 checked: !!view.folder && view.folder.folderPath === modelData
                 ToolTip.delay: 500
                 ToolTip.visible: hovered && truncated
-                ToolTip.text: modelData
+                ToolTip.text: recentMenuItem.text
                 onTriggered: {
                     if (view.folder)
                         view.folder.openFolder(recentMenuItem.modelData)
@@ -1540,7 +1548,7 @@ Item {
                 spacing: Theme.gap
                 Label {
                     Layout.fillWidth: true
-                    text: forgetDialog.path
+                    text: view.app ? view.app.displayFolder(forgetDialog.path) : ""
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     color: Theme.text

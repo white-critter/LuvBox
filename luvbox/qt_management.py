@@ -21,6 +21,11 @@ _NOT_LISTED = "목록에서 찾지 못했습니다. 목록을 새로고침한 �
 _LIST_SLOW = "목록을 다시 읽는 데 시간이 걸려 비교를 멈췄습니다. 남은 사진은 다시 골라 주세요."
 
 
+def _moving_rows(rows):
+    """Use the same file list for the count, confirmation and actual move."""
+    return [row for row in rows if not row.get("_copy_near")]
+
+
 def _recycled_keys(rows, paths):
     """Displayed keys whose file is now in the Recycle Bin, by the path that moved."""
     if not isinstance(paths, (list, tuple)):
@@ -80,7 +85,7 @@ class ManagementController(QObject):
     @Property(bool, notify=changed)
     def deleteConfirmationPending(self): return self._delete is not None
     @Property(int, notify=changed)
-    def deleteCount(self): return len(self._delete["rows"]) if self._delete else 0
+    def deleteCount(self): return len(_moving_rows(self._delete["rows"])) if self._delete else 0
     @Property("QVariantMap", notify=changed)
     def deleteAlike(self):
         """The two photos a '비슷함' move is compared on ({alike, keeper}: url, pixels, bytes, ...), or empty."""
@@ -99,23 +104,25 @@ class ManagementController(QObject):
         if self._delete.get("alike"):
             # One '비슷함' photo compared with the photo its group keeps: never more than this one.
             return "오른쪽 ‘비슷함’ 사진 한 장만 Windows 휴지통으로 이동합니다."
-        names = [row.get("filename") or Path(row["path"]).name for row in self._delete["rows"][:5]]
-        summary = f"선택한 파일 {self.deleteCount:,}개를 Windows 휴지통으로 이동합니다.\n"
+        rows = _moving_rows(self._delete["rows"])
+        names = [row.get("filename") or Path(row["path"]).name for row in rows[:5]]
+        summary = f"선택한 파일 {len(rows):,}개를 Windows 휴지통으로 이동합니다.\n"
         if any("_copy_keepers" in row for row in self._delete["rows"]):
             # From the duplicate view: say what protects the last file of a group.
             summary += "같은 파일이 남는 경우에만 이동합니다.\n"
-            # Photos shown as only alike ('비슷함'): no file before them has their bytes, so they
-            # usually stay. Said before the move, not only in the result.
-            similar = sum(1 for row in self._delete["rows"] if row.get("_copy_near"))
+            similar = len(self._delete["rows"]) - len(rows)
             if similar:
                 summary += f"‘비슷함’ {similar:,}장은 그대로 둡니다. ‘비슷한 사진 비교’로 한 장씩 보낼 수 있습니다.\n"
+            first = sum(1 for row in rows if row.get("_copy_first"))
+            if first:
+                summary += f"‘남김’으로 표시된 사진 {first:,}장도 이동 대상입니다.\n"
         kept = self._delete.get("kept") or 0
         if kept:
             # A whole group was chosen in the duplicate view: its first photo stays.
             summary += f"묶음마다 한 장씩 남깁니다 · 총 {kept:,}장\n"
-        if self.deleteCount > len(names):
+        if len(rows) > len(names):
             # Only the first names are listed; say that the count above is not this list.
-            names.append(f"외 {self.deleteCount - len(names):,}개")
+            names.append(f"외 {len(rows) - len(names):,}개")
         return summary + "\n".join(names)
 
     def takeRecycledKeys(self):
@@ -381,7 +388,13 @@ class ManagementController(QObject):
                     if self._stop.is_set(): result = {"rows": [], "cancelled": True}
                 else:
                     manifest, keep = payload
+                    rows = _moving_rows(manifest["rows"])
+                    left = len(manifest["rows"]) - len(rows)
+                    if left:
+                        manifest = dict(manifest, rows=rows)
                     result = self._recycle(manifest, keep, generation)
+                    if left:
+                        result["message"] += f"\n‘비슷한 사진도 검사’로 묶인 ‘비슷함’ 사진 {left:,}장은 그대로 두었습니다."
                     if result.get("unsettled"):
                         location = manifest["location"]
                         unsettled[str(getattr(location, "record_dir", location))] = location
@@ -425,7 +438,7 @@ class ManagementController(QObject):
             if self._stop.is_set() or value.get("cancelled"):
                 self._mutating = False
                 self._status = "파일 이동을 취소했습니다"
-            elif error or not value.get("rows"):
+            elif error or not _moving_rows(value.get("rows") or ()):
                 self._mutating = False
                 # A refused comparison says why in the error; "nothing to move" would read as a result.
                 self._status = "" if kind == "prepare_alike" and error else "이동할 파일이 없습니다"

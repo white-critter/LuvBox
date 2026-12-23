@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 from tests import app_data_isolation  # noqa: F401  (never this PC's real app data)
 from tests import test_core
-from luvbox import core, unsaved
+from luvbox import core, save_results, unsaved
 from luvbox.history import HistoryStore
 from luvbox.storage import resolve_storage
 
@@ -204,6 +204,27 @@ class SaveTests(unittest.TestCase):
             self.assertEqual(store.lost_count(), 0)
 
     # A photo moved into the main folder counts once.
+
+    def test_previous_save_shows_the_moved_photo_but_not_a_copy_from_the_next_save(self):
+        from luvbox.qt_library import _ReadOnlyHistory, _Request
+        scope = save_results.scope("myaccount", self.output, True)
+        paths = resolve_storage(self.output, "myaccount", True)
+        likes = [(tweet, 1, "photo", "alice") for tweet in ("201", "202")]
+        self.save(likes, folder_mode="author")
+        first = save_results.read(scope)[1]["id"]
+        moved = self.media / "alice" / "alice_201_1.jpg"
+        moved.rename(self.media / moved.name)
+        finish = self.save(likes, folder_mode="flat")
+        self.assertEqual((finish["saved"], finish["skipped"]), (1, 1))
+        second = save_results.read(scope)[1]["id"]
+
+        def members(receipt):
+            with closing(_ReadOnlyHistory(paths)) as store:
+                store.restrict_photos(_Request(1, "myaccount", str(self.output), True, receipt=receipt))
+                return sorted((row["tweet_id"], row["folder_mode"]) for row in store.records(include_deleted=False))
+
+        self.assertEqual(members(first), [("201", "flat"), ("202", "author")])
+        self.assertEqual(members(second), [("202", "flat")])
 
     def test_photos_moved_from_the_author_folders_count_once_after_a_save_in_one_folder(self):
         likes = [(tweet, 1, "photo", "alice") for tweet in ("204", "203", "202", "201")]

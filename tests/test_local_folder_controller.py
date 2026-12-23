@@ -557,6 +557,45 @@ class DuplicateTests(FolderControllerCase):
         self.assertIn("즐겨찾기 2장 제외", self.controller.duplicateSummary)
         self.assertNotIn("사본", self.controller.duplicateSummary)
 
+    def test_both_copy_buttons_release_a_new_keeper_but_manual_picks_are_identified(self):
+        self.open()
+        folder = self.controller
+        self.assertTrue(folder.scanDuplicates(False))
+        self.wait(lambda: not folder.filesLocked and folder.duplicateCount == 2, "scan")
+        folder.setDuplicateOnly(True)
+        self.settle()
+        for action in ("all", "group", "manual"):
+            with self.subTest(action=action):
+                self.assertTrue(folder.toggleFavorite(folder.duplicateGroups[0]["items"][1]["key"]))
+                self.settle()
+                star, copy = folder.duplicateGroups[0]["items"]
+                self.assertTrue(star["favorite"] and copy["copy"])
+                if action == "all":
+                    folder.selectDuplicateCopies()
+                else:
+                    folder.addToSelection([copy["key"]])
+                if action == "manual":
+                    folder.toggleSelection(copy["key"])
+                    folder.toggleSelection(copy["key"])
+                self.assertEqual(folder.selectedKeys, [copy["key"]])
+                self.assertFalse(folder.toggleFavorite(star["key"]))
+                self.settle()
+                keeper = folder.duplicateGroups[0]["items"][0]
+                self.assertEqual(keeper["caption"], copy["caption"])
+                if action != "manual":
+                    self.assertEqual(folder.selectedKeys, [])
+                    self.assertFalse(folder.selectionMode)
+                    self.assertIn("선택을 해제했습니다", folder.status)
+                else:
+                    self.assertEqual(folder.selectedKeys, [keeper["key"]])
+                    manager = LocalManagementController(folder)
+                    self.addCleanup(lambda: (manager.shutdown(), self.wait(lambda: not manager._worker.is_alive())))
+                    manager.prepareDelete(folder.selectedKeys)
+                    self.wait(lambda: manager.deleteConfirmationPending, "manual keeper")
+                    self.assertIn("‘남김’으로 표시된 사진 1장", manager.deleteSummary)
+                    manager.cancelDelete()
+        self.assertEqual(list(self.bin.iterdir()), [])
+
     def test_copies_are_found_chosen_and_recycled_and_one_file_stays(self):
         self.open()
         self.assertTrue(self.controller.scanDuplicates(False))

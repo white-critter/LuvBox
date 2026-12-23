@@ -65,7 +65,7 @@ ColumnLayout {
     Label {
         Layout.fillWidth: true
         text: "대상 계정: " + (panel.app && panel.app.account ? "@" + panel.app.account : "연결 필요")
-            + "\n저장 폴더: " + (panel.app && panel.app.outputFolder ? panel.app.outputFolder : "선택 필요")
+            + "\n저장 폴더: " + (panel.app && panel.app.outputFolder ? panel.app.outputFolderDisplay : "선택 필요")
         textFormat: Text.PlainText
         wrapMode: Text.WrapAnywhere
     }

@@ -422,6 +422,28 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(self.files["200"].exists())
         self.assertTrue(self.files["201"].is_file() and self.files["202"].is_file())
 
+    def test_a_similar_photo_with_its_own_twin_stays_when_picked_with_a_large_copy(self):
+        self.twin("202")
+        self.twin("203", source="201")
+        repository = self.repository()
+        self.assertEqual(repository.scan_duplicates(1, near=True), 4)
+        shown, bulk, _stored = self.offered(repository)
+        self.assertEqual(shown, [("202", True, False), ("200", False, True),
+                                 ("203", False, False), ("201", False, True)])
+        self.assertEqual(set(bulk), {"200", "201"})
+        rows = self.copies(["203", "200"])
+        summary = _summary(rows)
+        self.assertIn("선택한 파일 1개", summary)
+        self.assertIn("‘비슷함’ 1장은 그대로 둡니다", summary)
+        self.assertNotIn(self.files["203"].name, summary)
+        self.assertIn(self.files["200"].name, summary)
+        result = self.delete(rows)
+        self.assertEqual((result["recycled"], result["protected"]), (1, 1))
+        self.assertEqual(result["paths"], [str(self.files["200"])])
+        self.assertTrue(all(self.files[n].exists() for n in ("201", "202", "203")))
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            self.assertEqual(store.ignored_media(), {("200", 1, "photo")})
+
     def test_a_copy_of_the_smaller_file_is_offered_and_the_smaller_file_is_not(self):
         """Two files with the smaller photo's bytes: the second is its copy; the first stays as a picture of its own."""
         self.twin("203", source="201")

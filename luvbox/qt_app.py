@@ -460,13 +460,19 @@ class ApplicationController(QObject):
 
     @Property(str, notify=changed)
     def outputFolderDisplay(self):
-        """Keep the Windows account name out of the save screen and tooltip."""
-        if not self._output:
+        return self.displayFolder(self._output)
+
+    @Slot(str, result=str)
+    def displayFolder(self, folder):
+        """For labels and tooltips only. Folder actions keep their original paths."""
+        if not folder:
             return ""
         try:
-            relative = Path(os.path.normpath(self._output)).relative_to(Path.home())
-        except (RuntimeError, ValueError, OSError):
-            return self._output
+            relative = Path(os.path.normpath(folder)).relative_to(Path.home())
+        except ValueError:
+            return folder
+        except (RuntimeError, OSError):
+            return "선택한 폴더"
         return "내 폴더" + (" › " + " › ".join(relative.parts) if relative.parts else "")
 
     @Property(QUrl, notify=changed)

@@ -35,13 +35,16 @@ def damage_media_table(path: Path):
             pending.extend(int.from_bytes(page[int.from_bytes(page[12 + 2 * i:14 + 2 * i], "big"):][:4], "big")
                            for i in range(cells))
         elif page[0] == 0x0D:
-            leaves.append(number)
+            # Paths and file versions vary in length. A particular leaf may
+            # have no space for the new pointer and six-byte test cell.
+            content = int.from_bytes(page[5:7], "big") or size
+            if content - (8 + 2 * (cells + 1)) >= 6:
+                leaves.append(number)
+    if not leaves:
+        raise AssertionError("The corruption fixture needs six unused bytes")
     target = (leaves[len(leaves) // 2] - 1) * size
     cells = int.from_bytes(data[target + 3:target + 5], "big")
     offset = 8 + 2 * (cells + 1)
-    content = int.from_bytes(data[target + 5:target + 7], "big") or size
-    if content - offset < 6:
-        raise AssertionError("The corruption fixture needs six unused bytes")
     # payload size 3, rowid 800, record header size 2, one-byte TEXT (serial 15),
     # invalid UTF-8. SQL decoding fails, and page salvage skips just this fake
     # cell. Pointing at the last row's data could accidentally produce a valid

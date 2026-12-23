@@ -90,6 +90,40 @@ class GalleryFilterEditTests(unittest.TestCase):
                          rows[:4] + rows[5:])
         self.assert_remaining(rows[4].split("_")[2])
 
+    def test_only_picks_still_eligible_as_copies_survive_a_change_of_keeper(self):
+        import hashlib
+        keys = [("flat", str(n), 1, "photo") for n in range(101, 104)]
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            for key in keys:
+                store.toggle_favorite(*key)
+            store.save_image_hashes([(*key, 7, hashlib.sha256(b"fixture").hexdigest(), "0" * 16)
+                                     for key in keys])
+            store.save_clusters([keys])
+        library = self.library
+        library.setDuplicateOnly(True)
+
+        def items():
+            self.wait(lambda: not library.model.busy and not library.duplicatesSettling
+                      and library.model.count == 3 and bool(library.duplicateGroups))
+            return library.duplicateGroups[0]["items"]
+
+        self.assertTrue(library.toggleFavorite(items()[1]["key"]))
+        self.assertTrue(items()[0]["favorite"])
+        self.assertEqual(library.selectDuplicateCopies(), 2)
+        self.assertFalse(library.toggleFavorite(items()[0]["key"]))
+        current = items()
+        self.assertTrue(current[0]["keeper"])
+        self.assertFalse(library.isSelected(current[0]["key"]))
+        self.assertEqual(library.selectedKeys, [current[2]["key"]])
+        self.assertIn("선택을 해제했습니다", library.status)
+        # Repeating a favorite edit must not turn a restored automatic pick
+        # into an explicit selection.
+        self.assertTrue(library.toggleFavorite(current[1]["key"]))
+        self.assertEqual(library.addToSelection([item["key"] for item in items()]), 1)
+        self.assertFalse(library.toggleFavorite(items()[0]["key"]))
+        current = items()
+        self.assertEqual(library.selectedKeys, [current[2]["key"]])
+
     def test_near_duplicate_copies_only_allows_subcopy_deletion_with_near_keeper(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             rows = store.records()

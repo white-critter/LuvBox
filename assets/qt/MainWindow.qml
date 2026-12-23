@@ -2475,6 +2475,11 @@ ApplicationWindow {
                         anchors.centerIn: parent
                         visible: gallery.count === 0 && !window.galleryModel.busy && !window.galleryModel.error.length
                         text: {
+                            if (window.app && window.app.library.showingResult && !search.displayText.length
+                                    && mediaFilter.currentIndex === 0 && !window.app.library.filterAuthor
+                                    && !window.app.library.filterFavoriteOnly && !window.app.library.filterDuplicateOnly
+                                    && !window.app.library.dateFrom && !window.app.library.dateTo)
+                                return "이때 저장한 사진을 찾지 못했어요. 사진을 옮겼다면 ‘전체 보기’에서 찾아보세요."
                             // Only when nothing else narrows the list: otherwise there may well be
                             // favorites, just none that meet the other conditions too.
                             if (window.app && window.app.library.filterFavoriteOnly && !search.displayText.length

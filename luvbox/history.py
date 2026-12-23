@@ -314,6 +314,13 @@ _MODE_LIST = "('author','date','flat')"
 _SAME_TEXT = " COLLATE NOCASE" if os.name == "nt" else ""
 
 
+def _photo_stamp(info: os.stat_result | None) -> str:
+    """A local file version that survives a rename, but not an ordinary copy."""
+    if info is None or not info.st_ino:
+        return ""
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
+
+
 def _precedes(first: str, second: str) -> str:
     """SQL: record ``first`` stands for their shared file or media before ``second``.
 
@@ -623,6 +630,8 @@ class HistoryStore:
                 if "missing_since" not in columns:
                     # When this PC first found the file gone ('' if unknown).
                     self._db.execute("ALTER TABLE media ADD COLUMN missing_since TEXT NOT NULL DEFAULT ''")
+                if "photo_stamp" not in columns:
+                    self._db.execute("ALTER TABLE media ADD COLUMN photo_stamp TEXT NOT NULL DEFAULT ''")
                 # Install after old primary-key/column migrations: their table
                 # replacement would otherwise discard the new indexes.
                 for statement in _MEDIA_READ_INDEX_SQL:
@@ -847,7 +856,7 @@ class HistoryStore:
             raise HistoryError(_HISTORY_HELP)
         return tweet_id, number
 
-    def _file(self, path: Path | str) -> tuple[str, int | None, str]:
+    def _file_details(self, path: Path | str) -> tuple[str, os.stat_result | None, str]:
         candidate = Path(path)
         # Check both the supplied path and resolved target to avoid importing
         # symlink/junction targets outside the explicitly selected account.
@@ -862,7 +871,11 @@ class HistoryStore:
         status = regular_file_stat(candidate)
         if status is None:
             return "", None, candidate.name
-        return str(candidate), status.st_size, candidate.name
+        return str(candidate), status, candidate.name
+
+    def _file(self, path: Path | str) -> tuple[str, int | None, str]:
+        actual, info, name = self._file_details(path)
+        return actual, info.st_size if info is not None else None, name
 
     def _upsert(self, row: dict, *, replace_path=True) -> None:
         row["source_url"] = "https://x.com/i/web/status/" + row["tweet_id"]
@@ -874,6 +887,12 @@ class HistoryStore:
         if previous is not None:
             old = dict(previous)
             row.setdefault("last_path", old["last_path"])
+            # A move can be noticed in a later scan. Keep the original
+            # version while the file is missing or only its metadata changes.
+            if not replace_path or not row["path"]:
+                row["photo_stamp"] = old["photo_stamp"]
+            elif row["path"] == old["path"] and row["filesize"] == old["filesize"]:
+                row.setdefault("photo_stamp", old["photo_stamp"])
             if row.get("path"):
                 row.setdefault("missing_since", "")
             elif replace_path and old["path"]:
@@ -1050,7 +1069,8 @@ class HistoryStore:
         media_type = metadata.get("type", "photo")
         if media_type not in _TYPES:
             raise HistoryError(_HISTORY_HELP)
-        actual_path, filesize, filename = self._file(path)
+        actual_path, info, filename = self._file_details(path)
+        filesize = info.st_size if info is not None else None
         if status == "saved" and not actual_path:
             raise HistoryError(_HISTORY_HELP)
         author_data = metadata.get("author")
@@ -1063,6 +1083,8 @@ class HistoryStore:
                "author": author, "author_id": author_id, "filename": filename, "posted_at": posted,
                "posted_source": "metadata" if posted else "", "saved_at": _now() if status == "saved" else None,
                "path": actual_path, "filesize": filesize, "status": status, "record_source": status}
+        if media_type == "photo":
+            row["photo_stamp"] = _photo_stamp(info)
         metadata_status = metadata.get("_luvbox_metadata_status", "pending")
         if metadata_status not in {"embedded", "failed", "unsupported", "pending"}:
             raise HistoryError(_HISTORY_HELP)
@@ -1191,7 +1213,9 @@ class HistoryStore:
         if author_status is not None and author_status not in {"embedded", "unknown", "error", "pending"}:
             raise HistoryError(_HISTORY_HELP)
         raw_path = row.get("path") or ""
-        actual, size, _ = self._file(raw_path)
+        actual, info, _ = self._file_details(raw_path)
+        size = info.st_size if info is not None else None
+        version = _photo_stamp(info) if info is not None and row["media_type"] == "photo" else None
         actual = self._preserve_missing_location(raw_path, actual)
         if actual and size is None and (self.is_download_path(raw_path) or self._drive_disconnected(raw_path)):
             size = row.get("filesize")
@@ -1202,9 +1226,10 @@ class HistoryStore:
             self._db.execute("UPDATE media SET metadata_status=?,source_url=?,"
                              "last_path=CASE WHEN ?='' AND path!='' THEN path ELSE last_path END,"
                              "missing_since=CASE WHEN ?='' AND path!='' THEN ? ELSE missing_since END,"
-                             "path=?,filesize=?,updated_at=? WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
+                             "path=?,filesize=?,photo_stamp=COALESCE(?,photo_stamp),updated_at=? "
+                             "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
                              (status, "https://x.com/i/web/status/" + row["tweet_id"], actual, actual, stamp,
-                              actual, size, stamp, row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]))
+                              actual, size, version, stamp, row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]))
             if author_status is not None:
                 self._db.execute("UPDATE media SET author_metadata_status=? WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
                                  (author_status, row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]))
@@ -1438,17 +1463,18 @@ class HistoryStore:
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                restored.append((str(candidate), info.st_size, _now(), row["folder_mode"],
+                restored.append((str(candidate), info.st_size, _photo_stamp(info) if row["media_type"] == "photo" else "",
+                                 _now(), row["folder_mode"],
                                  row["tweet_id"], row["num"], row["media_type"],
                                  row["last_path"], row["updated_at"], row["missing_since"]))
 
         def reconnect(values):
-            reconnected, size, stamp, mode, tweet_id, num, media_type, last_path, updated_at, missing_since = values
+            reconnected, size, version, stamp, mode, tweet_id, num, media_type, last_path, updated_at, missing_since = values
             if self._db.execute(
-                    "UPDATE media SET path=?,filesize=?,updated_at=?,missing_since='' "
+                    "UPDATE media SET path=?,filesize=?,photo_stamp=?,updated_at=?,missing_since='' "
                     "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? "
                     "AND path='' AND last_path=? AND updated_at=?",
-                    (reconnected, size, stamp, mode, tweet_id, num, media_type, last_path, updated_at)).rowcount:
+                    (reconnected, size, version, stamp, mode, tweet_id, num, media_type, last_path, updated_at)).rowcount:
                 self._leave_moved_records({"folder_mode": mode, "tweet_id": tweet_id, "num": num,
                                            "media_type": media_type, "path": reconnected})
                 if missing_since:
@@ -1493,9 +1519,10 @@ class HistoryStore:
             stamp = _now()
             self._write_batches(changed, lambda values: self._db.execute(
                 "UPDATE media SET last_path=CASE WHEN ?='' THEN path ELSE last_path END,"
+                "photo_stamp=CASE WHEN ?='' THEN photo_stamp ELSE '' END,"
                 "missing_since=CASE WHEN ?='' THEN ? ELSE '' END,path=?,filesize=?,updated_at=? "
                 "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND path=?",
-                (values[0], values[0], stamp, values[0], values[1], stamp, *values[2:])))
+                (values[0], values[0], values[0], stamp, values[0], values[1], stamp, *values[2:])))
             self._restore_known_paths()
         archived = []
         for mode, name in _ARCHIVES.items():
@@ -1579,6 +1606,8 @@ class HistoryStore:
             # would have returned, without one round trip per file.
             previous_identity = known.get((mode, match[1], number, media_type))
             old_path = previous_identity.get("path", "") if previous_identity else ""
+            if media_type == "photo" and old_path != actual and (match[1], number, media_type) in known_media:
+                row["photo_stamp"] = _photo_stamp(regular_file_stat(Path(actual)))
             keep_old = (old_path and not self.is_download_path(old_path) and
                         self.is_media_path(old_path) and Path(old_path).is_file())
             scanned.append((row, not keep_old))
@@ -2503,7 +2532,7 @@ class HistoryStore:
                 self._db.execute(
                     "UPDATE media SET last_path=CASE WHEN path='' THEN last_path ELSE path END,"
                     "missing_since=CASE WHEN path='' THEN missing_since ELSE ? END,"
-                    "path='',filesize=NULL,updated_at=? "
+                    "path='',filesize=NULL,photo_stamp='',updated_at=? "
                     "WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=? AND path=?",
                     (stamp, stamp, row["folder_mode"], row["tweet_id"], row["num"], row["media_type"], row["path"]))
                 if self._has_table("image_hashes"):

@@ -318,6 +318,11 @@ class SeriesTests(SeriesCase):
         self.wait(lambda: self.management.deleteConfirmationPending)
         self.assertIn("‘비슷함’ 2장은 그대로 둡니다. ‘비슷한 사진 비교’로 한 장씩 보낼 수 있습니다.",
                       self.management.deleteSummary)
+        self.assertEqual(self.management.deleteCount, 1)
+        self.assertEqual(self.management.deleteSummary.splitlines()[3:], ["copy"])
+        self.management.confirmDelete(True)
+        self.wait(lambda: not self.management.mutating)
+        self.assertEqual(self.moved(), [["copy"]])
 
 
 class ListReadAgainTests(SeriesCase):

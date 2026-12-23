@@ -343,18 +343,10 @@ FlatDialog {
                     Label {
                         Layout.fillWidth: true
                         text: dialog.browserSetup && dialog.browserSetup.extensionKind === "firefox"
-                            ? "2. 아래 폴더에서 manifest.json 파일을 선택하세요."
-                            : "2. ‘압축해제된 확장 프로그램 로드’에서 아래 폴더를 선택하세요."
+                            ? "2. ‘폴더 경로 복사’를 누르고 파일 선택 창에 붙여 넣으세요. 열린 폴더에서 manifest.json 파일을 선택하세요."
+                            : "2. ‘폴더 경로 복사’를 누르고 ‘압축해제된 확장 프로그램 로드’에서 복사한 경로를 붙여 넣어 폴더를 선택하세요."
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
-                    }
-                    FlatField {
-                        Layout.fillWidth: true
-                        readOnly: true
-                        selectByMouse: true
-                        text: dialog.browserSetup ? dialog.browserSetup.extensionPath : ""
-                        placeholderText: "확장 폴더를 준비하는 중…"
-                        Accessible.name: "확장 폴더 경로"
                     }
                     Flow {
                         Layout.fillWidth: true

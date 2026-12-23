@@ -133,6 +133,7 @@ def scene():
 
     try:
         base = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="luvbox-folder-tab-qml-")))
+        resources.enter_context(patch.object(Path, "home", return_value=base))
         resources.enter_context(patch.dict(os.environ, {"LOCALAPPDATA": str(base)}))
         resources.enter_context(patch("luvbox.qt_schedule.task_status", return_value={"registered": False}))
         photos = base / "정리할 사진"
@@ -202,7 +203,8 @@ def scene():
         assert "다시 받을 수 있습니다" in notice.property("text"), notice.property("text")
         local.checkXOverlap(str(base / "X 저장"))
         wait(lambda: not local.checkingXOverlap and not shown("localFolderOverlap"), "notice gone")
-        assert find("localFolderPath").property("text") == str(photos)
+        displayed = "내 폴더 › " + photos.name
+        assert local.folderPath == str(photos) and find("localFolderPath").property("text") == displayed
         assert find("localFolderMediaType").property("visible") and find("localFolderDensity").property("visible")
         search = find("localFolderSearch")
         QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
@@ -342,6 +344,34 @@ def scene():
         # Every copy picked at once and sent with the visible button and the gallery's confirmation.
         click("localFolderSelectDuplicates")
         wait(lambda: len(local.selectedKeys) == 2, "copies chosen")
+        # An expanded notice must leave both the photos and the actions
+        # visible. Tab focus reveals even the last row of folder tools.
+        updates = controller.updates
+        with patch.object(updates, "_found", {"version": "9.0.0", "notes": "\n".join(["변경 내용"] * 4),
+                                              "installable": True, "size": 90000000}), \
+                patch.object(updates, "_state", "available"), patch.object(updates, "_launcher_known", True), \
+                patch.object(updates, "_cached_launcher", base / "LuvBox.exe"):
+            updates.changed.emit()
+            window.resize(680, 480)
+            settle(120)
+            click("updateNotesToggle")
+            tools, review = find("localFolderTools"), find("localDuplicateReview")
+            wait(lambda: tools.property("contentHeight") > tools.height() and shown("updateNotes"), "short tools")
+            settle(100)
+            assert review.height() >= 120
+            assert review.mapToScene(QPointF(0, review.height())).y() <= bar.mapToScene(QPointF(0, 0)).y()
+            for item in (bar, last):
+                assert item.mapToScene(QPointF(0, item.height())).y() <= window.height()
+            for name in ("localFolderScanDuplicates", "localFolderSearch"):
+                item = find(name)
+                item.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+                wait(lambda: item.hasActiveFocus() and 0 <= item.mapToItem(tools, QPointF(0, 0)).y()
+                     <= tools.height() - item.height() + 1, name + " revealed")
+            click("updateNotesToggle")
+        updates.changed.emit()
+        window.resize(1280, 860)
+        settle(120)
+        assert local.selectedCount == 2
         click("localFolderRecycleSelected")
         confirmation = find("localDeleteConfirmation")
         wait(lambda: confirmation.property("visible"), "confirmation")
@@ -414,12 +444,17 @@ def scene():
 
         click("localFolderRecentButton")
         wait(lambda: find("localFolderRecentMenu").property("visible"), "recent menu")
+        assert find("localFolderRecentMenu").property("contentItem").isVisible()
+        assert any(item.property("text") == displayed for item in items("localFolderRecentEntry"))
         click("localFolderCloseAction")
         wait(lambda: not local.hasFolder and shown("localFolderEmpty"), "empty tab again")
         wait(lambda: shown("localFolderForget"), "the recent folder offers ×")
+        assert shown("localFolderRecent")[0].property("text") == displayed
         click(shown("localFolderForget")[0], "take it off")
         dialog = find("localFolderForgetDialog")
         wait(lambda: dialog.property("visible"), "asked first")
+        assert dialog.property("path") == str(photos)
+        assert any(item.property("text") == displayed for item in dialog.findChildren(QQuickItem))
         assert window.property("modalOpen")
         # One main button in the dialog (the empty tab's own stays behind it).
         assert [name for name in emphasised() if name != "localFolderChoose"] == ["localFolderForgetConfirm"],             emphasised()

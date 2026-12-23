@@ -20,6 +20,7 @@ class _DeletionMessageError(ValueError):
 
 
 _NO_OTHER_COPY = "같은 내용의 다른 파일이 남는지 확인하지 못해 그대로 두었습니다."
+_SIMILAR_KEPT = "‘비슷함’ 사진은 그대로 두었습니다."
 _NEAR_ONLY = ("‘비슷한 사진도 검사’로 묶인 사진은 내용이 완전히 같은 파일이 남을 때만 사본으로 보냅니다. "
               "‘비슷함’ 사진은 ‘비슷한 사진 비교’를 누르면 남길 사진과 나란히 비교한 뒤 한 장씩 보낼 수 있습니다.")
 _ALIKE_NOT_KEPT = "남길 사진이 그대로 있고 같은 사진인지 다시 확인하지 못해 그대로 두었습니다."
@@ -166,8 +167,8 @@ def run_deletion(location: StoragePaths | Path, rows: list[dict], keep_deleted: 
     its group. It moves only while one of them is, at that moment, a different
     file with the same bytes; otherwise it stays and is counted in
     ``protected``. Each file is checked when its turn comes, so the last file
-    of a group can never go. A photo grouped only as the same picture at
-    another size or quality (``_copy_rule`` "near") therefore stays.
+    of a group can never go. A photo marked ``_copy_near`` always stays,
+    even when a later member of the group has the very same bytes.
 
     A row carrying ``_alike_keeper`` is such a photo that a person chose alone
     and compared with the photo its group keeps (``kept_alike``). It moves
@@ -193,6 +194,7 @@ def run_deletion(location: StoragePaths | Path, rows: list[dict], keep_deleted: 
     failures = []
     near_kept = False
     alike_kept = 0
+    similar_kept = 0
     batch = uuid.uuid4().hex
 
     def progress(message):
@@ -210,7 +212,9 @@ def run_deletion(location: StoragePaths | Path, rows: list[dict], keep_deleted: 
         if result["protected"]:
             if alike_kept:
                 result["message"] += "\n" + _ALIKE_NOT_KEPT
-            if result["protected"] > alike_kept:
+            if similar_kept:
+                result["message"] += "\n" + _SIMILAR_KEPT
+            if result["protected"] > alike_kept + similar_kept:
                 result["message"] += "\n" + _NO_OTHER_COPY
             if near_kept:
                 result["message"] += "\n" + _NEAR_ONLY
@@ -262,6 +266,15 @@ def run_deletion(location: StoragePaths | Path, rows: list[dict], keep_deleted: 
         for row in candidates:
             if stop.is_set():
                 break
+            # The confirmation explicitly left this photo out. It can itself
+            # have copies, so checking for another identical file is insufficient.
+            if row.get("_copy_near"):
+                result["protected"] += 1
+                similar_kept += 1
+                near_kept = True
+                processed += 1
+                progress(_SIMILAR_KEPT)
+                continue
             try:
                 if not store.is_media_path(row["path"]):
                     raise RecyclingError("기록된 저장 폴더의 일반 파일만 삭제할 수 있습니다.")

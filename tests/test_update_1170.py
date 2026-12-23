@@ -1,6 +1,7 @@
 """Release 1.17.0. Carry pending work, honour the chosen scope, keep exact successes."""
 from contextlib import closing
 import os
+import shutil
 import sqlite3
 import unittest
 from unittest.mock import Mock, patch
@@ -142,6 +143,96 @@ class MovedPhotoTests(unittest.TestCase):
             with self.assertRaises(HistoryError):
                 relink.undo(store, change)
             self.assertFalse(store._lost_targets([self.key]))
+
+
+class SavedPhotoLocationTests(unittest.TestCase):
+    setUp = previous.LibraryTests.setUp
+
+    def receipt(self, mode, tweet, path):
+        metadata = dict(tweet_id=tweet, num=1, type="photo")
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"original")
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            store.record_media(mode, metadata, path)
+            store.toggle_favorite(mode, tweet, 1, "photo")
+        receipt, _ = results.begin(self.scope, 1, ())
+        results.finish(self.scope, receipt, "finished", 1, 0, {}, set(), photos={(mode, tweet, 1, "photo")})
+        return receipt, metadata
+
+    def keys(self, receipt, **filters):
+        from luvbox.qt_library import LibraryRepository, _Request
+        repository = LibraryRepository()
+        repository.provider = Mock()
+        self.addCleanup(repository.configure, None)
+        repository.configure(_Request(1, "writer", str(self.paths.output_dir), False, receipt=receipt, **filters))
+        total, rows = repository.read("1", 0, 10)
+        self.assertEqual(total, len(rows))
+        return [row["key"] for row in rows]
+
+    def test_receipt_follows_a_renamed_file_both_ways_but_not_another_attachment(self):
+        for tweet, before, after in (("100", "flat", "author"), ("101", "author", "flat")):
+            with self.subTest(before=before):
+                flat = self.paths.media_dir / f"writer_{tweet}_1.jpg"
+                author = flat.parent / "writer" / flat.name
+                source, target = (flat, author) if before == "flat" else (author, flat)
+                receipt, metadata = self.receipt(before, tweet, source)
+                self.assertEqual(self.keys(receipt), [f"g1_{before}_{tweet}_1_photo"])
+                target.parent.mkdir(exist_ok=True)
+                source.rename(target)
+                with closing(HistoryStore.for_storage(self.paths)) as store:
+                    store.record_media(after, metadata, target, status="existing")
+                    extra = target.with_name(f"writer_{tweet}_2.jpg")
+                    extra.write_bytes(b"original")
+                    store.record_media(after, dict(metadata, num=2), extra)
+                expected = [f"g1_{after}_{tweet}_1_photo"]
+                self.assertEqual(self.keys(receipt), expected)
+                self.assertEqual(self.keys(receipt, favorite_only=True), expected)
+                self.assertEqual(results.saved_items(self.scope, receipt), {(before, tweet, 1, "photo")})
+                self.assertEqual(results.read(self.scope, receipt)[1]["photos"], 1)
+
+    def test_receipt_ignores_new_downloads_and_separate_copies_even_with_the_same_time_and_size(self):
+        for tweet, status in (("100", "existing"), ("101", "saved")):
+            with self.subTest(status=status):
+                source = self.paths.media_dir / f"writer_{tweet}_1.jpg"
+                receipt, metadata = self.receipt("flat", tweet, source)
+                copy = self.paths.media_dir / "writer" / source.name
+                copy.parent.mkdir(exist_ok=True)
+                shutil.copy2(source, copy)
+                with closing(HistoryStore.for_storage(self.paths)) as store:
+                    store.record_media("author", metadata, copy, status=status)
+                    self.assertEqual(self.keys(receipt), [f"g1_flat_{tweet}_1_photo"])
+                    source.unlink()
+                    store.record_media("author", metadata, copy, status="existing")
+                self.assertEqual(self.keys(receipt), [])
+
+    def test_receipt_follows_the_file_after_tagging_and_a_folder_scan(self):
+        source = self.paths.media_dir / "writer_100_1.jpg"
+        receipt, metadata = self.receipt("flat", "100", source)
+        target = self.paths.media_dir / "writer" / source.name
+        target.parent.mkdir()
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            original = store.media_record("flat", metadata)
+            source.write_bytes(b"original with tags")
+            store.mark_metadata(original, "embedded")
+            source.rename(target)
+            store.record_media("author", metadata, target, status="existing")
+            store.import_legacy(refresh=True)
+        self.assertEqual(self.keys(receipt), ["g1_author_100_1_photo"])
+
+    def test_a_receipt_cannot_guess_a_move_from_an_older_catalog_or_change_it_while_reading(self):
+        source = self.paths.media_dir / "writer_100_1.jpg"
+        receipt, metadata = self.receipt("flat", "100", source)
+        target = self.paths.media_dir / "writer" / source.name
+        target.parent.mkdir()
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            with store._db:
+                store._db.execute("ALTER TABLE media DROP COLUMN photo_stamp")
+            self.assertEqual(self.keys(receipt), ["g1_flat_100_1_photo"])
+            self.assertNotIn("photo_stamp", {c[1] for c in store._db.execute("PRAGMA table_info(media)")})
+        source.rename(target)
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            store.record_media("author", metadata, target, status="existing")
+        self.assertEqual(self.keys(receipt), [])
 
 
 class QueueTests(unittest.TestCase):

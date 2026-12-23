@@ -38,7 +38,7 @@ _CLOUD_ONLY = "클라우드에만 있는 파일은 옮기지 않습니다. 탐�
 
 def run_local_deletion(root, rows, stop, emit) -> dict:
     """Move the confirmed files of the folder ``root``. ``emit`` gets progress and the result."""
-    from .deletion import _NEAR_ONLY, kept_alike, kept_copy
+    from .deletion import _NEAR_ONLY, _SIMILAR_KEPT, kept_alike, kept_copy
 
     candidates = []
     seen = set()
@@ -86,6 +86,14 @@ def run_local_deletion(root, rows, stop, emit) -> dict:
                 break
             path = row["path"]
             name = Path(path).name
+            if row.get("_copy_near"):
+                result["protected"] += 1
+                near_kept = True
+                processed += 1
+                reason = f"{name}: {_SIMILAR_KEPT}"
+                protected_reasons.append(reason)
+                emit(dict(result, type="progress", processed=processed, message=reason))
+                continue
             try:
                 if not store.is_media_path(path):
                     raise RecyclingError("열린 폴더 안의 일반 파일만 휴지통으로 옮길 수 있습니다.")

@@ -115,15 +115,16 @@ def _mark_copies(rows, identity_of, groups, copies, path_of, rule):
         for member in members:
             if member in chosen and member not in spared:
                 is_copy = member in copies
-                plan[member] = (for_copies if is_copy else staying, member != first and not is_copy)
+                plan[member] = (for_copies if is_copy else staying, member != first and not is_copy, member == first)
 
     marked = []
     for row in rows:
         member = identity_of(row)
         if member in spared:
             continue
-        keepers, near = plan.get(member, ([], False))
-        marked.append(dict(row, _copy_keepers=keepers, _copy_rule=rule or "exact", _copy_near=near))
+        keepers, near, first = plan.get(member, ([], False, False))
+        marked.append(dict(row, _copy_keepers=keepers, _copy_rule=rule or "exact",
+                           _copy_near=near, _copy_first=first))
     return marked, len(spared)
 
 
@@ -839,7 +840,7 @@ class LibraryRepository:
         moment, a different file with the same content. A group chosen whole
         keeps its first photo, so the view can never remove the last one.
         A photo the view shows as only alike ('비슷함': neither kept nor a copy)
-        is marked ``_copy_near``; it stays unless a file with its bytes does.
+        is marked ``_copy_near``; only the separate comparison can move it.
         Returns the rows to move and how many chosen photos were kept back.
         """
         rule = store.duplicate_rule() if hasattr(store, "duplicate_rule") else "exact"
@@ -1184,6 +1185,7 @@ class LibraryController(QObject):
         self._selection_mode = False
         self._selection_explicit = False     # the person switched selecting on, rather than just picking a tile
         self._selection_keys = set()
+        self._copy_picks = set()      # selected by either copy button, not by clicking the photo
         self._selected_keys_order = []
         self._selection_revision = 0
         self._selection_anchor = ""
@@ -1356,9 +1358,16 @@ class LibraryController(QObject):
         """The cards were read again with the same photos: open and pick them again under their new keys."""
         (opened, picked), self._duplicate_return = self._duplicate_return, None
         prefix = f"g{self._generation}_"
-        found = [prefix + key for key in picked if prefix + key in self.model._keys]
+        # A favorite edit may turn a copy into the keeper or a '비슷함'
+        # photo. Only explicit per-photo picks survive that change of role.
+        automatic = {prefix + key for key, auto in picked if auto}
+        released = (automatic & self.model._keys) - self._eligible_copies() if automatic else set()
+        found = [prefix + key for key, _ in picked if prefix + key in self.model._keys and prefix + key not in released]
         if found:
-            self._extend_selection(found, self._selection_keys)
+            self._extend_selection(found, self._selection_keys, copy_keys=automatic)
+        if released:
+            self._status = f"사본이 아닌 사진 {len(released):,}장의 선택을 해제했습니다."
+            self.changed.emit()
         if opened and prefix + opened in self.model._keys:
             self.selectItem(prefix + opened)
         elif opened:
@@ -1389,6 +1398,10 @@ class LibraryController(QObject):
             self._interactive = deque(item for item in self._interactive if item[0] != "select")
         self.changed.emit()
 
+    def _eligible_copies(self):
+        return {item["key"] for group in self._duplicate_groups for item in group["items"]
+                if item["copy"] and not item["favorite"] and not item["missing"]}
+
     @Slot("QVariantList", result=int)
     def addToSelection(self, keys):
         """Select the given loaded tiles as well, for one duplicate group at a time."""
@@ -1398,10 +1411,10 @@ class LibraryController(QObject):
         if self._duplicate_only:
             if self.copiesLocked or self.duplicatesSettling:
                 return 0
-            eligible = {item["key"] for group in self._duplicate_groups for item in group["items"]
-                        if item["copy"] and not item["favorite"] and not item["missing"]}
+            eligible = self._eligible_copies()
             wanted = [key for key in wanted if key in eligible]
-        added, _unavailable, _overflow = self._extend_selection(wanted, self._selection_keys)
+        added, _unavailable, _overflow = self._extend_selection(
+            wanted, self._selection_keys, copy_keys=wanted if self._duplicate_only else ())
         return added
 
     @Slot("QVariantList")
@@ -1636,7 +1649,8 @@ class LibraryController(QObject):
         if holding and keep_opened and return_state is None:
             prefix = f"g{self._generation}_"
             opened = self._selection_key or self.selectedKey
-            picked = [key[len(prefix):] for key in self._selected_keys_order if key.startswith(prefix)]
+            picked = [(key[len(prefix):], key in self._copy_picks)
+                      for key in self._selected_keys_order if key.startswith(prefix)]
             return_state = (opened[len(prefix):] if opened.startswith(prefix) else "", picked)
         self._generation += 1
         self._selection_serial += 1
@@ -2076,6 +2090,7 @@ class LibraryController(QObject):
             return 0
         self._selection_mode = True
         self._selection_keys.update(copy_keys)
+        self._copy_picks.update(copy_keys)
         self._batch_selection_changed()
         self._status = f"중복 사본 {len(copy_keys):,}개를 선택했습니다."
         if overflow or len(selectable) > capacity:
@@ -2176,13 +2191,15 @@ class LibraryController(QObject):
         if not self._closed and key in self.model._keys:
             self._selection_anchor = key
 
-    def _extend_selection(self, keys, base):
+    def _extend_selection(self, keys, base, *, copy_keys=()):
         """Selection = base plus the present files among keys, within the limit."""
         chosen = set(base)
         selectable, unavailable, _overflow = self._repository.selectable_keys(
             [key for key in keys if key not in chosen])
         room = max(0, MAX_SELECTION - len(chosen))
         chosen.update(selectable[:room])
+        if copy_keys:
+            self._copy_picks.update(set(selectable[:room]).intersection(copy_keys))
         changed = chosen != self._selection_keys
         self._selection_keys = chosen
         if changed or not self._selection_mode:
@@ -2293,6 +2310,7 @@ class LibraryController(QObject):
             return
         self._band_base = self._band_rect = None
         self._selection_anchor = selectable[-1] if selectable else ""
+        self._copy_picks.clear()
         self._selection_keys = set(selectable)
         self._selection_mode = True
         self._batch_selection_changed()
@@ -2324,6 +2342,7 @@ class LibraryController(QObject):
                 self.changed.emit()
 
     def _batch_selection_changed(self):
+        self._copy_picks.intersection_update(self._selection_keys)
         # In the duplicate view a photo is picked by clicking it, without switching selecting on
         # first. Once nothing is picked (it was put away, or let go) the bar that came with the
         # pick goes too; it stays only for someone who switched selecting on with its button.

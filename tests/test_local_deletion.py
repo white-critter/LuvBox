@@ -155,6 +155,14 @@ class CopyTests(DeletionCase):
         self.assertEqual(result["recycled"], 2)
         self.assertTrue((self.folder / "keep.jpg").exists())
 
+    def test_only_a_compared_photo_can_move_when_marked_similar_even_if_it_has_a_twin(self):
+        similar = dict(self.copy("copy1.jpg", ["keep.jpg"]), _copy_near=True, _copy_rule="near")
+        result, _events = self.run_rows([similar, self.copy("copy2.jpg", ["keep.jpg"])])
+        self.assertEqual((result["protected"], result["recycled"]), (1, 1))
+        self.assertEqual(result["paths"], [str(self.folder / "copy2.jpg")])
+        self.assertTrue((self.folder / "copy1.jpg").exists())
+        self.assertTrue((self.folder / "keep.jpg").exists())
+
     def test_keeper_lookup_stops_after_a_match_or_cancellation(self):
         from luvbox.deletion import kept_copy
 
