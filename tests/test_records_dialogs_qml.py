@@ -406,59 +406,33 @@ def scene():
             assert history.property("x") >= -1 and history.property("y") >= -1
             assert history.property("x") + history.property("width") <= overlay.width() + 1
             assert history.property("y") + history.property("height") <= overlay.height() + 1
-            assert history.property("width") >= min(900, width - 56)
+            assert overlay == find("workspace") and not window.property("modalOpen")
+            assert find("navigation").property("visible") and not preferences.property("visible")
+            assert history.property("width") == min(history.property("preferredWidth"), overlay.width())
             assert history.property("height") >= min(680, overlay.height() - 56)
             list_box = find("runHistoryList")
             content = history.property("contentItem")
-            # syncContent is posted when the dialog opens, so the list can still
-            # be at its previous width for one frame.
             wait(lambda: find("runHistoryList").property("width") > history.property("width") * 0.7,
-                 "history list filled the dialog")
+                 "history list filled the page")
             assert list_box.property("width") > history.property("width") * 0.7, (
                 list_box.property("width"), content.property("width") if content is not None else None,
                 content.property("height") if content is not None else None,
                 history.property("width"), history.property("availableWidth"), width, height)
             if width >= 1080:
-                history.setProperty("chosenWidth", 780)
-                history.setProperty("chosenHeight", 520)
-                QTest.qWait(40)
-                assert history.property("width") == 780 and history.property("height") == 520, (
-                    history.property("width"), history.property("height"))
-                assert find("runHistoryList").property("width") > 700
-                # The window gets smaller while the dialog still fits: it moves back inside.
-                window.setWidth(860)
-                # Leave 600px for dialogs below the 60px custom caption.
-                window.setHeight(660)
-                wait(lambda: overlay.width() <= 860 and overlay.height() <= 600, "window made smaller")
-                QTest.qWait(40)
-                assert history.property("width") == 780 and history.property("height") == 520
-                assert history.property("x") >= -1 and history.property("y") >= -1
-                assert history.property("x") + history.property("width") <= overlay.width() + 1, (
-                    history.property("x"), history.property("width"), overlay.width())
-                assert history.property("y") + history.property("height") <= overlay.height() + 1, (
-                    history.property("y"), history.property("height"), overlay.height())
-                window.setWidth(width)
-                window.setHeight(height)
-                wait(lambda: overlay.width() >= width - 1, "window restored")
-                QTest.qWait(40)
-                # Dragging the corner grip resizes by the pointer's travel, without wavering.
-                grip = find("runHistoryResize")
-                start = grip.mapToScene(QPointF(grip.width() / 2, grip.height() / 2)).toPoint()
-                QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
-                widths = []
-                for step in range(1, 9):
-                    QTest.mouseMove(window, QPoint(start.x() - 15 * step, start.y() - 10 * step))
-                    QTest.qWait(10)
-                    widths.append(history.property("width"))
-                QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-                                   QPoint(start.x() - 120, start.y() - 80))
-                QTest.qWait(40)
-                assert widths == sorted(widths, reverse=True), widths
-                assert abs(history.property("width") - 660) <= 6, (history.property("width"), widths)
-                assert abs(history.property("height") - 440) <= 6, history.property("height")
-                history.setProperty("chosenWidth", 960)
-                history.setProperty("chosenHeight", 720)
-                QTest.qWait(40)
+                # The list resizes with the app. It never floats over the sidebar.
+                before_width, before_height = history.width(), history.height()
+                window.resize(680, 480)
+                wait(lambda: history.width() < before_width and history.height() < before_height,
+                     "history page follows the window")
+                QTest.qWait(60)
+                assert abs(history.width() - overlay.width()) <= 1
+                assert abs(history.height() - overlay.height()) <= 1
+                assert history.mapToScene(QPointF()).x() >= window.property("sideWidth")
+                assert list_box.width() > history.width() * 0.8
+                assert list_box.mapToScene(QPointF(list_box.width(), list_box.height())).y() <= window.height()
+                window.resize(width, height)
+                wait(lambda: history.width() == before_width and history.height() == before_height, "page restored")
+                QTest.qWait(60)
             shot(f"{tag}-run-history")
             click(next(item for item in inside(history) if item.property("text") == "저장 결과"
                        and item.property("visible") and item.metaObject().indexOfSignal("clicked()") >= 0))
@@ -466,6 +440,7 @@ def scene():
                  "open the matching result from history")
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: not results.property("visible") and history.property("visible"), "back to history")
+            assert not preferences.property("visible") and not window.property("modalOpen")
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: not history.property("visible"), "history closed")
             assert preferences.property("visible")

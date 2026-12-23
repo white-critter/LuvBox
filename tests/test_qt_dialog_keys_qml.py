@@ -207,7 +207,7 @@ def scene(part):
             # The connection dialog with its help open: beside the connection, nothing to scroll.
             connection = find("connectionDialog")
             QMetaObject.invokeMethod(connection, "open")
-            wait(lambda: connection.property("visible") and connection.property("opened"), "connection shown")
+            wait(lambda: connection.property("visible") and not window.property("modalOpen"), "connection shown")
             toggle, guide, scroll = find("connectionHelpToggle"), find("connectionHelp"), find("connectionScroll")
             if not toggle.property("checked"):
                 click_at(toggle)

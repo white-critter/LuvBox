@@ -763,7 +763,7 @@ def qml_scene():
             wait(lambda: clear_btn.property("visible"), "clearDistinct visible")
             assert clear_btn.mapToScene(QPointF(0, 0)).y() > near_btn.mapToScene(QPointF(0, 0)).y() + 5
 
-            # 6) RunHistoryDialog header elides & clears resizing on close.
+            # 6) Long history headers fit the available page, even at minimum width.
             window.resize(480, 640)
             history_dlg = find("runHistoryDialog")
             invoke(history_dlg, "open")
@@ -776,7 +776,9 @@ def qml_scene():
                 "hasLog": True, "token": "t1",
             }]
             controller.records.changed.emit()
-            history_dlg.setProperty("resizing", True)
+            assert history_dlg.property("parent") == find("workspace")
+            assert not window.property("modalOpen")
+            assert window.findChild(QObject, "runHistoryResize") is None
             run_list = find("runHistoryList")
             def walk_visual(root_item):
                 stack = [root_item]
@@ -792,7 +794,7 @@ def qml_scene():
             assert log_btn.mapToScene(QPointF(log_btn.property("width"), 0)).x() <= run_list.mapToScene(QPointF(run_list.property("width"), 0)).x() + 1
             invoke(history_dlg, "close")
             wait(lambda: not history_dlg.property("visible"), "history closed")
-            assert history_dlg.property("resizing") is False
+            assert not find("workspaceBack").property("visible")
 
             controller.requestClose()
             wait(lambda: controller.shutdownReady, "shutdown")

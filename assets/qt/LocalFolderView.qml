@@ -29,14 +29,19 @@ Item {
     readonly property bool duplicateMode: !!folder && folder.filterDuplicateOnly
     readonly property bool modalOpen: folderPicker.visible || previewPopup.visible ||
         deleteConfirmation.visible || alikeConfirmation.visible || forgetDialog.visible
+    readonly property bool listOpen: orderCombo.popup.visible || mediaTypeCombo.popup.visible || densityCombo.popup.visible
+    readonly property bool helpOpen: localDuplicateHelp.showing
     readonly property bool listEngaged: [orderCombo, mediaTypeCombo, densityCombo].some(
         function(combo) { return combo.activeFocus || combo.popup.visible })
     readonly property bool menuOpen: photoMenu.visible || recentMenu.visible
     readonly property bool screenActive: view.currentScreen === 3 && view.opened && !view.modalOpen && !view.windowModalOpen
     readonly property bool letterKeysFree: view.screenActive && !searchField.activeFocus && !view.listEngaged && !view.menuOpen
     readonly property real thumbPixelRatio: Math.max(1, Screen.devicePixelRatio)
-    readonly property int thumbDecodeW: Math.min(384, Math.max(1, Math.round((tileWidth - 28) * thumbPixelRatio)))
-    readonly property int thumbDecodeH: Math.min(384, Math.max(1, Math.round((Math.round(tileWidth * 0.75) - 16) * thumbPixelRatio)))
+    // Image scales sourceSize for the screen. Only the queue needs physical pixels.
+    readonly property size thumbSourceSize: Qt.size(Math.max(1, tileWidth - 28),
+        Math.max(1, Math.round(tileWidth * 0.75) - 16))
+    readonly property int thumbDecodeW: Math.min(384, Math.round(thumbSourceSize.width * thumbPixelRatio))
+    readonly property int thumbDecodeH: Math.min(384, Math.round(thumbSourceSize.height * thumbPixelRatio))
     onThumbPixelRatioChanged: Qt.callLater(updateFocus)
     property real focusContentY: 0
     property int topIndex: 0
@@ -373,7 +378,6 @@ Item {
             anchors.centerIn: parent
             width: Math.min(parent.width - 48, 560)
             height: Math.min(emptyColumn.implicitHeight + Theme.cardPadding * 2, Math.max(220, parent.height - 24))
-            glow: 0.12
             ColumnLayout {
                 id: emptyColumn
                 anchors.fill: parent
@@ -1246,7 +1250,7 @@ Item {
                         Rectangle {
                             anchors.fill: thumbImage
                             radius: Theme.radiusControl
-                            color: Theme.card
+                            color: Theme.well
                             visible: !cell.imageMissing
                         }
                         Image {
@@ -1261,8 +1265,7 @@ Item {
                             asynchronous: true
                             cache: false
                             fillMode: Image.PreserveAspectFit
-                            sourceSize.width: view.thumbDecodeW
-                            sourceSize.height: view.thumbDecodeH
+                            sourceSize: view.thumbSourceSize
                         }
                         TileMissingPlaceholder {
                             anchors.fill: thumbImage
@@ -1271,10 +1274,10 @@ Item {
                             captionText: cell.caption
                         }
                         Label {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.margins: 10
+                            anchors.left: thumbImage.left
+                            anchors.leftMargin: tileCheck.visible ? tileCheck.width : 0
+                            anchors.right: folderFav.left
+                            anchors.verticalCenter: folderFav.verticalCenter
                             text: cell.caption
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
@@ -1312,42 +1315,22 @@ Item {
                                     view.openPreview(cell.key)
                             }
                         }
-                        Rectangle {
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 12
-                            z: 3
-                            width: 28
-                            height: 28
-                            radius: height / 2
-                            color: Theme.scrim
-                            visible: cell.favorite || tileMouse.containsMouse || favMouse.containsMouse
-                            Text {
-                                anchors.centerIn: parent
-                                text: "★"
-                                font.pixelSize: Theme.fontBody
-                                color: cell.favorite ? Theme.star : "white"
-                            }
-                            MouseArea {
-                                id: favMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                ToolTip.delay: 500
-                                ToolTip.visible: containsMouse && !pressed
-                                ToolTip.text: cell.favorite ? "즐겨찾기 해제 (F)" : "즐겨찾기 추가 (F)"
-                                onClicked: {
-                                    if (view.folder)
-                                        view.folder.toggleFavorite(cell.key)
-                                }
-                            }
+                        TileFavorite {
+                            id: folderFav
+                            objectName: "localFolderItemFavorite"
+                            anchors.right: thumbImage.right
+                            anchors.top: thumbImage.bottom
+                            anchors.topMargin: Theme.gapTiny
+                            favorite: cell.favorite
+                            highlighted: tileMouse.containsMouse || grid.currentIndex === cell.index
+                            enabled: !!view.folder && !view.folder.filesLocked
+                            onClicked: view.folder.toggleFavorite(cell.key)
                         }
                         TileSelectionCheck {
                             id: tileCheck
                             objectName: "tileCheck"
                             anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.margins: 6
+                            anchors.verticalCenter: folderFav.verticalCenter
                             z: 2
                             visible: !!view.folder && view.folder.selectionMode
                             enabled: visible && !cell.thumbMissing && !!view.folder && view.folder.canSelect(cell.key)
@@ -1394,7 +1377,6 @@ Item {
             Layout.fillWidth: true
             visible: !!view.folder && view.folder.selectionMode
             border.color: Theme.accentLine
-            glow: 0.12
             implicitHeight: localSelectionLayout.implicitHeight + 2 * Theme.gapSmall
             GridLayout {
                 id: localSelectionLayout
@@ -1591,7 +1573,6 @@ Item {
         objectName: "localFolderPreview"
         parent: view.popupParent || Overlay.overlay
         title: "미리보기"
-        light: 0.1
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         width: Math.max(0, parent ? parent.width - 24 : 1060)
         height: Math.max(0, parent ? parent.height - 24 : 780)

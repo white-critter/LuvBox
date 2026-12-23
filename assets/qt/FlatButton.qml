@@ -63,17 +63,14 @@ Button {
     }
     background: Rectangle {
         id: face
-        readonly property bool primary: control.tone === "primary"
         radius: Theme.radiusControl
         border.width: control.visualFocus ? 2 : control.understated ? 0 : (control.tone === "chip" || control.tone === "soft" ? 1 : 0)
         border.color: control.visualFocus ? Theme.focus : (control.lit ? Theme.accentLine : Theme.line)
-        // The main action is lit from above, like the heart on the startup screen.
-        gradient: primary && control.enabled && !control.down ? primaryLight : null
         color: {
             if (control.tone === "primary") {
                 if (!control.enabled)
                     return Theme.accentDisabled
-                return control.down ? Theme.accentPressed : Theme.accent
+                return control.down ? Theme.accentPressed : (control.hovered ? Theme.accentHover : Theme.accent)
             }
             if (control.tone === "chip" || control.tone === "soft") {
                 if (!control.enabled)
@@ -100,37 +97,16 @@ Button {
                 return Theme.raisedPressed
             return control.hovered ? Theme.raisedHover : Theme.raised
         }
-        Gradient {
-            id: primaryLight
-            GradientStop { position: 0; color: control.hovered ? Qt.lighter(Theme.accentTop, 1.06) : Theme.accentTop }
-            GradientStop { position: 1; color: control.hovered ? Theme.accent : Theme.accentBase }
-        }
-        // Two soft rings of red light around the main action and around a filter that is on.
-        // The main action's rings are narrower and fainter: it is already the brightest thing on the page.
-        Repeater {
-            model: (face.primary || control.lit) && !control.understated && control.enabled ? 2 : 0
-            Rectangle {
-                required property int index
-                readonly property int step: face.primary ? Theme.mainGlowStep : 3
-                z: -1
-                anchors.fill: parent
-                anchors.margins: -(index + 1) * step
-                radius: face.radius + (index + 1) * step
-                color: "transparent"
-                border.width: step
-                border.color: Qt.alpha(Theme.glow, (face.primary ? Theme.mainGlow : 0.09) / (index + 1))
-            }
-        }
-        // The lit edge along the top of the main action.
+        // Keep keyboard focus distinct on a solid primary button.
         Rectangle {
-            visible: face.primary && control.enabled && !control.down
-            x: face.radius
-            y: 1
-            width: face.width - 2 * face.radius
-            height: 1
-            color: Qt.rgba(1, 1, 1, 0.14)
+            anchors.fill: parent
+            anchors.margins: 3
+            radius: Math.max(0, parent.radius - 3)
+            visible: control.tone === "primary" && control.visualFocus
+            color: "transparent"
+            border.color: "white"
+            border.width: 2
         }
-        // The tab of the screen being shown: a short red light under its name.
         Rectangle {
             visible: control.tone === "nav" && control.checked
             anchors.horizontalCenter: parent.horizontalCenter

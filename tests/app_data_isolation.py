@@ -76,6 +76,23 @@ else:
 
 QML_CACHE = os.environ["QML_DISK_CACHE_PATH"]
 
+# The offscreen plugin has no system font database. Use the same fonts as
+# the desktop app instead of probing a missing Qt installation directory.
+_fonts = _ROOT / "assets" / "fonts" / "Pretendard"
+if os.environ.get("QT_QPA_PLATFORM") == "offscreen" and _fonts.is_dir():
+    os.environ.setdefault("QT_QPA_FONTDIR", str(_fonts))
+
+
+def fixture_symlink(link, target, *, directory=False):
+    """Only missing Windows symlink privileges make a fixture unavailable."""
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as error:
+        if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+            raise unittest.SkipTest("Windows symbolic link permission required (1314)") from error
+        raise
+
+
 # Qt objects have to be destroyed on the thread that owns them. Python's cyclic
 # collector runs on whichever thread happens to allocate, and a test process
 # leaves many finished controllers behind in reference cycles. Collected on a

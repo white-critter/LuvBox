@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-FlatDialog {
+WorkspacePage {
     id: dialog
     objectName: "statisticsDialog"
     property var app: null
@@ -16,16 +16,9 @@ FlatDialog {
     readonly property bool loaded: stats.files !== undefined
     readonly property string problem: stats.error ? String(stats.error) : ""
 
-    readonly property int frameMargin: 24
-    preferredWidth: 860
-    readonly property int preferredHeight: 660
-    readonly property int limitWidth: parent ? Math.max(0, parent.width - frameMargin * 2) : preferredWidth
-    readonly property int limitHeight: parent ? Math.max(0, parent.height - frameMargin * 2) : preferredHeight
-    width: Math.min(preferredWidth, limitWidth)
-    height: Math.min(preferredHeight, limitHeight)
-    x: parent ? Math.max(0, Math.round((parent.width - width) / 2)) : 0
-    y: parent ? Math.max(0, Math.round((parent.height - height) / 2)) : 0
-    topPadding: 12
+    preferredWidth: 1120
+    padding: 0
+    background: null
 
     function amount(value) {
         // The default format switches to 1.23e+06 from a million on.
@@ -53,7 +46,6 @@ FlatDialog {
     }
 
     onAboutToShow: reload()
-    onOpened: statsCloseButton.forceActiveFocus()
     onClosed: awaitingStats = false
 
     Connections {
@@ -80,9 +72,7 @@ FlatDialog {
         Layout.preferredHeight: 72
         activeFocusOnTab: actionable
         // A card that leads somewhere carries a little of the red light.
-        topColor: pointed ? Theme.accentSoftHover : Theme.cardTop
-        bottomColor: pointed ? Theme.accentSoft : Theme.card
-        glow: actionable ? 0.14 : 0
+        color: pointed ? Theme.accentSoftHover : Theme.card
         border.width: card.activeFocus ? 2 : 1
         border.color: card.activeFocus ? Theme.focus
             : (actionable ? (cardHover.containsMouse ? Theme.accent : Theme.accentLine) : Theme.line)
@@ -175,21 +165,6 @@ FlatDialog {
             id: statsWheel
             flickable: statsFlick
         }
-        Keys.onPressed: event => {
-            if (event.key === Qt.Key_Down)
-                event.accepted = dialog.scrollBy(48)
-            else if (event.key === Qt.Key_Up)
-                event.accepted = dialog.scrollBy(-48)
-            else if (event.key === Qt.Key_PageDown)
-                event.accepted = dialog.scrollBy(Math.max(120, statsFlick.height - 48))
-            else if (event.key === Qt.Key_PageUp)
-                event.accepted = dialog.scrollBy(-Math.max(120, statsFlick.height - 48))
-            else if (event.key === Qt.Key_Home)
-                event.accepted = dialog.scrollBy(-statsFlick.contentHeight)
-            else if (event.key === Qt.Key_End)
-                event.accepted = dialog.scrollBy(statsFlick.contentHeight)
-        }
-
         ColumnLayout {
             id: statsColumn
             width: statsFlick.width - (statsFlick.needsScroll ? 12 : 0)
@@ -413,11 +388,7 @@ FlatDialog {
                                         width: Math.max(4, Math.round(parent.width
                                             * ((monthRow.modelData.count || 0) / monthlyList.maxCount)))
                                         radius: height / 2
-                                        gradient: Gradient {
-                                            orientation: Gradient.Horizontal
-                                            GradientStop { position: 0; color: Theme.accentPressed }
-                                            GradientStop { position: 1; color: Theme.accentTop }
-                                        }
+                                        color: Theme.accent
                                     }
                                 }
                                 Label {
@@ -482,26 +453,18 @@ FlatDialog {
         }
     }
 
-    footer: DialogButtons {
-        FlatButton {
-            id: statsCloseButton
-            text: "닫기"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Keys.onPressed: event => {
-                if (event.key === Qt.Key_Down)
-                    event.accepted = dialog.scrollBy(48)
-                else if (event.key === Qt.Key_Up)
-                    event.accepted = dialog.scrollBy(-48)
-                else if (event.key === Qt.Key_PageDown)
-                    event.accepted = dialog.scrollBy(Math.max(120, statsFlick.height - 48))
-                else if (event.key === Qt.Key_PageUp)
-                    event.accepted = dialog.scrollBy(-Math.max(120, statsFlick.height - 48))
-                else if (event.key === Qt.Key_Home)
-                    event.accepted = dialog.scrollBy(-statsFlick.contentHeight)
-                else if (event.key === Qt.Key_End)
-                    event.accepted = dialog.scrollBy(statsFlick.contentHeight)
-            }
-        }
-        onRejected: dialog.close()
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Down)
+            event.accepted = dialog.scrollBy(48)
+        else if (event.key === Qt.Key_Up)
+            event.accepted = dialog.scrollBy(-48)
+        else if (event.key === Qt.Key_PageDown)
+            event.accepted = dialog.scrollBy(Math.max(120, statsFlick.height - 48))
+        else if (event.key === Qt.Key_PageUp)
+            event.accepted = dialog.scrollBy(-Math.max(120, statsFlick.height - 48))
+        else if (event.key === Qt.Key_Home)
+            event.accepted = dialog.scrollBy(-statsFlick.contentHeight)
+        else if (event.key === Qt.Key_End)
+            event.accepted = dialog.scrollBy(statsFlick.contentHeight)
     }
 }

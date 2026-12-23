@@ -373,10 +373,7 @@ class FileStatisticsTests(unittest.TestCase):
         outside = Path(self.temp.name) / "outside.jpg"
         outside.write_bytes(b"outside")
         path.unlink()
-        try:
-            path.symlink_to(outside)
-        except OSError as error:
-            self.skipTest(f"Creating file symlinks is unavailable: {error}")
+        app_data_isolation.fixture_symlink(path, outside)
 
         summary = self.store.summary()
 

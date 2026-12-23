@@ -212,8 +212,7 @@ class BuildInputPackagingTests(unittest.TestCase):
         # The checks unpack into a folder of their own, removed afterwards.
         self.assertIn('"build\\startup-check-$version"', build)
         for name in ("tools/build_launcher.py", "tools/launcher/Launcher.cs", "tools/launcher/app.manifest",
-                     "tools/launcher/splash.ini", "tools/draw_splash.py", "assets/splash/card.png",
-                     "assets/splash/glow.png", "assets/splash/mark.png"):
+                     "tools/launcher/splash.ini", "tools/draw_splash.py", "assets/splash/mark.png"):
             self.assertIn(name, package_release.SOURCE_FILES)
             self.assertTrue((root / name).is_file(), name)
 
@@ -566,10 +565,7 @@ class ReleaseManifestTests(unittest.TestCase):
         outside = self.root / "outside-private.bin"
         outside.write_bytes(b"private synthetic fixture")
         target.unlink()
-        try:
-            target.symlink_to(outside)
-        except OSError:
-            self.skipTest("Symbolic links unavailable in disposable fixture")
+        app_data_isolation.fixture_symlink(target, outside)
         with self.assertRaisesRegex(ValueError, "linked files"):
             package_release._verified_files(self.application, self.manifest())
 

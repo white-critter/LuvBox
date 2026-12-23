@@ -1,9 +1,4 @@
-"""Draw the startup splash layers: a dark card, a blue glow and the LuvBox mark.
-
-The launcher (tools/launcher/Launcher.cs) stacks the three PNGs as they are,
-draws one fixed line and the version once, and only fades the whole card in
-and out; nothing on it moves. Layout and wording come from
-tools/launcher/splash.ini so both sides agree.
+"""Draw the startup mark. Launcher.cs adds the solid card, status and version.
 
 Run after changing the design: .venv/Scripts/python.exe tools/draw_splash.py
 Add --preview FILE to also save one composed picture with sample text.
@@ -12,7 +7,7 @@ Add --preview FILE to also save one composed picture with sample text.
 from pathlib import Path
 import sys
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,16 +18,15 @@ from luvbox import __version__  # noqa: E402
 TARGET = ROOT / "assets" / "splash"
 SETTINGS = ROOT / "tools" / "launcher" / "splash.ini"
 FONTS = ROOT / "assets" / "fonts" / "Pretendard"
-SCALE = 2          # the saved layers, for sharp text up to 200% display scaling
+SCALE = 2          # the saved mark, for sharp text up to 200% display scaling
 OVERSAMPLE = 2     # shapes are drawn larger again and reduced, like the icon
 TEXT = (241, 245, 255, 255)
 STATUS = (181, 195, 219, 255)   # the launcher's run-time line, Launcher.cs Render
 VERSION = (157, 173, 197, 255)  # the launcher's version in the corner, Launcher.cs Render
 MUTED = (185, 198, 219, 255)
-LINE = (46, 60, 82, 255)
-ACCENT = (80, 132, 244, 255)
+CARD = (27, 36, 51, 255)
+BORDER = (74, 93, 120, 255)
 MARK = (171, 200, 255, 255)
-GLOW_PEAK = 48
 
 
 def read_settings(path=SETTINGS):
@@ -49,72 +43,6 @@ def read_settings(path=SETTINGS):
 
 def numbers(settings, key):
     return tuple(int(part) for part in settings[key][0].split(","))
-
-
-def _rounded_mask(size, box, radius):
-    mask = Image.new("L", size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(box, radius=radius, fill=255)
-    return mask
-
-
-def card_layer(settings):
-    width, height = numbers(settings, "width")[0], numbers(settings, "height")[0]
-    left, top, card_width, card_height, radius = numbers(settings, "card")
-    factor = SCALE * OVERSAMPLE
-    size = (width * factor, height * factor)
-    box = (left * factor, top * factor, (left + card_width) * factor, (top + card_height) * factor)
-    image = Image.new("RGBA", size, (0, 0, 0, 0))
-    # A soft shadow a little below the card, so it lifts off any wallpaper.
-    shadow = _rounded_mask(size, (box[0], box[1] + 8 * factor, box[2], box[3] + 8 * factor), radius * factor)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(11 * factor)).point(lambda value: int(value * 0.62))
-    image.putalpha(shadow)
-    # The body: navy, a touch lighter at the top.
-    body = Image.new("RGBA", size, (0, 0, 0, 0))
-    gradient = Image.new("RGBA", (1, size[1]), (0, 0, 0, 0))
-    for y in range(size[1]):
-        t = min(1.0, max(0.0, (y - box[1]) / max(1, box[3] - box[1])))
-        gradient.putpixel((0, y), (round(25 - 6 * t), round(34 - 9 * t), round(49 - 14 * t), 255))
-    body.paste(gradient.resize(size), (0, 0))
-    mask = _rounded_mask(size, box, radius * factor)
-    image = Image.composite(body, image, mask)
-    # A hairline border and a faint lit edge along the top.
-    edge = ImageDraw.Draw(image)
-    edge.rounded_rectangle(box, radius=radius * factor, outline=LINE, width=factor)
-    highlight = Image.new("RGBA", size, (0, 0, 0, 0))
-    lit = round(card_height * 0.19) * factor
-    ImageDraw.Draw(highlight).rounded_rectangle(
-        (box[0] + factor, box[1] + factor, box[2] - factor, box[1] + lit),
-        radius=(radius - 1) * factor, outline=(255, 255, 255, 26), width=factor)
-    fade = Image.new("L", size, 0)
-    for y in range(box[1], box[1] + lit // 2):
-        ImageDraw.Draw(fade).line(((0, y), (size[0], y)), fill=round(255 * (1 - (y - box[1]) / (lit // 2))))
-    highlight.putalpha(ImageChops.multiply(highlight.getchannel("A"), fade))
-    image = Image.alpha_composite(image, highlight)
-    return image.resize((width * SCALE, height * SCALE), Image.Resampling.LANCZOS)
-
-
-def glow_layer(settings):
-    """Blue light behind the heart, at the strength the launcher shows it."""
-    width, height = numbers(settings, "width")[0], numbers(settings, "height")[0]
-    left, top, card_width, card_height, radius = numbers(settings, "card")
-    center_x, center_y = numbers(settings, "heart_center")
-    size = (width * SCALE, height * SCALE)
-    alpha = Image.new("L", size, 0)
-    draw = ImageDraw.Draw(alpha)
-    reach = round(card_height * 0.6) * SCALE
-    for step in range(reach, 0, -2):
-        t = step / reach
-        strength = (1 - t) ** 2.2
-        draw.ellipse((center_x * SCALE - step * 1.25, center_y * SCALE - step,
-                      center_x * SCALE + step * 1.25, center_y * SCALE + step), fill=round(GLOW_PEAK * strength))
-    alpha = alpha.filter(ImageFilter.GaussianBlur(6 * SCALE))
-    inside = _rounded_mask(size, ((left + 1) * SCALE, (top + 1) * SCALE,
-                                  (left + card_width - 1) * SCALE, (top + card_height - 1) * SCALE),
-                           (radius - 1) * SCALE)
-    alpha = ImageChops.multiply(alpha, inside)
-    image = Image.new("RGBA", size, ACCENT[:3] + (0,))
-    image.putalpha(alpha)
-    return image
 
 
 def _centered(draw, text, font, center_x, center_y, fill):
@@ -141,16 +69,14 @@ def mark_layer(settings):
     return image
 
 
-def layers(settings=None):
-    settings = settings or read_settings()
-    return {"card.png": card_layer(settings), "glow.png": glow_layer(settings), "mark.png": mark_layer(settings)}
-
-
-def preview(settings, drawn, status_key="status.open"):
-    """What the launcher shows, composed here to judge the design."""
-    image = Image.alpha_composite(drawn["card.png"], drawn["glow.png"])
-    image = Image.alpha_composite(image, drawn["mark.png"])
+def preview(settings, mark, status_key="status.open"):
+    """Preview the mark with the launcher's solid background and wording."""
+    left, top, width, height, radius = numbers(settings, "card")
+    image = Image.new("RGBA", mark.size)
     draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((left * SCALE, top * SCALE, (left + width) * SCALE, (top + height) * SCALE),
+                           radius * SCALE, fill=CARD, outline=BORDER, width=SCALE)
+    image.alpha_composite(mark)
     middle = image.width / 2
     regular = FONTS / "Pretendard-Regular.ttf"
     status = ImageFont.truetype(str(regular), numbers(settings, "status_size")[0] * SCALE)
@@ -166,18 +92,17 @@ def preview(settings, drawn, status_key="status.open"):
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     settings = read_settings()
-    drawn = layers(settings)
+    mark = mark_layer(settings)
     TARGET.mkdir(parents=True, exist_ok=True)
-    for name, image in drawn.items():
-        image.save(TARGET / name, optimize=True)
-        print(TARGET / name)
+    mark.save(TARGET / "mark.png", optimize=True)
+    print(TARGET / "mark.png")
     if "--preview" in arguments:
         destination = Path(arguments[arguments.index("--preview") + 1])
         destination.parent.mkdir(parents=True, exist_ok=True)
-        backdrop = Image.new("RGBA", drawn["card.png"].size, (58, 76, 96, 255))
-        Image.alpha_composite(backdrop, preview(settings, drawn)).save(destination)
-        light = Image.new("RGBA", drawn["card.png"].size, (236, 236, 236, 255))
-        Image.alpha_composite(light, preview(settings, drawn, "status.update")).save(
+        backdrop = Image.new("RGBA", mark.size, (58, 76, 96, 255))
+        Image.alpha_composite(backdrop, preview(settings, mark)).save(destination)
+        light = Image.new("RGBA", mark.size, (236, 236, 236, 255))
+        Image.alpha_composite(light, preview(settings, mark, "status.update")).save(
             destination.with_name(destination.stem + "-update" + destination.suffix))
         print(destination)
 

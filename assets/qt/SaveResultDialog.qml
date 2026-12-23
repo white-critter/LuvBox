@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-FlatDialog {
+WorkspacePage {
     id: dialog
     objectName: "saveResultDialog"
     property var app: null
@@ -25,8 +25,7 @@ FlatDialog {
     title: "저장 결과"
     subtitle: aggregate ? "여러 저장에서 남은 항목을 한 번씩 보여 줍니다. 받으려면 직접 시작하세요."
                         : "이 보관함의 최근 20회입니다. 이미 받은 사진은 다시 요청하지 않습니다."
-    preferredWidth: 690
-    height: Math.min(parent ? parent.height - 24 : 600, 600)
+    preferredWidth: 980
     onReportChanged: {
         const scope = report.id ? String(report.id) + "/" + report.filter : ""
         if (scope && selectionScope === scope) {
@@ -93,7 +92,6 @@ FlatDialog {
             tip: "선택하지 않으면 현재 목록에서 가능한 항목을 한 번에 최대 2,000개까지 요청합니다."
             onClicked: if (!dialog.selectionLost && dialog.retryCount > 0) dialog.records.resumeResult(dialog.picks)
         }
-        FlatButton { text: "닫기"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
     }
     contentItem: ColumnLayout {
         spacing: Theme.gapTiny
@@ -172,7 +170,6 @@ FlatDialog {
                 tone: "chip"
                 onClicked: {
                     if (dialog.app.viewResultPhotos()) {
-                        dialog.close()
                         dialog.galleryRequested()
                     }
                 }

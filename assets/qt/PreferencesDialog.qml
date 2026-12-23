@@ -2,13 +2,18 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-FlatDialog {
+WorkspacePage {
     id: dialog
     objectName: "preferencesDialog"
     property var app: null
     // Absent in previews of this dialog that carry no update controller.
     readonly property var updates: app && app.updates ? app.updates : null
+    // Opening the update dialog takes focus, which would save a partly typed limit.
+    readonly property bool editingLimit: videoLimit.activeFocus && (videoLimit.pendingEdit || videoLimit.inputMethodComposing)
+    readonly property bool listOpen: folderModeChoice.popup.visible || gifFormatChoice.popup.visible
+        || gifSizeChoice.popup.visible || scanModeChoice.popup.visible
     readonly property bool updateReady: !!updates && updates.state === "ready"
+    readonly property bool receiving: !!updates && updates.state === "downloading"
     readonly property var folderModes: [
         {label: "한 폴더에 저장", value: "flat"},
         {label: "작성자별 폴더", value: "author"},
@@ -37,22 +42,15 @@ FlatDialog {
     }
     // In a wide window the settings stand in two columns (saving on the left, updates and
     // the advanced part on the right) and fit without scrolling; a narrow window stacks them.
-    readonly property bool wide: !!parent && parent.width - windowMargin >= 820
+    readonly property bool wide: !!parent && parent.width >= 820
     readonly property real columnWidth: wide ? (availableWidth - 2 * Theme.gapSection - 1) / 2 : availableWidth
     // The width every list and field on the right side of a row shares.
     readonly property int controlWidth: Math.min(220, Math.max(140, Math.round(columnWidth * 0.5)))
     title: "설정"
-    onOpened: prefCloseButton.forceActiveFocus()
     signal scheduleRequested()
     signal runHistoryRequested()
     signal unsavedRequested()
-    preferredWidth: wide ? 880 : 540
-    readonly property int windowLimit: parent ? Math.max(180, parent.height - 32) : 760
-    readonly property int chromeHeight: topPadding + bottomPadding
-        + (header && header.implicitHeight > 0 ? header.implicitHeight + spacing : 0)
-        + (footer && footer.implicitHeight > 0 ? footer.implicitHeight + spacing : 0)
-    implicitHeight: contentColumn.implicitHeight + chromeHeight
-    height: Math.min(implicitHeight, windowLimit)
+    preferredWidth: wide ? 1040 : 660
     banner: [
         Label {
             objectName: "preferencesBusyNote"
@@ -109,6 +107,7 @@ FlatDialog {
         color: Theme.line
     }
 
+    formHeight: contentColumn.implicitHeight
     contentItem: FocusScrollView {
         id: scrollView
         objectName: "preferencesScroll"
@@ -170,6 +169,8 @@ FlatDialog {
                     label: "폴더 구성"
                     Layout.topMargin: 2
                     FlatCombo {
+                        id: folderModeChoice
+                        objectName: "preferencesFolderMode"
                         Layout.preferredWidth: dialog.controlWidth
                         model: dialog.folderModes
                         textRole: "label"
@@ -201,6 +202,7 @@ FlatDialog {
                     label: "저장 형식"
                     Layout.topMargin: 2
                     FlatCombo {
+                        id: gifFormatChoice
                         Layout.preferredWidth: dialog.controlWidth
                         model: dialog.gifFormats
                         textRole: "label"
@@ -220,6 +222,7 @@ FlatDialog {
                     Layout.topMargin: Theme.gapTiny
                     enabled: dialog.pref("gif_format", "gif") === "gif"
                     FlatCombo {
+                        id: gifSizeChoice
                         Layout.preferredWidth: dialog.controlWidth
                         model: dialog.gifSizes
                         textRole: "label"
@@ -282,13 +285,12 @@ FlatDialog {
                         }
                         FlatButton {
                             objectName: "updateCheckButton"
-                            text: dialog.updateReady ? "업데이트 안내 보기" : "지금 확인"
-                            enabled: !!dialog.updates && !dialog.updates.busy
-                            Accessible.name: dialog.updateReady ? text : "새 버전 지금 확인"
+                            text: dialog.receiving ? "진행 상황 보기" : dialog.updateReady ? "업데이트 안내 보기" : "지금 확인"
+                            enabled: !!dialog.updates && (dialog.receiving || !dialog.updates.busy)
+                            Accessible.name: dialog.updateReady || dialog.receiving ? text : "새 버전 지금 확인"
                             onClicked: {
-                                if (dialog.updateReady) {
-                                    dialog.updates.showReadyNotice()
-                                    dialog.close()
+                                if (dialog.updateReady || dialog.receiving) {
+                                    dialog.updates.showUpdateNotice()
                                 } else {
                                     dialog.updates.checkNow()
                                 }
@@ -372,6 +374,7 @@ FlatDialog {
                             SettingRow {
                                 label: "목록 확인 범위"
                                 FlatCombo {
+                                    id: scanModeChoice
                                     Layout.preferredWidth: dialog.controlWidth
                                     model: dialog.scanModes
                                     textRole: "label"
@@ -391,6 +394,8 @@ FlatDialog {
                                 note: "0 = 제한 없음"
                                 FlatField {
                                     id: videoLimit
+                                    property bool pendingEdit: false
+                                    onTextEdited: pendingEdit = true
                                     objectName: "videoLimitField"
                                     Layout.preferredWidth: dialog.controlWidth
                                     text: String(dialog.pref("max_video_mb", 200))
@@ -398,18 +403,27 @@ FlatDialog {
                                     inputMethodHints: Qt.ImhDigitsOnly
                                     selectByMouse: true
                                     Accessible.name: "동영상 GIF 크기 제한 MB"
-                                    // Esc takes the typing back before the dialog closes. Otherwise the
-                                    // field lost the keys as the dialog closed and saved the half-typed number.
+                                    // Let Escape reach the editor before the window's
+                                    // back shortcut can commit a half-typed value.
+                                    Keys.onShortcutOverride: event => {
+                                        if (event.key === Qt.Key_Escape)
+                                            event.accepted = true
+                                    }
                                     Keys.onEscapePressed: event => {
                                         text = Qt.binding(function() { return String(dialog.pref("max_video_mb", 200)) })
-                                        event.accepted = false
+                                        event.accepted = true
+                                        dialog.close()
                                     }
                                     onEditingFinished: {
-                                        if (acceptableInput && text.trim().length > 0)
+                                        pendingEdit = false
+                                        if (acceptableInput && text.trim().length > 0
+                                                && Number(text) !== dialog.pref("max_video_mb", 200))
                                             dialog.app.setPreference("max_video_mb", Number(text))
                                         text = Qt.binding(function() { return String(dialog.pref("max_video_mb", 200)) })
                                     }
                                     onActiveFocusChanged: {
+                                        if (!activeFocus)
+                                            pendingEdit = false
                                         if (!activeFocus && (!acceptableInput || text.trim().length === 0))
                                             text = Qt.binding(function() { return String(dialog.pref("max_video_mb", 200)) })
                                     }
@@ -456,14 +470,5 @@ FlatDialog {
                 }
             }
         }
-    }
-
-    footer: DialogButtons {
-        FlatButton {
-            id: prefCloseButton
-            text: "닫기"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-        }
-        onRejected: dialog.close()
     }
 }

@@ -361,7 +361,9 @@ class UpdateControllerTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2)
         self.assertFalse(controller.noticeVisible)
         self.assertEqual(self.launcher.read_bytes(), self.old)
+        self.assertFalse(controller.worker_stopped())
         self.server.slow.set()
+        self.wait(controller.worker_stopped)
 
     def test_cancelling_or_closing_during_launcher_staging_keeps_the_old_program(self):
         self.server.publish("1.9.0")

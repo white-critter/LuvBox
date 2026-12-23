@@ -246,7 +246,7 @@ def _qml_scene():
             wait(lambda: schedule_dlg.property("visible"), "scheduleDialog open")
             settle(0.05)
             focused = window.activeFocusItem()
-            assert focused is not None and focused.property("text") == "닫기", focused
+            assert focused == find("workspaceBack") and not window.property("modalOpen"), focused
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: not schedule_dlg.property("visible"), "scheduleDialog closed")
 

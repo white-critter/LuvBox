@@ -133,11 +133,16 @@ class DamagedSettingsNoticeTests(unittest.TestCase):
         return controller, settings
 
     def close(self, controller):
+        from PySide6.QtCore import QEvent
+
         controller.requestClose()
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and not controller.shutdownReady:
             self.application.processEvents()
             time.sleep(.002)
+        self.assertTrue(controller.shutdownReady, "controller shutdown timed out")
+        controller.deleteLater()
+        self.application.sendPostedEvents(controller, QEvent.Type.DeferredDelete)
 
     def settle(self, condition, timeout=5):
         deadline = time.monotonic() + timeout

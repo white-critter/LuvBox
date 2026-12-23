@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 
-FlatDialog {
+WorkspacePage {
     id: dialog
     property var accounts: null
     property var app: null
@@ -15,20 +15,12 @@ FlatDialog {
     readonly property bool unavailable: !accounts || accounts.locked || (app && app.closing)
     readonly property bool setupUnavailable: unavailable || !browserSetup || browserSetup.busy
         || (accounts.busy && !accounts.browserConnecting)
+    readonly property bool listOpen: browserCombo.popup.visible
     readonly property bool connectingActive: !!accounts && (accounts.browserConnecting || accounts.cancelling)
-    closePolicy: connectingActive ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     title: "X 로그인 연결"
-    // In a wide window the opened help stands beside the connection instead of under it. In one
-    // column the dialog was taller than a window of the default size and had to be scrolled,
-    // and the help opens by itself the first time someone connects.
-    readonly property bool sideBySide: methodIndex === 0 && setupToggle.checked && !!parent && parent.width >= 1040
-    preferredWidth: sideBySide ? 980 : 560
-    readonly property int windowLimit: parent ? Math.max(180, parent.height - 32) : 720
-    readonly property int chromeHeight: topPadding + bottomPadding
-        + (header && header.implicitHeight > 0 ? header.implicitHeight + spacing : 0)
-        + (footer && footer.implicitHeight > 0 ? footer.implicitHeight + spacing : 0)
-    implicitHeight: contentColumn.implicitHeight + chromeHeight
-    height: Math.min(implicitHeight, windowLimit)
+    // Keep setup beside sign-in when both columns fit.
+    readonly property bool sideBySide: methodIndex === 0 && setupToggle.checked && !!parent && parent.width >= 980
+    preferredWidth: sideBySide ? 1040 : 660
 
     function submitToken() {
         if (unavailable || accounts.busy || !tokenField.text.trim())
@@ -55,19 +47,13 @@ FlatDialog {
             if (setupToggle.enabled)
                 setupToggle.forceActiveFocus()
             else
-                closeButton.forceActiveFocus()
+                dialog.forceActiveFocus()
         }
     }
     onClosed: {
         tokenField.clear()
         if (accounts)
             accounts.cancelBrowser()
-    }
-
-    Shortcut {
-        sequence: "Escape"
-        enabled: dialog.visible && dialog.connectingActive
-        onActivated: if (dialog.accounts && dialog.accounts.browserConnecting && !dialog.accounts.cancelling) dialog.accounts.cancelBrowser()
     }
 
     Connections {
@@ -95,11 +81,12 @@ FlatDialog {
             dialog.focusWaitingForBrowser = false
             const win = contentColumn.Window.window
             const current = win ? win.activeFocusItem : null
-            if (browserCombo.enabled && (!current || current === setupToggle || current === closeButton))
+            if (browserCombo.enabled && (!current || current === setupToggle || current === dialog))
                 browserCombo.forceActiveFocus()
         }
     }
 
+    formHeight: contentColumn.implicitHeight
     contentItem: FocusScrollView {
         id: scrollView
         objectName: "connectionScroll"
@@ -208,7 +195,7 @@ FlatDialog {
                         Layout.fillWidth: true
                         visible: dialog.accounts && dialog.accounts.browserConnecting
                         padding: Theme.gapLarge
-                        background: Card { glow: 0.14 }
+                        background: Card {}
                         ColumnLayout {
                             width: parent.width
                             spacing: 8
@@ -281,31 +268,14 @@ FlatDialog {
                             }
                         }
                     }
-                    ToolButton {
+                    FlatButton {
                         id: setupToggle
                         objectName: "connectionHelpToggle"
                         Layout.fillWidth: true
-                        implicitHeight: 36
                         checkable: true
-                        text: checked ? "확장 설치·연결 도움말 ▾" : "확장 설치·연결 도움말 ▸"
-                        Keys.onReturnPressed: event => { toggle(); event.accepted = true }
-                        Keys.onEnterPressed: event => { toggle(); event.accepted = true }
-                        HoverHandler {
-                            cursorShape: Qt.PointingHandCursor
-                        }
-                        contentItem: Text {
-                            text: setupToggle.text
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.text
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        background: Rectangle {
-                            radius: Theme.radiusControl
-                            border.width: setupToggle.visualFocus ? 2 : 0
-                            border.color: Theme.focus
-                            color: setupToggle.hovered || setupToggle.checked ? Theme.raised : Theme.field
-                        }
+                        text: "확장 설치·연결 도움말"
+                        dropdown: true
+                        dropdownOpen: checked
                     }
                 }
                 ColumnLayout {
@@ -390,40 +360,13 @@ FlatDialog {
                 }
             }
 
-            ToolButton {
+            FlatButton {
                 id: advancedMethodToggle
                 Layout.fillWidth: true
-                implicitHeight: 36
-                text: dialog.methodIndex === 1 ? "고급 연결 · 토큰 입력 ▾" : "고급 연결 · 토큰 입력 ▸"
+                text: "고급 연결 · 토큰 입력"
                 enabled: !dialog.unavailable && !dialog.accounts.busy
-                Keys.onReturnPressed: event => {
-                    if (enabled) {
-                        click()
-                        event.accepted = true
-                    }
-                }
-                Keys.onEnterPressed: event => {
-                    if (enabled) {
-                        click()
-                        event.accepted = true
-                    }
-                }
-                HoverHandler {
-                    cursorShape: advancedMethodToggle.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                }
-                contentItem: Text {
-                    text: advancedMethodToggle.text
-                    font.pixelSize: Theme.fontBody
-                    color: advancedMethodToggle.enabled ? Theme.text : Theme.textDisabled
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    border.width: advancedMethodToggle.visualFocus ? 2 : 0
-                    border.color: Theme.focus
-                    color: advancedMethodToggle.hovered || dialog.methodIndex === 1 ? Theme.raised : Theme.field
-                }
+                dropdown: true
+                dropdownOpen: dialog.methodIndex === 1
                 onClicked: dialog.methodIndex = dialog.methodIndex === 1 ? 0 : 1
             }
             ColumnLayout {
@@ -499,6 +442,7 @@ FlatDialog {
     }
 
     footer: DialogButtons {
+        visible: dialog.connectingActive || !!(dialog.accounts && dialog.accounts.connected)
         FlatButton {
             text: "현재 계정 연결 해제"
             tone: "danger"
@@ -508,22 +452,11 @@ FlatDialog {
             onClicked: dialog.accounts.disconnectAccount()
         }
         FlatButton {
-            id: closeButton
-            text: dialog.accounts && dialog.accounts.cancelling ? "취소하는 중…"
-                  : dialog.accounts && dialog.accounts.browserConnecting ? "연결 취소" : "닫기"
-            enabled: !dialog.accounts || !dialog.accounts.cancelling
-            DialogButtonBox.buttonRole: dialog.accounts && dialog.accounts.browserConnecting
-                ? DialogButtonBox.ActionRole : DialogButtonBox.RejectRole
-            onClicked: {
-                if (dialog.accounts && dialog.accounts.browserConnecting)
-                    dialog.accounts.cancelBrowser()
-            }
-        }
-        onRejected: {
-            if (dialog.accounts && dialog.accounts.browserConnecting)
-                dialog.accounts.cancelBrowser()
-            else
-                dialog.close()
+            visible: dialog.connectingActive
+            text: dialog.accounts && dialog.accounts.cancelling ? "취소하는 중…" : "연결 취소"
+            enabled: !!dialog.accounts && !dialog.accounts.cancelling
+            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+            onClicked: dialog.accounts.cancelBrowser()
         }
     }
 }

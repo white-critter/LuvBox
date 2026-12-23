@@ -511,6 +511,65 @@ class SafeThumbnailProviderTests(unittest.TestCase):
         self.assertEqual((stats["active"], stats["cache_count"], stats["registered"]), (0, 0, 0))
         self.assertTrue(self.request(provider=provider).isNull())
 
+    def test_late_image_request_cannot_displace_the_visible_density(self):
+        # At 150%, a request from the outgoing delegate may reach us after the
+        # new viewport was queued. Hold the first worker until both are pending.
+        entered, release = Event(), Event()
+        reads = []
+        current, old = (384, 336), (384, 369)
+
+        def decoder(path, dimensions):
+            if path == first:
+                entered.set()
+                release.wait(4)
+            else:
+                reads.append(dimensions)
+            return thumbnail(path, dimensions)
+
+        first = self.folder / "first.png"
+        first.write_bytes(self.path.read_bytes())
+        provider = SafeThumbnailProvider(decoder=decoder, workers=1)
+        self.addCleanup(provider.join_workers)
+        self.addCleanup(provider.close)
+        self.addCleanup(release.set)
+        provider.register("first", first)
+        provider.register("photo", self.path)
+        provider.schedule(["first", "photo"], *current)
+        self.assertTrue(entered.wait(2))
+        wait_for_cache = provider._wait_for_cached
+
+        def after_enqueue(*args):
+            release.set()
+            return wait_for_cache(*args)
+
+        with patch.object(provider, "_wait_for_cached", side_effect=after_enqueue):
+            image = self.request(dimensions=old, provider=provider)
+        self.assertFalse(image.isNull())
+        self.assertTrue(provider.wait_for_idle(2))
+        self.assertEqual(reads.count(current), 1)
+        self.assertIn(("photo", *current), provider._published)
+        self.assertNotIn(("photo", *old), provider._published)
+
+    def test_direct_decode_already_in_progress_notifies_the_new_viewport(self):
+        # A direct request can begin before the first focus notification.
+        provider = self.provider
+        ready = []
+        provider.readyForSize.connect(lambda key, w, h: ready.append((key, w, h)))
+        self.addCleanup(provider.join_workers)
+        self.addCleanup(provider.close)
+
+        def decoder(path, dimensions):
+            provider.schedule(["photo"], *dimensions)
+            return thumbnail(path, dimensions)
+
+        with patch.object(provider, "_decoder", side_effect=decoder) as decode:
+            self.assertFalse(self.request().isNull())
+            self.assertTrue(provider.wait_for_idle(2))
+            self.assertEqual(ready, [("photo", 220, 168)])
+            provider.schedule(["photo"], 220, 168)
+            self.assertEqual(ready, [("photo", 220, 168)])
+            self.assertEqual(decode.call_count, 1)
+
     def test_slow_scheduled_decode_is_shared_with_a_waiting_image_request(self):
         entered, duplicate, release = Event(), Event(), Event()
         self.addCleanup(release.set)
@@ -569,10 +628,7 @@ class SafeThumbnailProviderTests(unittest.TestCase):
     def test_file_redirected_during_decode_is_not_returned_or_cached(self):
         original = self.path.with_name("original.png")
         supported = self.folder / "link-probe.png"
-        try:
-            supported.symlink_to(self.path)
-        except OSError:
-            self.skipTest("Cannot create private symbolic-link fixture")
+        app_data_isolation.fixture_symlink(supported, self.path)
         supported.unlink()
 
         def decoder(path, dimensions):

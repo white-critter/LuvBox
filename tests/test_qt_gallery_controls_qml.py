@@ -237,6 +237,8 @@ def scene():
                     node = node.parent()
                 return False
 
+            assert inside("galleryFavoriteFilter", "galleryFilterBar")
+            assert not inside("galleryFavoriteFilter", "navigation")
             assert inside("galleryFilterToggle", "galleryFilterBar")
             assert inside("galleryFilterReset", "galleryFilterBar")
             names = ("galleryFavoriteFilter", "galleryDuplicateFilter", "gallerySavedSearches",

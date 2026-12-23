@@ -1,6 +1,7 @@
 """Offline transactional metadata tests and actual bundled ExifTool round trips."""
 
 import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -978,9 +979,11 @@ class BundleExtractionTests(unittest.TestCase):
         self.download.extract_bundle(self.archive("exiftool_files/lib/Image/ExifTool.pm"), destination)
         self.assertEqual((destination / "exiftool_files/lib/Image/ExifTool.pm").read_bytes(), b"fake-offline-bundle")
 
-    def test_leaves_out_only_the_manual_and_keeps_the_sample_media(self):
+    def test_omits_manual_and_test_executable_but_keeps_media_and_code(self):
         archive = self.root / "bundle.zip"
         names = ("exiftool_files/html/ExifTool.html", "exiftool_files/t/images/Geotag.log",
+                 "exiftool_files/t/images/EXE.exe", "exiftool_files/t/images/QuickTime.mov",
+                 "exiftool_files/bin/EXE.exe",
                  "exiftool_files/lib/Image/ExifTool.pm", "exiftool_files/lib/t/Keep.pm",
                  "exiftool_files/htmlish/keep.txt", "exiftool_files/exiftool.pl", "html/outside-bundle.txt")
         with zipfile.ZipFile(archive, "w") as package:
@@ -989,9 +992,24 @@ class BundleExtractionTests(unittest.TestCase):
         destination = self.root / "runtime"
         self.download.extract_bundle(archive, destination)
         found = {path.relative_to(destination).as_posix() for path in destination.rglob("*") if path.is_file()}
-        self.assertEqual(found, {"exiftool_files/lib/Image/ExifTool.pm", "exiftool_files/lib/t/Keep.pm",
+        self.assertEqual(found, {"exiftool_files/t/images/QuickTime.mov", "exiftool_files/bin/EXE.exe",
+                                 "exiftool_files/lib/Image/ExifTool.pm", "exiftool_files/lib/t/Keep.pm",
                                  "exiftool_files/htmlish/keep.txt", "exiftool_files/exiftool.pl",
                                  "exiftool_files/t/images/Geotag.log", "html/outside-bundle.txt"})
+
+    def test_prune_only_removes_the_known_sample_from_an_existing_bundle(self):
+        runtime = self.root / "runtime"
+        sample = runtime / self.download.UNUSED_SAMPLE
+        sample.parent.mkdir(parents=True)
+        sample.write_bytes(b"unknown")
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            self.download._prune(runtime)
+        self.assertEqual(sample.read_bytes(), b"unknown")
+        with patch.object(self.download, "SAMPLE_SHA256", hashlib.sha256(b"known").hexdigest()):
+            sample.write_bytes(b"known")
+            self.download._prune(runtime)
+            self.assertFalse(sample.exists())
+            self.download._prune(runtime)
 
     def test_prepare_trims_a_bundle_extracted_before_the_manual_was_skipped(self):
         runtime = self.root / "runtime"

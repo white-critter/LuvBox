@@ -120,11 +120,8 @@ AbstractButton {
         exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 90 } }
         background: Card {
             radius: Theme.radiusCard
-            topColor: Theme.dialogTop
-            bottomColor: Theme.dialog
+            color: Theme.dialog
             border.color: Theme.lineStrong
-            glow: 0.08
-            glowAt: 0.15
             // The whole card, padding included, keeps it open under the pointer.
             HoverHandler {
                 id: cardPointer

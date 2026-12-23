@@ -287,11 +287,10 @@ ApplicationWindow {
                      "browser cancellation")
             if not dialog.property("visible") or not connect.property("enabled"):
                 raise AssertionError("cancelling browser connection closed the dialog instead of keeping it open")
-            footer = dialog.property("footer")
-            footer.rejected.emit()
+            invoke(dialog, "close")
             settle()
             if dialog.property("visible"):
-                raise AssertionError("close button did not close connection dialog once idle")
+                raise AssertionError("connection page did not close once idle")
             invoke(window, "openConnection")
             wait_for(lambda: dialog.property("visible") and connect.property("enabled"), "reopened connection dialog")
             checks.append("cancel-keeps-dialog-open")

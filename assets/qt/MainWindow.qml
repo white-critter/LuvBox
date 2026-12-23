@@ -29,12 +29,13 @@ ApplicationWindow {
     readonly property bool windowShown: visible && visibility !== Window.Minimized
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint
     readonly property var app: appController
-    readonly property bool modalOpen: previewDialog.visible || connectionDialog.visible ||
-        preferencesDialog.visible || saveReviewDialog.visible || storageDialog.visible || repairDialog.visible ||
-        folderDialog.visible || deleteConfirmation.visible || alikeConfirmation.visible || scheduleDialog.visible ||
-        runHistoryDialog.visible || datePickerPopup.visible || statisticsDialog.visible ||
-        resultDialog.visible || relinkDialog.visible || savedSearchDialog.visible || shortcutHelp.visible ||
-        (!!localFolderLoader.item && localFolderLoader.item.modalOpen)
+    readonly property Item popupParent: popupHost
+    readonly property bool otherModalOpen: previewDialog.visible || saveReviewDialog.visible
+        || storageDialog.visible || repairDialog.visible || folderDialog.visible
+        || deleteConfirmation.visible || alikeConfirmation.visible || scheduleDialog.confirmationOpen
+        || datePickerPopup.visible || relinkDialog.visible || savedSearchDialog.visible || shortcutHelp.visible
+        || (!!localFolderLoader.item && localFolderLoader.item.modalOpen)
+    readonly property bool modalOpen: otherModalOpen || updateNotice.visible
     // A focused or open list takes letters for itself (jumping to "@bob" must not
     // toggle the favorites filter), so the single-letter shortcuts wait.
     readonly property bool listEngaged: [thumbSizeChoice, mediaFilter, orderChoice, authorFilter, dateFieldChoice].some(
@@ -42,6 +43,12 @@ ApplicationWindow {
     // An open menu is in the same position: a letter typed over it is not meant for the grid.
     readonly property bool menuOpen: photoMenu.visible
         || (!!localFolderLoader.item && localFolderLoader.item.menuOpen)
+    // Waiting for focus to move would leave a keyboard user waiting even after a choice.
+    // Only the open list itself should postpone a notice or take the first Escape.
+    readonly property bool listOpen: accountChoice.popup.visible || preferencesDialog.listOpen || connectionDialog.listOpen
+        || thumbSizeChoice.popup.visible || mediaFilter.popup.visible || orderChoice.popup.visible
+        || authorFilter.popup.visible || dateFieldChoice.popup.visible
+        || (!!localFolderLoader.item && localFolderLoader.item.listOpen)
     // The 폴더 정리 tab is made the first time it is shown (and then opens the folder opened last).
     property bool folderTabSeen: false
     // Duplicates are reviewed group by group, not in the flat grid.
@@ -63,33 +70,6 @@ ApplicationWindow {
         && !listEngaged && !menuOpen && !!app
     title: app ? "LuvBox · " + app.version : "LuvBox · 갤러리"
     color: Theme.window
-    // Only the save screen has an ambient tint, stronger while a save is active.
-    readonly property bool lightBreathing: !!app && app.download.running && currentScreen === 0 && active
-    background: Rectangle {
-        gradient: Gradient {
-            GradientStop { position: 0; color: Theme.windowTop }
-            GradientStop { position: 0.5; color: Theme.window }
-        }
-        Glow {
-            id: windowLight
-            objectName: "windowLight"
-            property real pulse: 1
-            anchors.horizontalCenter: parent.horizontalCenter
-            // A pool of light under the top edge, not a band across it.
-            width: Math.min(parent.width * 1.3, 1700)
-            height: Math.min(parent.height * 0.68, 520)
-            visible: window.currentScreen === 0
-            strength: window.lightBreathing ? 0.11 : 0.04
-            opacity: pulse
-            SequentialAnimation {
-                running: window.lightBreathing
-                loops: Animation.Infinite
-                NumberAnimation { target: windowLight; property: "pulse"; to: 0.5; duration: 1700; easing.type: Easing.InOutSine }
-                NumberAnimation { target: windowLight; property: "pulse"; to: 1; duration: 1700; easing.type: Easing.InOutSine }
-                onRunningChanged: if (!running) windowLight.pulse = 1
-            }
-        }
-    }
     // Stock controls (tooltips, scroll bars, the busy ring) take their colors from here.
     palette.window: color
     palette.windowText: Theme.text
@@ -107,7 +87,7 @@ ApplicationWindow {
     palette.midlight: Theme.raisedHover
     palette.mid: Theme.lineStrong
     palette.dark: Theme.window
-    palette.shadow: "black"
+    palette.shadow: "transparent"
     palette.toolTipBase: Theme.raised
     palette.toolTipText: Theme.text
     palette.link: Theme.link
@@ -123,7 +103,60 @@ ApplicationWindow {
     font.hintingPreference: Font.PreferVerticalHinting
     readonly property int thisYear: new Date().getFullYear()
     property int currentScreen: 0
+    // The fifth stack slot hosts secondary pages. Only real parent pages
+    // belong in the trail, so switching sidebar destinations cannot form a loop.
+    property int returnScreen: 0
+    property var pageTrail: []
+    readonly property var activePage: currentScreen === 4 && pageTrail.length
+        ? pageTrail[pageTrail.length - 1] : null
+
+    function openPage(next) {
+        if (activePage === next || (app && app.closing))
+            return
+        if (currentScreen !== 4)
+            returnScreen = currentScreen
+        const child = (activePage === preferencesDialog && (next === scheduleDialog || next === runHistoryDialog))
+            || (activePage === runHistoryDialog && next === resultDialog)
+        pageTrail = child ? pageTrail.concat([next]) : [next]
+        currentScreen = 4
+        Qt.callLater(focusPage)
+    }
+    function focusPage() {
+        if (activePage && !modalOpen && activePage !== connectionDialog)
+            pageBack.forceActiveFocus()
+    }
+    function goBack() {
+        if (!activePage || modalOpen)
+            return
+        if (pageTrail.length > 1) {
+            pageTrail = pageTrail.slice(0, -1)
+            Qt.callLater(focusPage)
+        } else {
+            currentScreen = returnScreen
+            if (currentScreen === 1)
+                Qt.callLater(function() {
+                    if (window.currentScreen === 1 && !window.modalOpen)
+                        (window.duplicateMode ? duplicateReview : gallery).forceActiveFocus()
+                })
+            else if (currentScreen === 0)
+                saveScroll.forceActiveFocus()
+        }
+    }
+    Shortcut {
+        sequences: ["Escape", "Alt+Left"]
+        enabled: !!window.activePage && !window.modalOpen && !window.menuOpen && !window.listOpen
+        onActivated: {
+            if (window.activePage === connectionDialog && connectionDialog.connectingActive) {
+                if (!connectionDialog.accounts.cancelling)
+                    connectionDialog.accounts.cancelBrowser()
+                return
+            }
+            window.goBack()
+        }
+    }
     onCurrentScreenChanged: {
+        if (currentScreen !== 4 && pageTrail.length)
+            pageTrail = []
         stopWheel()
         datePickerPopup.close()
         photoMenu.close()
@@ -388,8 +421,11 @@ ApplicationWindow {
         densityChoice = choice
     }
 
-    readonly property int scheduledThumbWidth: Math.min(384, Math.max(1, Math.round((tileWidth - 28) * thumbnailPixelRatio)))
-    readonly property int scheduledThumbHeight: Math.min(384, Math.max(1, Math.round((Math.round(tileWidth * 0.75) - 16) * thumbnailPixelRatio)))
+    // Image scales sourceSize for the screen. Only the queue needs physical pixels.
+    readonly property size thumbSourceSize: Qt.size(Math.max(1, tileWidth - 28),
+        Math.max(1, Math.round(tileWidth * 0.75) - 16))
+    readonly property int scheduledThumbWidth: Math.min(384, Math.round(thumbSourceSize.width * thumbnailPixelRatio))
+    readonly property int scheduledThumbHeight: Math.min(384, Math.round(thumbSourceSize.height * thumbnailPixelRatio))
 
     function scheduledThumbSize() {
         return [scheduledThumbWidth, scheduledThumbHeight]
@@ -679,15 +715,34 @@ ApplicationWindow {
                 visible: !window.sideCompact
             }
         }
-        Label {
+        Row {
             anchors.left: parent.left
             anchors.leftMargin: window.sideWidth + window.pageInset
             anchors.verticalCenter: parent.verticalCenter
             visible: window.currentScreen !== 1
-            text: ["저장", "", "저장 못 한 미디어", "폴더 정리"][window.currentScreen] || ""
-            font.pixelSize: Theme.fontTitle
-            font.bold: true
-            color: Theme.text
+            spacing: Theme.gapSmall
+            FlatButton {
+                id: pageBack
+                objectName: "workspaceBack"
+                visible: !!window.activePage
+                enabled: !window.modalOpen
+                glyph: "\uE72B"
+                tone: "ghost"
+                leftPadding: 10
+                rightPadding: 10
+                Accessible.name: "뒤로"
+                tip: "뒤로 (Alt+←)"
+                onClicked: window.goBack()
+                Keys.forwardTo: window.activePage ? [window.activePage] : []
+            }
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: window.activePage ? window.activePage.title
+                    : (["저장", "", "저장 못 한 미디어", "폴더 정리"][window.currentScreen] || "")
+                font.pixelSize: Theme.fontTitle
+                font.bold: true
+                color: Theme.text
+            }
         }
         FlatField {
             id: search
@@ -830,9 +885,8 @@ ApplicationWindow {
 
     function showLibrary() {
         currentScreen = 1
-        if (app && (app.library.filterFavoriteOnly || app.library.filterDuplicateOnly)) {
-            app.library.setCollections(false, false)
-        }
+        if (app && app.library.filterDuplicateOnly)
+            app.library.setDuplicateOnly(false)
     }
     component Destination: NavItem {
         compact: window.sideCompact
@@ -866,7 +920,6 @@ ApplicationWindow {
                 text: "갤러리"
                 glyph: "\uEB9F"
                 checked: window.currentScreen === 1 && !window.duplicateMode
-                    && !(window.app && window.app.library.filterFavoriteOnly)
                 onClicked: window.showLibrary()
             }
             Destination {
@@ -893,20 +946,6 @@ ApplicationWindow {
                 color: Theme.textMuted
                 font.bold: true
                 font.pixelSize: Theme.fontSmall
-            }
-            Destination {
-                id: favoriteFilterButton
-                objectName: "galleryFavoriteFilter"
-                text: "즐겨찾기"
-                glyph: "\uE734"
-                badge: window.app && window.app.library.favoriteCount > 0 ? window.app.library.favoriteCount.toLocaleString() : ""
-                checked: window.currentScreen === 1 && !!window.app && window.app.library.filterFavoriteOnly
-                tip: checked ? "즐겨찾기 필터 해제 (B)" : "즐겨찾기한 사진·영상만 보기 (B)"
-                onClicked: {
-                    const here = window.currentScreen === 1
-                    window.app.library.setCollections(!here || !window.app.library.filterFavoriteOnly, here && window.duplicateMode)
-                    window.currentScreen = 1
-                }
             }
             Destination {
                 id: duplicateFilterButton
@@ -950,10 +989,8 @@ ApplicationWindow {
                 glyph: "\uE9D2"
                 text: "통계"
                 tip: "저장한 사진과 작성자 요약 (S)"
-                onClicked: {
-                    window.currentScreen = 1
-                    statisticsDialog.open()
-                }
+                checked: window.activePage === statisticsDialog
+                onClicked: statisticsDialog.open()
             }
             Destination {
                 objectName: "shortcutHelpButton"
@@ -966,6 +1003,8 @@ ApplicationWindow {
                 objectName: "settingsButton"
                 glyph: "\uE713"
                 text: "설정"
+                checked: window.activePage === preferencesDialog || window.activePage === scheduleDialog
+                    || window.activePage === runHistoryDialog || window.pageTrail.includes(preferencesDialog)
                 onClicked: preferencesDialog.open()
             }
         }
@@ -1026,6 +1065,17 @@ ApplicationWindow {
         height: Math.max(0, parent.height - y)
     }
 
+    UpdateNotice {
+        id: updateNotice
+        parent: popupHost
+        app: window.app
+        canPresent: window.windowShown && !!window.app && !window.app.closing
+            && !window.otherModalOpen && !window.menuOpen && !connectionDialog.connectingActive
+            && !window.listOpen && !preferencesDialog.editingLimit && !duplicateHelp.showing
+            && (!localFolderLoader.item || !localFolderLoader.item.helpOpen)
+        onRestartRequested: if (window.app && window.app.prepareRestart()) window.app.requestClose()
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: window.sideWidth + window.pageInset
@@ -1040,16 +1090,6 @@ ApplicationWindow {
             color: Theme.textMuted
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
-        }
-
-        UpdateNotice {
-            id: updateNotice
-            Layout.fillWidth: true
-            app: window.app
-            // Leave the gallery usable while the release notes are expanded.
-            notesHeightLimit: Math.max(48, Math.min(132, window.height - 432))
-            // Explicit shutdown remembers placement and finishes all work before restarting.
-            onRestartRequested: if (window.app && window.app.prepareRestart()) window.app.requestClose()
         }
 
         StackLayout {
@@ -1120,6 +1160,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 spacing: Theme.gapSmall
                                 FlatCombo {
+                                    id: accountChoice
                                     Layout.fillWidth: true
                                     model: window.app ? window.app.accounts.accounts : []
                                     textRole: "handle"
@@ -1606,6 +1647,22 @@ ApplicationWindow {
                                 height: Theme.fontSection
                                 color: Theme.line
                                 visible: !window.duplicateMode
+                            }
+                            FlatButton {
+                                id: favoriteFilterButton
+                                objectName: "galleryFavoriteFilter"
+                                tone: "chip"
+                                focusPolicy: Qt.TabFocus
+                                enabled: !!window.app && !window.app.closing
+                                glyph: chosen ? "\uE735" : "\uE734"
+                                text: "즐겨찾기"
+                                chosen: !!window.app && window.app.library.filterFavoriteOnly
+                                readonly property int count: window.app ? window.app.library.favoriteCount : 0
+                                tip: (chosen ? "즐겨찾기 필터 해제" : "즐겨찾기만 보기") + " (B) · " + count.toLocaleString() + "개"
+                                Accessible.name: tip
+                                Accessible.checkable: true
+                                Accessible.checked: chosen
+                                onClicked: window.app.library.setFavoriteOnly(!chosen)
                             }
                             FilterChipCombo {
                                 id: authorFilter
@@ -2329,6 +2386,7 @@ ApplicationWindow {
                             }
                             Image {
                                 id: photo
+                                objectName: "galleryThumbnail"
                                 anchors.top: parent.top
                                 anchors.left: parent.left
                                 anchors.right: parent.right
@@ -2336,11 +2394,10 @@ ApplicationWindow {
                                 height: parent.height - 42
                                 clip: true
                                 source: tile.activeTile && tile.thumbReady ? tile.thumbUrl : ""
-                                sourceSize.width: window.scheduledThumbWidth
-                                sourceSize.height: window.scheduledThumbHeight
+                                sourceSize: window.thumbSourceSize
                                 asynchronous: true
                                 cache: false
-                                fillMode: Image.PreserveAspectCrop
+                                fillMode: Image.PreserveAspectFit
                             }
                             TileMissingPlaceholder {
                                 objectName: "galleryTileMissingPlaceholder"
@@ -2351,9 +2408,9 @@ ApplicationWindow {
                             }
                             RowLayout {
                                 anchors.left: photo.left
-                                anchors.right: photo.right
-                                anchors.top: photo.bottom
-                                anchors.topMargin: Theme.gapSmall
+                                anchors.leftMargin: tileCheck.visible ? tileCheck.width : 0
+                                anchors.right: favBadge.left
+                                anchors.verticalCenter: favBadge.verticalCenter
                                 spacing: Theme.gapSmall
                                 readonly property int divider: tile.caption.startsWith("@") ? tile.caption.indexOf(" · ") : -1
                                 Label {
@@ -2368,7 +2425,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.maximumWidth: parent.width * 0.55
-                                    visible: parent.divider > 0 && parent.width > 165
+                                    visible: parent.divider > 0 && parent.width > 138
                                     readonly property string detail: tile.caption.slice(parent.divider + 3)
                                     text: {
                                         const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(detail)
@@ -2414,44 +2471,22 @@ ApplicationWindow {
                                         previewDialog.open()
                                 }
                             }
-                            Rectangle {
+                            TileFavorite {
                                 id: favBadge
                                 objectName: "galleryItemFavorite"
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.margins: 12
-                                z: 3
-                                width: 28
-                                height: 28
-                                radius: height / 2
-                                color: Theme.scrim
-                                visible: tile.favorite || tileMouse.containsMouse || favMouse.containsMouse
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "★"
-                                    font.pixelSize: Theme.fontBody
-                                    color: tile.favorite ? Theme.star : "white"
-                                }
-                                MouseArea {
-                                    id: favMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    ToolTip.delay: 500
-                                    ToolTip.visible: containsMouse && !pressed
-                                    ToolTip.text: tile.favorite ? "즐겨찾기 해제 (F)" : "즐겨찾기 추가 (F)"
-                                    onClicked: {
-                                        if (window.app)
-                                            window.app.library.toggleFavorite(tile.key)
-                                    }
-                                }
+                                anchors.right: photo.right
+                                anchors.top: photo.bottom
+                                anchors.topMargin: Theme.gapTiny
+                                favorite: tile.favorite
+                                highlighted: tileMouse.containsMouse || gallery.currentIndex === tile.index
+                                enabled: !!window.app && !window.app.library.filesLocked
+                                onClicked: window.app.library.toggleFavorite(tile.key)
                             }
                             TileSelectionCheck {
                                 id: tileCheck
                                 objectName: "galleryItemSelection"
                                 anchors.left: parent.left
-                                anchors.top: parent.top
-                                anchors.margins: 6
+                                anchors.verticalCenter: favBadge.verticalCenter
                                 z: 2
                                 visible: !!window.app && window.app.library.selectionMode
                                 enabled: visible && !tile.thumbMissing && !!window.app && window.app.library.canSelect(tile.key)
@@ -2505,7 +2540,6 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: !!window.app && window.app.library.selectionMode
                     border.color: Theme.accentLine
-                    glow: 0.12
                     implicitHeight: selectionLayout.implicitHeight + 2 * Theme.gapSmall
                     GridLayout {
                         id: selectionLayout
@@ -2624,6 +2658,10 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+            Item {
+                id: pageHost
+                objectName: "workspace"
             }
         }
     }
@@ -2907,10 +2945,8 @@ ApplicationWindow {
         }
         background: Card {
             radius: Theme.radiusDialog
-            topColor: Theme.dialogTop
-            bottomColor: Theme.dialog
+            color: Theme.dialog
             border.color: Theme.lineStrong
-            glow: 0.1
         }
         header: RowLayout {
             spacing: 8
@@ -3320,8 +3356,7 @@ ApplicationWindow {
         }
 
         background: Card {
-            topColor: Theme.dialogTop
-            bottomColor: Theme.dialog
+            color: Theme.dialog
             border.color: Theme.lineStrong
         }
 
@@ -3585,32 +3620,33 @@ ApplicationWindow {
     ConnectionDialog {
         id: connectionDialog
         objectName: "connectionDialog"
-        parent: popupHost
+        parent: pageHost
+        navigator: window
         accounts: window.app ? window.app.accounts : null
         app: window.app
     }
 
     PreferencesDialog {
         id: preferencesDialog
-        parent: popupHost
+        parent: pageHost
+        navigator: window
         app: window.app
         onScheduleRequested: scheduleDialog.open()
         onRunHistoryRequested: runHistoryDialog.open()
-        onUnsavedRequested: {
-            preferencesDialog.close()
-            window.openUnsaved("")
-        }
+        onUnsavedRequested: window.openUnsaved("")
     }
 
     ScheduleDialog {
         id: scheduleDialog
-        parent: popupHost
+        parent: pageHost
+        navigator: window
         app: window.app
     }
 
     RunHistoryDialog {
         id: runHistoryDialog
-        parent: popupHost
+        parent: pageHost
+        navigator: window
         app: window.app
     }
 
@@ -3622,7 +3658,8 @@ ApplicationWindow {
     StatisticsDialog {
         id: statisticsDialog
         objectName: "statisticsDialog"
-        parent: popupHost
+        parent: pageHost
+        navigator: window
         app: window.app
         onAuthorSelected: author => {
             window.currentScreen = 1
@@ -3640,12 +3677,9 @@ ApplicationWindow {
 
     SaveResultDialog {
         id: resultDialog
-        onGalleryRequested: {
-            runHistoryDialog.close()
-            preferencesDialog.close()
-            window.currentScreen = 1
-        }
-        parent: popupHost
+        onGalleryRequested: window.currentScreen = 1
+        parent: pageHost
+        navigator: window
         app: window.app
     }
 
@@ -3747,11 +3781,9 @@ ApplicationWindow {
             if (window.app.closing) {
                 selectedMedia.release()
                 previewDialog.close()
-                connectionDialog.close()
-                preferencesDialog.close()
-                scheduleDialog.close()
-                runHistoryDialog.close()
-                statisticsDialog.close()
+                if (window.activePage)
+                    window.currentScreen = 0
+                updateNotice.close()
                 shortcutHelp.close()
                 storageDialog.close()
                 repairDialog.close()
@@ -3766,12 +3798,7 @@ ApplicationWindow {
         }
         function onLoginRequested() { connectionDialog.open() }
         // A retry runs on the save screen, where its progress shows.
-        function onRetryStarted() {
-            resultDialog.close()
-            runHistoryDialog.close()
-            preferencesDialog.close()
-            window.currentScreen = 0
-        }
+        function onRetryStarted() { window.currentScreen = 0 }
         function onStorageConfirmationRequested() { storageDialog.open() }
         function onReviewReady() { saveReviewDialog.open() }
         function onReviewCleared() { saveReviewDialog.close() }

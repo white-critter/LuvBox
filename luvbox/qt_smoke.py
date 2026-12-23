@@ -142,22 +142,27 @@ class StartupProbe:
         self.invoke(self.find("preferencesDialog"), "open")
         self.later(200, self.check_preferences)
 
+    def check_page(self, name):
+        page = self.find(name)
+        if (not page.property("visible") or page.property("parent") != self.find("workspace")
+                or self.window.property("modalOpen") or not self.find("workspaceBack").property("enabled")
+                or not self.find("navigation").property("visible")):
+            raise RuntimeError("Expected a navigable page: " + name)
+        return page
+
     def check_preferences(self):
-        preferences = self.find("preferencesDialog")
-        if not preferences.property("visible"):
-            raise RuntimeError("Settings did not open.")
+        self.check_page("preferencesDialog")
         self.invoke(self.find("scheduleDialog"), "open")
         self.later(150, self.check_schedule)
 
     def check_schedule(self):
-        if not self.find("scheduleDialog").property("visible"):
-            raise RuntimeError("The automatic save dialog did not open.")
+        self.check_page("scheduleDialog")
         self.invoke(self.find("scheduleConfirmation"), "open")
         self.later(150, self.check_confirmation)
 
     def check_confirmation(self):
         confirmation = self.find("scheduleConfirmation")
-        if not confirmation.property("visible"):
+        if not confirmation.property("visible") or not self.window.property("modalOpen"):
             raise RuntimeError("The schedule confirmation did not open.")
         self.invoke(confirmation, "reject")
         self.invoke(self.find("scheduleDialog"), "close")
@@ -167,9 +172,7 @@ class StartupProbe:
     def check_records(self):
         from PySide6.QtCore import Q_ARG, QMetaObject, Qt
 
-        dialog = self.find("runHistoryDialog")
-        if not dialog.property("visible"):
-            raise RuntimeError("The run history dialog did not open.")
+        dialog = self.check_page("runHistoryDialog")
         self.invoke(dialog, "close")
         self.invoke(self.find("preferencesDialog"), "close")
         # The unsaved media have a page of their own, shown like the gallery.
@@ -191,11 +194,10 @@ class StartupProbe:
         self.later(200, self.check_connection)
 
     def check_connection(self):
-        connection = self.find("connectionDialog")
-        if not connection.property("visible"):
-            raise RuntimeError("The account connection dialog did not open.")
+        connection = self.check_page("connectionDialog")
         self.invoke(connection, "close")
         self.report["connection_dialog"] = True
+        self.report["workspace_navigation"] = True
         self.report["stage"] = "shutdown"
         self.completed = True
         self.watchdog.stop()

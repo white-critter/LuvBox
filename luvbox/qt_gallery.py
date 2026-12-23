@@ -273,16 +273,15 @@ class SafeThumbnailProvider(QQuickImageProvider):
                 self._queued_size.pop(key, None)
             self._inflight.add(job)
             self._active += 1
+        image = QImage()
         try:
             image, _hit = self._read(key, path, width, height, generation)
-            return self._output(image, size)
         except Exception:
-            return self._output(QImage(), size)
+            pass
         finally:
-            with self._lock:
-                self._inflight.discard(job)
-                self._active -= 1
-                self._lock.notify_all()
+            # The viewport may have requested this same job during the read.
+            self._finish_decode(job, image)
+        return self._output(image, size)
 
     @staticmethod
     def _output(image, size):
@@ -317,6 +316,11 @@ class SafeThumbnailProvider(QQuickImageProvider):
         token = (key, width, height)
         if ((self._registry_generation, *token) in self._inflight
                 or token in self._failures or key not in self._registry):
+            return
+        # There is one queue slot per key. A late request from a previous
+        # density must not replace the work that will notify the current grid.
+        if (self._queued_size.get(key) == self._target_size
+                and (width, height) != self._target_size):
             return
         current = self._priority.get(key)
         if key in self._live and current is not None and current <= priority and self._queued_size.get(key) == token[1:]:
@@ -383,32 +387,34 @@ class SafeThumbnailProvider(QQuickImageProvider):
                 self._inflight.add(job)
                 self._active += 1
                 self._record("queue_wait_ms", (time.perf_counter() - enqueued) * 1000)
-            publish = False
-            failed = False
             try:
                 image, _hit = self._read(key, path, width, height, generation, deliver=False,
                                          focused_size=focused_size)
             except Exception:
                 image = QImage()
-            with self._lock:
-                self._inflight.discard(job)
-                self._active -= 1
-                closed = self._closed
-                if (not closed and generation == self._registry_generation and self._wanted is not None
-                        and key in self._wanted and self._target_size == (width, height)):
-                    if image.isNull():
-                        self._failures.add(token)
-                        failed = True
-                    elif token not in self._published:
-                        self._published.add(token)
-                        publish = True
-                self._lock.notify_all()
-            if publish:
-                self._publish(key, generation, width, height)
-            elif failed:
-                self._publish_failed(key, generation, width, height)
-            if closed:
-                return
+            self._finish_decode(job, image)
+
+    def _finish_decode(self, job, image):
+        """Publish a result only once and only to the viewport that still needs it."""
+        generation, key, width, height = job
+        token = key, width, height
+        publish = failed = False
+        with self._lock:
+            self._inflight.discard(job)
+            self._active -= 1
+            if (not self._closed and generation == self._registry_generation and self._wanted is not None
+                    and key in self._wanted and self._target_size == (width, height)):
+                if image.isNull():
+                    self._failures.add(token)
+                    failed = True
+                elif token not in self._published:
+                    self._published.add(token)
+                    publish = True
+            self._lock.notify_all()
+        if publish:
+            self._publish(key, generation, width, height)
+        elif failed:
+            self._publish_failed(key, generation, width, height)
 
     def _read(self, key, path, width, height, generation, *, decode=True, deliver=True, focused_size=False):
         with self._lock:

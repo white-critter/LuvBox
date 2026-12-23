@@ -8,10 +8,8 @@ QtObject {
     readonly property bool dark: useDark
     readonly property string iconFamily: "Segoe MDL2 Assets"
     readonly property color window: dark ? "#131923" : "#ffffff"
-    readonly property color windowTop: dark ? "#131923" : "#ffffff"
     readonly property color sidebar: dark ? "#192231" : "#f0f3f9"
     readonly property color card: dark ? "#1b2433" : "#ffffff"
-    readonly property color cardTop: dark ? "#1b2433" : "#ffffff"
     readonly property color well: dark ? "#111822" : "#f4f6fa"
     readonly property color field: dark ? "#212e41" : "#f0f3f9"
     readonly property color fieldDisabled: dark ? "#1b2332" : "#f6f8fc"
@@ -20,7 +18,6 @@ QtObject {
     readonly property color raisedPressed: dark ? "#344762" : "#d6deec"
     readonly property color hover: dark ? "#29384e" : "#e5ebf5"
     readonly property color dialog: dark ? "#1b2433" : "#ffffff"
-    readonly property color dialogTop: dark ? "#1b2433" : "#ffffff"
     readonly property color line: dark ? "#2e3c52" : "#dbe3ef"
     readonly property color lineStrong: dark ? "#4a5d78" : "#b3bfd4"
     readonly property color text: dark ? "#f1f5ff" : "#18263e"
@@ -28,9 +25,7 @@ QtObject {
     readonly property color textFaint: dark ? "#9dadc5" : "#5e6c85"
     readonly property color textDisabled: dark ? "#7b8da9" : "#8996ab"
     readonly property color accent: dark ? "#3967d6" : "#2757c2"
-    readonly property color accentTop: dark ? "#3967d6" : "#2757c2"
-    readonly property color accentBase: dark ? "#3967d6" : "#2757c2"
-    readonly property color glow: dark ? "#588aff" : "#447aff"
+    readonly property color accentHover: dark ? "#325fc9" : "#204bb1"
     readonly property color accentPressed: dark ? "#2853b5" : "#183d95"
     readonly property color accentDisabled: dark ? "#253953" : "#e3eafa"
     readonly property color accentSoft: dark ? "#273f6d" : "#dce7ff"
@@ -45,13 +40,10 @@ QtObject {
     readonly property color noticeSoft: dark ? "#3b3021" : "#fff3de"
     readonly property color goodSoft: dark ? "#173b34" : "#e0f6ec"
     readonly property color link: dark ? "#9dbfff" : "#204aba"
-    readonly property color scrim: "#aa101a2b"
-    readonly property color star: "#ffda71"
+    readonly property color scrim: dark ? "#85060c18" : "#66101a2b"
+    readonly property color star: dark ? "#ffda71" : "#905a00"
     readonly property color keepFill: "#176347"
     readonly property color alikeFill: "#485771"
-    readonly property color edgeLight: Qt.rgba(1, 1, 1, dark ? 0.04 : 0.0)
-    readonly property real mainGlow: 0.025
-    readonly property int mainGlowStep: 1
 
     // Spacing. Controls in a row sit `gapSmall` apart, blocks `gap` or `gapLarge`.
     readonly property int gapTiny: 4

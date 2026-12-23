@@ -41,7 +41,7 @@ SOURCE_FILES = (
     "tools/draw_icon.py",
     "tools/release_key.py", "tools/release_key.ps1", "tools/release_key_backup.ps1",
     "tools/draw_splash.py", "tools/build_launcher.py", "tools/launcher/Launcher.cs", "tools/launcher/app.manifest",
-    "tools/launcher/splash.ini", "assets/splash/card.png", "assets/splash/glow.png", "assets/splash/mark.png",
+    "tools/launcher/splash.ini", "assets/splash/mark.png",
     "assets/splash/README.md",
     "entry.py", "setup.ps1", "build.ps1", "run.bat", "tools/windows_version.py", "tools/check_qt_startup.py", "tools/package_browser_extension.py", ".gitattributes", ".gitignore", "requirements.txt",
     "requirements-dev.txt", "requirements-lock.txt", "requirements-qt.txt", "README.md", "WINDOWS_CONTINUE.md", "AGENTS.md", "LICENSE",

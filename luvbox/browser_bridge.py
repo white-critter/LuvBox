@@ -47,12 +47,12 @@ _PAGE = """<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <link rel="icon" href="data:,">
 <title>LuvBox · 브라우저 연결</title>
 <style>
-:root{color-scheme:light dark;--bg:#f0f3f9;--card:#fff;--well:#f4f6fb;--line:#dce4f2;--ink:#18263e;--muted:#475774;--shade:rgba(24,38,62,.08)}
-@media (prefers-color-scheme:dark){:root{--bg:#131923;--card:#1c2738;--well:#141e2d;--line:#374760;--ink:#f1f5ff;--muted:#c6d2e7;--shade:rgba(0,0,0,.22)}}
+:root{color-scheme:light dark;--bg:#f0f3f9;--card:#fff;--well:#f4f6fb;--line:#dce4f2;--ink:#18263e;--muted:#475774}
+@media (prefers-color-scheme:dark){:root{--bg:#131923;--card:#1c2738;--well:#141e2d;--line:#374760;--ink:#f1f5ff;--muted:#c6d2e7}}
 *{box-sizing:border-box}html{background:var(--bg)}
 body{margin:0;min-height:100vh;padding:clamp(24px,5vh,56px) 20px 40px;color:var(--ink);word-break:keep-all;overflow-wrap:anywhere;
 font:15px/1.6 "Pretendard Variable",Pretendard,"Malgun Gothic",system-ui,sans-serif}
-main{max-width:560px;margin:0 auto;padding:28px 28px 22px;border-radius:16px;border:1px solid var(--line);background:var(--card);box-shadow:0 12px 36px var(--shade)}
+main{max-width:560px;margin:0 auto;padding:28px 28px 22px;border-radius:16px;border:1px solid var(--line);background:var(--card)}
 header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
 svg{flex:none;width:44px;height:44px;padding:7px;border-radius:12px;background:#2757c2;fill:#fff}
 .eyebrow{margin:0;font-size:12px;font-weight:600;letter-spacing:.08em;color:var(--muted)}
@@ -65,7 +65,7 @@ h1{margin:0;font-size:22px;font-weight:700;line-height:1.3}
 <main><header><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20 4.6 12.7a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9a4.6 4.6 0 0 1 6.5 6.5z"/></svg>
 <div><p class="eyebrow">LuvBox</p><h1>X 계정 연결</h1></div></header>
 <p id="extension-status" class="status">LuvBox 연결 확장을 기다리는 중… 확장이 있으면 곧 연결 확인 화면으로 바뀝니다.</p>
-<p class="guide">이 화면이 그대로라면 이 브라우저 프로필에 확장이 없거나 꺼져 있습니다. LuvBox의 X 연결 창에 있는
+<p class="guide">이 화면이 그대로라면 이 브라우저 프로필에서 확장이 켜져 있는지 확인하세요. LuvBox의 X 연결 화면에서
 <b>‘확장 설치·연결 도움말’</b>을 따르세요. 확장의 응답이 없으면 그 도움말이 저절로 펼쳐집니다.</p>
 <p class="guide">이미 설치했다면 같은 프로필인지 확인하고, 확장 관리에서 LuvBox 확장을 새로고침한 뒤 앱에서 ‘연결 취소’를 누르고 다시 시작하세요.</p>
 <p class="help">브라우저의 비밀번호는 LuvBox에 전달되지 않습니다. 연결을 승인하면 X 로그인 정보와 계정 정보가 이 컴퓨터의 LuvBox에만

@@ -139,10 +139,7 @@ class RestoredMediaTests(unittest.TestCase):
         self.assertEqual(self.store.ignored_media(), set())
 
     def test_symlink_at_the_last_location_is_not_adopted(self):
-        try:
-            self.original.symlink_to(self.parked)
-        except OSError:
-            self.skipTest("symlinks unavailable")
+        app_data_isolation.fixture_symlink(self.original, self.parked)
         self.store.import_legacy(refresh=True)
         self.assertTrue(all(row["path"] == "" for row in self.store.records()))
         self.assertEqual(self.store.summary()["files"], 0)

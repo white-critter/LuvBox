@@ -197,7 +197,8 @@ class BrowserBridgeTests(unittest.TestCase):
         # person looks at the app, the dialog has opened its help by itself
         # (no answer for 8 s), so the page names the help by its open label.
         dialog = (Path(__file__).resolve().parents[1] / "assets/qt/ConnectionDialog.qml").read_text(encoding="utf-8")
-        self.assertIn('checked ? "확장 설치·연결 도움말 ▾"', dialog)
+        self.assertIn('text: "확장 설치·연결 도움말"', dialog)
+        self.assertIn("dropdownOpen: checked", dialog)
         self.assertIn("‘확장 설치·연결 도움말’".encode(), _PAGE)
         self.assertNotIn("<script".encode(), _PAGE)
         self.assertNotIn(b"src=", _PAGE)

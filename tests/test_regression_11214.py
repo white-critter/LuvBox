@@ -176,7 +176,8 @@ def _qml_scene():
             assert hint.property("visible") is True, "hint should show when account not connected"
             assert time_field.property("enabled") is False, "timeField must be disabled when !canStart"
             confirmation = find("scheduleConfirmation")
-            assert confirmation.property("parent") == schedule_dlg.property("parent")
+            assert confirmation.property("parent") == window.property("popupParent")
+            assert not window.property("modalOpen")
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: not schedule_dlg.property("visible"), "scheduleDialog closed")
 

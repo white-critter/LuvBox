@@ -35,6 +35,21 @@ sys.exit(0 if loaded else 1)
 
 
 class AppDataIsolationTests(unittest.TestCase):
+    def test_fixture_symlink_does_not_skip_unrelated_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            link = Path(folder) / "fixture"
+            target = Path(folder) / "target"
+            link.touch()
+            target.touch()
+            with patch.object(Path, "symlink_to", side_effect=FileExistsError("fixture already exists")):
+                with self.assertRaises(FileExistsError):
+                    app_data_isolation.fixture_symlink(link, target)
+            denied = OSError("missing Windows privilege")
+            denied.winerror = 1314
+            with patch.object(Path, "symlink_to", side_effect=denied):
+                with self.assertRaises(unittest.SkipTest if os.name == "nt" else OSError):
+                    app_data_isolation.fixture_symlink(link, target)
+
     def test_suite_app_data_is_a_private_temporary_folder(self):
         folder = Path(app_data_isolation.FOLDER)
         self.assertEqual(Path(os.environ["LOCALAPPDATA"]), folder)

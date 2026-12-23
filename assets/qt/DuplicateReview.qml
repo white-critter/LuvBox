@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Window
 
 // Duplicates shown one group per card: which photos are the same, which one
 // stays ("남김") and which are the copies to clear out ("사본": a photo before
@@ -26,10 +25,9 @@ Item {
     property bool workBusy: !!app && app.busy
     // While the list is read again after a change, the cards on screen are the earlier ones.
     readonly property bool settling: !!library && library.duplicatesSettling
-    readonly property int tileHeight: Math.round(tileWidth * 0.75) + 50
-    readonly property real thumbPixelRatio: Math.max(1, Screen.devicePixelRatio)
-    readonly property int thumbDecodeW: Math.min(384, Math.max(1, Math.round((tileWidth - 16) * thumbPixelRatio)))
-    readonly property int thumbDecodeH: Math.min(384, Math.max(1, Math.round((Math.round(tileWidth * 0.75) - 16) * thumbPixelRatio)))
+    readonly property int tileHeight: Math.round(tileWidth * 0.75) + 78
+    readonly property size thumbSourceSize: Qt.size(Math.max(1, tileWidth - 16),
+        Math.max(1, Math.round(tileWidth * 0.75) - 16))
     // The photo the last single click was on, and whether it was picked before that click:
     // a double-click opens the photo large and takes that click's pick back.
     property string clickedKey: ""
@@ -283,14 +281,15 @@ Item {
 
                             Image {
                                 id: picture
+                                objectName: "duplicateThumbnail"
                                 anchors.top: parent.top
+                                anchors.topMargin: 36
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.margins: 8
                                 height: Math.round(review.tileWidth * 0.75) - 16
                                 source: tile.modelData.missing ? "" : tile.modelData.thumbUrl
-                                sourceSize.width: review.thumbDecodeW
-                                sourceSize.height: review.thumbDecodeH
+                                sourceSize: review.thumbSourceSize
                                 asynchronous: true
                                 cache: false
                                 // The picture stays until the one read again is ready.
@@ -315,7 +314,7 @@ Item {
                                     : "작은 글씨나 무늬가 다를 수 있습니다. ‘비교’에서 확인하세요."
                                 anchors.left: parent.left
                                 anchors.top: parent.top
-                                anchors.margins: 12
+                                anchors.margins: 8
                                 width: roleLabel.implicitWidth + 14
                                 height: 22
                                 radius: height / 2
@@ -336,9 +335,9 @@ Item {
                                 }
                             }
                             Rectangle {
-                                anchors.right: parent.right
-                                anchors.bottom: picture.bottom
-                                anchors.margins: 4
+                                anchors.right: favoriteAction.left
+                                anchors.verticalCenter: favoriteAction.verticalCenter
+                                anchors.rightMargin: Theme.gapTiny
                                 width: 22
                                 height: 22
                                 radius: Theme.radiusSmall
@@ -404,30 +403,15 @@ Item {
                                         review.previewRequested(key)
                                 }
                             }
-                            AbstractButton {
+                            TileFavorite {
                                 id: favoriteAction
                                 objectName: "duplicateFavorite"
                                 anchors.right: parent.right
                                 anchors.top: parent.top
-                                anchors.margins: 10
-                                width: 28
-                                height: width
-                                focusPolicy: Qt.NoFocus
-                                visible: tile.modelData.favorite || tile.activeFocus || tileMouse.containsMouse || hovered
+                                anchors.margins: Theme.gapTiny
+                                favorite: !!tile.modelData.favorite
+                                highlighted: tile.activeFocus || tileMouse.containsMouse
                                 enabled: !!review.library && !review.settling && !review.library.filesLocked
-                                hoverEnabled: true
-                                Accessible.name: tile.modelData.favorite ? "즐겨찾기 해제" : "즐겨찾기 추가"
-                                ToolTip.visible: hovered && !pressed
-                                ToolTip.delay: 450
-                                ToolTip.text: Accessible.name + " (F)"
-                                background: Rectangle { color: Theme.scrim; radius: width / 2 }
-                                contentItem: Label {
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: "★"
-                                    color: tile.modelData.favorite ? Theme.star : "white"
-                                    font.pixelSize: Theme.fontBody
-                                }
                                 onClicked: review.library.toggleFavorite(tile.modelData.key)
                             }
                             // The pointer on the badge of a similar photo. The tile's mouse area takes the hover

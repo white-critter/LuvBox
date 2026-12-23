@@ -180,22 +180,18 @@ class SplashAssetTests(unittest.TestCase):
         for key in settings:
             self.assertTrue(f'"{key}"' in launcher or f'"{key}"' in drawer, key)
 
-    def test_layers_are_twice_the_layout_size_with_transparent_corners(self):
+    def test_mark_has_transparent_edges_inside_the_native_card(self):
         settings = draw_splash.read_settings()
         size = (draw_splash.numbers(settings, "width")[0] * 2, draw_splash.numbers(settings, "height")[0] * 2)
-        left, top, width, height, _radius = draw_splash.numbers(settings, "card")
-        for name in ("card.png", "glow.png", "mark.png"):
-            with Image.open(ROOT / "assets" / "splash" / name) as image:
-                self.assertEqual((image.mode, image.size), ("RGBA", size), name)
-                self.assertEqual(image.getpixel((0, 0))[3], 0, name)
-                inside = image.getpixel(((left + width // 2) * 2, (top + height // 2) * 2))[3]
-                corner = image.getpixel(((left + 2) * 2, (top + 2) * 2))[3]
-                if name == "card.png":
-                    # Opaque in the middle, see-through in the rounded corner.
-                    self.assertEqual(inside, 255)
-                    self.assertLess(corner, 255)
-                else:
-                    self.assertEqual(corner, 0, name)
+        left, top, width, height, radius = draw_splash.numbers(settings, "card")
+        self.assertTrue(0 < 2 * radius < min(width, height))
+        with Image.open(ROOT / "assets" / "splash" / "mark.png") as mark:
+            self.assertEqual((mark.mode, mark.size), ("RGBA", size))
+            x1, y1, x2, y2 = mark.getbbox()
+            self.assertTrue(2 * left < x1 < x2 < (left + width) * 2)
+            self.assertTrue(2 * top < y1 < y2 < (top + height) * 2)
+            self.assertEqual(mark.getpixel((0, 0))[3], 0)
+        self.assertEqual({p.name for p in (ROOT / "assets" / "splash").glob("*.png")}, {"mark.png"})
 
     def test_the_launcher_embeds_the_files_it_reads(self):
         from tools import build_launcher

@@ -138,14 +138,15 @@ ApplicationWindow {
     assert registrations == ["09:15"]
     assert controller.registered and "09:15" in summary.property("text")
 
-    # At the minimum window height the title bar leaves 420px for the dialog.
+    # A standalone page can be allocated less than the whole application window.
+    # Constrain the viewport to exercise the scrolling hint even with short test data.
     view = root.findChild(QObject, "scheduleDialog").property("contentItem")
     hint = root.findChild(QObject, "scheduleTimeHelp")
     def fully_visible(item: QQuickItem):
         top = item.mapToItem(view, 0, 0).y()
         return item.isVisible() and top >= 0 and top + item.height() <= view.height() + 1
 
-    root.setHeight(420)
+    root.setHeight(245)
     wait(lambda: view.property("contentHeight") > view.height() + 2)
     field.forceActiveFocus()
     QTest.keyClick(root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)

@@ -253,12 +253,7 @@ class FileSafetyAuditTests(unittest.TestCase):
         photo = self.root / "a.jpg"
         photo.touch()
         link = self.root / "alias.jpg"
-        try:
-            link.symlink_to(photo)
-        except OSError as error:
-            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                self.skipTest("creating symbolic links needs Windows permission")
-            raise
+        app_data_isolation.fixture_symlink(link, photo)
         self.assertTrue(file_safety.is_link_stat(link.lstat()))
         self.assertTrue(file_safety.is_reparse_or_link(link))
         self.assertIsNone(file_safety.regular_file_stat(link))

@@ -297,7 +297,7 @@ _GALLERY_HOOKS = (
     ("gallery_dl.path", "PathFormat", "set_mtime", ("self",)),
 )
 _GALLERY_NAMES = (
-    ("gallery_dl.extractor.common", ("CACHE_COOKIES", "CACHE_MEMORY")),
+    ("gallery_dl.extractor.common", ("CACHE_COOKIES", "CACHE_MEMORY", "HEADERS", "CIPHERS")),
     ("gallery_dl.exception", ("ControlException", "StopExtraction", "AbortExtraction", "AuthRequired")),
 )
 
@@ -316,6 +316,9 @@ def check_gallery_hooks() -> None:
             module = importlib.import_module(module_name)
             for name in names:
                 getattr(module, name)
+        from gallery_dl.extractor import common
+        if not common.HEADERS.get("firefox") or not common.CIPHERS.get("firefox"):
+            raise GalleryCompatibilityError("missing request profile")
     except GalleryCompatibilityError:
         raise
     except (ImportError, AttributeError, TypeError, ValueError):
@@ -677,6 +680,7 @@ def _retry_message(saved: int, found: int, unavailable: int, absent: int, limite
 
 def _configure_gallery(options: JobOptions, archive_path: Path, account_folder: str) -> None:
     from gallery_dl import config
+    from gallery_dl.extractor import common
 
     config.clear()
     config.set(("cache",), "file", ":memory:")
@@ -686,7 +690,14 @@ def _configure_gallery(options: JobOptions, archive_path: Path, account_folder: 
         directory.append("{author[name]}")
     elif options.folder_mode == "date":
         directory.append("{_luvbox_date}")
+    # The bundled extractor's combined browser preset also sets deprecated
+    # protocol flags. Keep its headers and cipher profile separately and let
+    # urllib3 enforce its TLS 1.2 minimum. Empty entries are session defaults.
+    platform = "Windows NT 10.0; Win64; x64" if os.name == "nt" else "X11; Linux x86_64"
+    headers = {name: value.replace("{}", platform)
+               for name, value in common.HEADERS["firefox"] if value}
     values = {
+        "browser": False, "headers": headers, "ciphers": "firefox",
         "base-directory": options.output_dir,
         "directory": directory,
         "filename": "{_luvbox_filename_prefix}{tweet_id}_{_luvbox_filename_part}.{extension}",

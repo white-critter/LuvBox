@@ -984,8 +984,6 @@ namespace LuvBox
         readonly double scale;
         readonly int pixelWidth;
         readonly int pixelHeight;
-        readonly Bitmap card;
-        readonly Bitmap glow;
         readonly Bitmap mark;
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Stopwatch clock = Stopwatch.StartNew();
@@ -1014,8 +1012,6 @@ namespace LuvBox
                 scale = Math.Max(1.0, probe.DpiX / 96.0);
             pixelWidth = (int)Math.Round(settings.Number("width") * scale);
             pixelHeight = (int)Math.Round(settings.Number("height") * scale);
-            card = Layer(assembly, "LuvBox.card.png");
-            glow = Layer(assembly, "LuvBox.glow.png");
             mark = Layer(assembly, "LuvBox.mark.png");
             LoadFonts(assembly);
             // One line, chosen before the card shows and kept until the window
@@ -1057,7 +1053,7 @@ namespace LuvBox
 
         Bitmap Layer(Assembly assembly, string name)
         {
-            // Scale each 2x layer to this display once; every frame then copies pixels as they are.
+            // Scale the 2x mark to the display once.
             Bitmap result = new Bitmap(pixelWidth, pixelHeight, PixelFormat.Format32bppPArgb);
             using (Stream stream = assembly.GetManifestResourceStream(name))
             using (Image source = Image.FromStream(stream))
@@ -1166,10 +1162,6 @@ namespace LuvBox
             {
                 timer.Stop();
                 timer.Dispose();
-                if (card != null)
-                    card.Dispose();
-                if (glow != null)
-                    glow.Dispose();
                 if (mark != null)
                     mark.Dispose();
                 if (canvas != null)
@@ -1242,19 +1234,37 @@ namespace LuvBox
             }
         }
 
+        void DrawCard(Graphics graphics)
+        {
+            int[] card = settings.Numbers("card");
+            float x = (float)(card[0] * scale);
+            float y = (float)(card[1] * scale);
+            float w = (float)(card[2] * scale);
+            float h = (float)(card[3] * scale);
+            float d = (float)(2 * card[4] * scale);
+            using (GraphicsPath outline = new GraphicsPath())
+            using (Brush fill = new SolidBrush(Color.FromArgb(27, 36, 51)))
+            using (Pen border = new Pen(Color.FromArgb(74, 93, 120), (float)scale))
+            {
+                outline.AddArc(x, y, d, d, 180, 90);
+                outline.AddArc(x + w - d, y, d, d, 270, 90);
+                outline.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+                outline.AddArc(x, y + h - d, d, d, 90, 90);
+                outline.CloseFigure();
+                graphics.FillPath(fill, outline);
+                graphics.DrawPath(border, outline);
+            }
+        }
+
         void Render()
         {
             using (Graphics graphics = Graphics.FromImage(canvas))
             {
-                graphics.CompositingMode = CompositingMode.SourceCopy;
-                graphics.DrawImageUnscaled(card, 0, 0);
-                graphics.CompositingMode = CompositingMode.SourceOver;
-                // The red light behind the heart, at the strength drawn into it.
-                graphics.DrawImageUnscaled(glow, 0, 0);
-                graphics.DrawImageUnscaled(mark, 0, 0);
-
+                graphics.Clear(Color.Transparent);
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                DrawCard(graphics);
+                graphics.DrawImageUnscaled(mark, 0, 0);
                 graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
                 DrawLine(graphics, status, statusFont, settings.Number("status_y"), Color.FromArgb(181, 195, 219));
                 using (Brush brush = new SolidBrush(Color.FromArgb(157, 173, 197)))

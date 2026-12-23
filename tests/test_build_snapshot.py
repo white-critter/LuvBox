@@ -342,10 +342,7 @@ class BuildSnapshotTests(unittest.TestCase):
             source = self.root / "luvbox"
             (source / "core.py").unlink()
             source.rmdir()
-            try:
-                source.symlink_to(outside, target_is_directory=True)
-            except OSError:
-                self.skipTest("Directory symlinks are unavailable")
+            app_data_isolation.fixture_symlink(source, outside, directory=True)
             with self.assertRaisesRegex(ValueError, "linked files"):
                 package_release.project_source_files(self.root)
 

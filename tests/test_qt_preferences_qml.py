@@ -75,7 +75,16 @@ import "."
 ApplicationWindow {
     id: window
     width: 680; height: 480; visible: true
-    PreferencesDialog { id: prefs; objectName: "prefs"; parent: Overlay.overlay; app: fixtureApp }
+    // Match the compact sidebar and page insets of the actual window.
+    Item {
+        id: pageHost
+        anchors.fill: parent
+        anchors.leftMargin: 64 + Theme.gap
+        anchors.rightMargin: Theme.gap
+        anchors.topMargin: Theme.titleBarHeight + Theme.gapLarge
+        anchors.bottomMargin: Theme.gapLarge
+        PreferencesDialog { id: prefs; objectName: "prefs"; app: fixtureApp }
+    }
     function openPrefs() { prefs.open() }
 }
 ''', QUrl.fromLocalFile(str(ROOT / 'assets/qt/preferences-test.qml')))
@@ -118,7 +127,19 @@ ApplicationWindow {
     unsaved = dialog.findChild(QQuickItem, 'preferencesUnsavedButton')
     assert unsaved.property('visible') and '(3)' in unsaved.property('text'), unsaved.property('text')
     assert error.height() >= error.property('implicitHeight') - 1
-    assert dialog.property('height') <= 448
+    host = dialog.parentItem()
+    assert 0 < dialog.height() <= host.height() <= 448
+    assert 0 < dialog.width() <= host.width()
+    assert 0 <= error.mapToItem(dialog, 0, 0).y() <= dialog.height() - error.height()
+    scroll = dialog.findChild(QQuickItem, 'preferencesScroll')
+    for control in (field, unsaved, advanced):
+        control.forceActiveFocus()
+        QTest.qWait(50)
+        position = control.mapToItem(scroll, 0, 0)
+        assert control.hasActiveFocus()
+        assert 0 <= position.x() <= scroll.width() - control.width() + 1
+        assert 0 <= position.y() <= scroll.height() - control.height() + 1
+    assert fixture.writes == [('max_video_mb', 375)]
     fixture.set_error('')
     QTest.qWait(50)
     assert not error.property('visible')

@@ -22,10 +22,8 @@ Dialog {
     padding: 16
     background: Card {
         radius: Theme.radiusDialog
-        topColor: Theme.dialogTop
-        bottomColor: Theme.dialog
+        color: Theme.dialog
         border.color: Theme.lineStrong
-        glow: 0.1
     }
 
     PreviewShortcuts {

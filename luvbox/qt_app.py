@@ -1574,6 +1574,8 @@ def launch(*, startup_probe=None):
         controller._library.provider = None
         controller._local_folder.provider = None
         delete(engine)
+        if controller.shutdownReady and controller.updates.worker_stopped():
+            delete(controller)
         if startup_probe is None:
             launcher.signal_ready()
             QMessageBox.critical(None, "LuvBox", "화면을 열지 못했습니다. LuvBox.exe를 다시 받아 실행해 주세요.")
@@ -1620,6 +1622,10 @@ def launch(*, startup_probe=None):
     restart = controller.updates.restart_pending and launcher.launcher_path()
     del first_frame
     delete(engine)
+    # QML no longer references the controller. Disconnect its child signals
+    # here, on the GUI thread, after all shutdown acknowledgements arrived.
+    if controller.shutdownReady and controller.updates.worker_stopped():
+        delete(controller)
     if instance is not None:
         # Before the restart: the version it starts must become the program, not wait for this one.
         instance.release()

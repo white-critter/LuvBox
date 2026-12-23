@@ -160,7 +160,8 @@ def scene(shots=None):
         QMetaObject.invokeMethod(stats, "close")
         wait(lambda: not stats.property("visible"), "statistics closed")
         # A small window scrolls instead of cutting the lists off.
-        window.setHeight(480)
+        window.resize(680, 480)
+        settle(100)
         QMetaObject.invokeMethod(stats, "open")
         wait(lambda: stats.property("visible") and stats.property("loaded"), "statistics in a small window")
         assert find("statsFlick").property("needsScroll")
@@ -170,7 +171,7 @@ def scene(shots=None):
         assert flick.property("contentY") > 0, flick.property("contentY")
         QMetaObject.invokeMethod(stats, "close")
         wait(lambda: not stats.property("visible"), "statistics closed again")
-        window.setHeight(700)
+        window.resize(1000, 700)
         settle(120)
 
         # --- Wheel: about two notches for a row of tiles, faster while it keeps turning.

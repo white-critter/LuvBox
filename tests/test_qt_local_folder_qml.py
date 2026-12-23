@@ -344,8 +344,8 @@ def scene():
         # Every copy picked at once and sent with the visible button and the gallery's confirmation.
         click("localFolderSelectDuplicates")
         wait(lambda: len(local.selectedKeys) == 2, "copies chosen")
-        # An expanded notice must leave both the photos and the actions
-        # visible. Tab focus reveals even the last row of folder tools.
+        # An update must leave the current selection and layout intact.
+        # Closing it restores access to the folder's controls.
         updates = controller.updates
         with patch.object(updates, "_found", {"version": "9.0.0", "notes": "\n".join(["변경 내용"] * 4),
                                               "installable": True, "size": 90000000}), \
@@ -354,9 +354,13 @@ def scene():
             updates.changed.emit()
             window.resize(680, 480)
             settle(120)
-            click("updateNotesToggle")
             tools, review = find("localFolderTools"), find("localDuplicateReview")
-            wait(lambda: tools.property("contentHeight") > tools.height() and shown("updateNotes"), "short tools")
+            wait(lambda: window.property("modalOpen") and find("updateNotes").property("visible"), "modal notice")
+            assert local.selectedCount == 2 and not find("localDeleteConfirmation").property("visible")
+            before_notice_close = (tools.height(), review.height(), bar.height())
+            click("updateLaterButton")
+            wait(lambda: not window.property("modalOpen"), "folder accessible again")
+            assert before_notice_close == (tools.height(), review.height(), bar.height())
             settle(100)
             assert review.height() >= 120
             assert review.mapToScene(QPointF(0, review.height())).y() <= bar.mapToScene(QPointF(0, 0)).y()
@@ -367,7 +371,6 @@ def scene():
                 item.forceActiveFocus(Qt.FocusReason.TabFocusReason)
                 wait(lambda: item.hasActiveFocus() and 0 <= item.mapToItem(tools, QPointF(0, 0)).y()
                      <= tools.height() - item.height() + 1, name + " revealed")
-            click("updateNotesToggle")
         updates.changed.emit()
         window.resize(1280, 860)
         settle(120)

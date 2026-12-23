@@ -11,17 +11,51 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import entry
 try:
     from tests import app_data_isolation  # noqa: F401  (never this PC's real app data)
 except ModuleNotFoundError:      # run as a script: the tests folder is the path
     import app_data_isolation  # noqa: F401
+import entry
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class DownloadStartupSmokeTests(unittest.TestCase):
+    def test_request_profile_uses_modern_protocol_defaults_without_warnings(self):
+        # A fresh process cannot reuse an adapter from a previous request.
+        script = r'''
+from tests import app_data_isolation
+import os
+from pathlib import Path
+import ssl
+import tempfile
+import warnings
+from gallery_dl import extractor
+from gallery_dl.extractor import common
+from luvbox import core
+
+with tempfile.TemporaryDirectory() as folder, warnings.catch_warnings():
+    warnings.simplefilter("error", DeprecationWarning)
+    core.check_gallery_hooks()
+    core._configure_gallery(core.JobOptions("example", folder), Path(folder) / "archive", "example")
+    source = extractor.find("https://x.com/example/likes")
+    source._init_session()
+    with source.session as session:
+        context = session.get_adapter("https://x.com").poolmanager.connection_pool_kw["ssl_context"]
+        assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+        assert context.verify_mode == ssl.CERT_REQUIRED and session.verify is True
+        platform = "Windows NT 10.0; Win64; x64" if os.name == "nt" else "X11; Linux x86_64"
+        for key, value in common.HEADERS["firefox"]:
+            if value:
+                assert session.headers[key] == value.replace("{}", platform)
+        assert session.headers["Accept-Encoding"] and session.headers["Referer"] == "https://x.com/"
+'''
+        child = subprocess.run([sys.executable, "-c", script], cwd=ROOT,
+                               capture_output=True, timeout=30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.assertEqual(child.returncode, 0, child.stderr.decode(errors="replace"))
+
     def test_cli_reaches_real_authenticated_request_without_network(self):
         with tempfile.TemporaryDirectory(prefix="luvbox-smoke-report-") as folder:
             destination = Path(folder) / "report.json"

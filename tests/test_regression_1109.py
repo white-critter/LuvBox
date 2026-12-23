@@ -826,10 +826,16 @@ def _run_qml_scene():
         wait(lambda: not controller.schedule.busy and not needs_scroll(), "schedule fits")
         roomy_width = panel.property("width")
         win.setHeight(480)
+        # The full page can now show short messages without a scrollbar.
+        # A multi-line explanation must still fit alongside the validation hint.
+        controller.schedule._status = "\n".join(["예약을 확인했습니다."] * 7)
+        controller.schedule.changed.emit()
         time_field.setProperty("text", "99:99")
         assert QMetaObject.invokeMethod(time_field, "textEdited")
         wait(lambda: time_help.property("visible") and needs_scroll(), "schedule scrolls")
         assert panel.property("width") == roomy_width, (panel.property("width"), roomy_width)
+        controller.schedule._status = ""
+        controller.schedule.changed.emit()
         assert QMetaObject.invokeMethod(schedule_dialog, "close")
         wait(lambda: not schedule_dialog.property("visible"), "schedule dialog finish")
 

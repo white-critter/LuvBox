@@ -220,6 +220,7 @@ ColumnLayout {
         color: Theme.textMuted
     }
 
+    readonly property bool confirmationOpen: confirmation.visible
     function closeConfirmation() { confirmation.close() }
 
     FlatDialog {

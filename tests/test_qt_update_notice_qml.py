@@ -1,4 +1,4 @@
-"""The update notice in the product window: shown on both screens, installed by one click.
+"""A modal update flow preserves the active page and respects pending decisions.
 
 The real MainWindow.qml and application controller run against a local release
 server and a stand-in LuvBox.exe in a temporary folder. `--screenshots DIR`
@@ -68,7 +68,8 @@ def scene(screenshot_dir=None):
         folder = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="luvbox-update-notice-")))
         launcher = folder / "place" / "LuvBox.exe"
         launcher.parent.mkdir()
-        launcher.write_bytes(make_program("1.8.0"))
+        original = make_program("1.8.0")
+        launcher.write_bytes(original)
         resources.enter_context(patch.dict(os.environ, {"LOCALAPPDATA": str(folder)}))
         resources.enter_context(patch("luvbox.qt_schedule.task_status", return_value={"registered": False}))
         resources.enter_context(patch(
@@ -78,6 +79,15 @@ def scene(screenshot_dir=None):
                 folder=folder / "updates", **options)))
         controller = ApplicationController()
         updates = controller.updates
+
+        def release_transfer():
+            # A failed assertion during a stalled transfer must not leave the
+            # test program open when the temporary directory is cleaned up.
+            updates.shutdown()
+            server.slow.set()
+            wait(updates.worker_stopped, "download thread stopped")
+
+        resources.callback(release_transfer)
         wheel = WheelInputFilter()
         engine = QQmlApplicationEngine()
         engine.addImageProvider("thumbs", controller.library.provider)
@@ -101,6 +111,12 @@ def scene(screenshot_dir=None):
             origin = item.mapToScene(QPointF(0, 0))
             return [round(origin.x()), round(origin.y()), round(item.width()), round(item.height())]
 
+        def dialog_bounds():
+            content = notice.property("contentItem")
+            origin = content.mapToScene(QPointF(-content.x(), -content.y()))
+            return [round(origin.x()), round(origin.y()),
+                    round(notice.property("width")), round(notice.property("height"))]
+
         def click(name):
             item = find(name)
             assert item.property("visible") and item.property("enabled"), name
@@ -118,9 +134,10 @@ def scene(screenshot_dir=None):
         notice = find("updateNotice")
         title = find("updateNoticeTitle")
         # Nothing was asked of the server by opening the window, and nothing is shown.
-        assert not notice.property("visible") and notice.height() == 0
+        assert not notice.property("visible") and not window.property("modalOpen")
         assert server.requests == []
 
+        before_save = bounds(find("saveScroll"))
         long_change = "사진을 여러 장 정리할 때 보고 있던 위치를 유지하고 다음 사진으로 바로 넘어갈 수 있어요. " * 4
         server.publish("1.9.0", notes="### 주요 변경 사항\n\n- **새 기능**: 첫 번째 변경\n- 두 번째 변경\n"
                        f"- 세 번째 변경. {long_change}\n- 네 번째 변경. {long_change}\n")
@@ -130,46 +147,89 @@ def scene(screenshot_dir=None):
         assert notice.property("visible") and window.property("currentScreen") == 0
         assert title.property("text") == "새 버전이 나왔어요 · 1.9.0"
         assert "지금 버전 1.8.0" in find("updateNoticeHint").property("text")
-        for name in ("updateInstallButton", "updateLaterButton", "updateNotesToggle"):
+        for name in ("updateInstallButton", "updateLaterButton", "updateNotes"):
             assert find(name).property("visible"), name
         assert not find("updateRestartButton").property("visible")
         assert not find("updateReleasePageButton").property("visible")
-        report["notice_save"] = bounds(notice)
+        assert notice.property("modal") and window.property("modalOpen")
+        report["notice_save"] = dialog_bounds()
+        assert bounds(find("saveScroll")) == before_save
         screenshot("1-notice-save")
-        # The save form starts below the notice instead of under it.
-        assert bounds(find("saveScroll"))[1] >= report["notice_save"][1] + report["notice_save"][3]
-        click("updateNotesToggle")
+        click("navGallery")
+        assert window.property("currentScreen") == 0, "click reached the dimmed gallery button"
         notes = find("updateNotes")
         assert notes.property("visible") and notes.height() > 20
         assert updates.notes.splitlines()[:2] == ["· 새 기능: 첫 번째 변경", "· 두 번째 변경"]
-        screenshot("2-notice-changes")
-        click("updateNotesToggle")
-        assert not notes.property("visible")
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait(lambda: not notice.property("visible") and not window.property("modalOpen"), "deferred by Escape")
+        assert launcher.read_bytes() == original
 
-        # The same notice sits above the gallery, also in the smallest window.
-        window.setProperty("currentScreen", 1)
-        wait(lambda: not controller.library.model.busy, "gallery")
+        # An explicit check in settings reopens the same release above the page.
+        click("settingsButton")
+        prefs = find("preferencesDialog")
+        wait(lambda: prefs.property("visible") and not window.property("modalOpen"), "settings page")
+        before_settings = bounds(prefs)
+
+        # A background response must not take focus from an open list. Closing the
+        # list with Escape should present the update without leaving settings.
+        click("preferencesFolderMode")
+        assert prefs.property("listOpen")
+        updates.checkNow()
+        wait(lambda: updates.state == "available" and updates.noticeVisible, "response during folder choice")
         QTest.qWait(80)
-        assert notice.property("visible")
-        screenshot("3-notice-gallery")
+        assert prefs.property("listOpen") and not notice.property("visible")
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait(lambda: not prefs.property("listOpen") and notice.property("visible"), "notice after folder choice")
+        assert prefs.property("visible")
+        click("updateLaterButton")
+        wait(lambda: not window.property("modalOpen"), "back to settings after folder choice")
+
+        # A response arriving while typing must not commit just the first digit.
+        click("advancedSettingsToggle")
+        limit = find("videoLimitField")
+        limit.forceActiveFocus()
+        prior = controller.preferences["max_video_mb"]
+        QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(window, Qt.Key.Key_3)
+        assert limit.property("text") == "3" and prior != 3
+        updates.checkNow()
+        wait(lambda: updates.state == "available" and updates.noticeVisible, "response while typing")
+        QTest.qWait(80)
+        assert limit.hasActiveFocus() and not notice.property("visible")
+        assert controller.preferences["max_video_mb"] == prior
+        QTest.keyClick(window, Qt.Key.Key_7)
+        QTest.keyClick(window, Qt.Key.Key_5)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        wait(lambda: notice.property("visible"), "notice after committing the whole limit")
+        assert controller.preferences["max_video_mb"] == 375
+        click("updateLaterButton")
+        click("advancedSettingsToggle")
+        QTest.qWait(80)
+        assert bounds(prefs) == before_settings
+        click("updateCheckButton")
+        wait(lambda: notice.property("visible") and updates.state == "available", "manual check in settings")
+        QTest.qWait(80)
+        assert prefs.property("visible") and bounds(prefs) == before_settings
+        assert window.property("modalOpen") and not find("workspaceBack").property("enabled")
+        assert title.property("text") == "새 버전이 나왔어요 · 1.9.0"
+        screenshot("2-notice-settings")
         window.setWidth(680)
         window.setHeight(480)
         QTest.qWait(120)
-        small = bounds(notice)
+        small = dialog_bounds()
         report["notice_small"] = small
         assert small[0] >= 0 and small[0] + small[2] <= 680
+        assert 60 <= small[1] and small[1] + small[3] <= 480, small
+        assert abs(2 * small[0] + small[2] - window.width()) <= 2, small
         install = bounds(find("updateInstallButton"))
         assert install[0] + install[2] <= small[0] + small[2] and install[1] + install[3] <= small[1] + small[3]
         assert title.height() >= title.property("implicitHeight") - 1
         screenshot("4-notice-small-window")
 
-        # A keyboard user can open the notes, reach the scrollable text, and read it in full.
-        notes_toggle = find("updateNotesToggle")
-        notes_toggle.forceActiveFocus(Qt.FocusReason.TabFocusReason)
-        QTest.keyClick(window, Qt.Key.Key_Return)
+        # Read long notes without reaching controls behind the modal dialog.
         wait(lambda: notes.height() > 0 and notes.property("contentHeight") > notes.height(), "overflowing notes")
-        for _ in range(3):
-            QTest.keyClick(window, Qt.Key.Key_Tab)
+        assert window.activeFocusItem() == find("updateLaterButton")
+        QTest.keyClick(window, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
         assert window.activeFocusItem() == notes, "Tab skipped the scrollable update notes"
         QTest.keyClick(window, Qt.Key.Key_PageDown)
         assert notes.property("contentY") > 0, "Page Down did not scroll the update notes"
@@ -177,6 +237,13 @@ def scene(screenshot_dir=None):
         assert abs(notes.property("contentY") + notes.height() - notes.property("contentHeight")) < 1
         QTest.keyClick(window, Qt.Key.Key_Home)
         assert notes.property("contentY") == 0
+
+        click("updateLaterButton")
+        wait(lambda: not notice.property("visible") and prefs.property("visible"), "return to settings")
+        assert "새 버전이 나왔어요 · 1.9.0" in updates.status
+        assert not window.property("modalOpen")
+        click("navGallery")
+        wait(lambda: not controller.library.model.busy and not prefs.property("visible"), "gallery")
 
         # With all the optional rows open, the duplicate list and actions
         # must remain visible. Keyboard focus can reveal each row above them.
@@ -188,8 +255,7 @@ def scene(screenshot_dir=None):
         tools = find("galleryTools")
         selection = find("gallerySelectionBar")
         review = find("duplicateReview")
-        wait(lambda: selection.isVisible() and tools.property("contentHeight") > tools.height(),
-             "tool rows can scroll")
+        wait(lambda: selection.isVisible() and tools.height() > 0, "visible gallery controls")
         QTest.qWait(80)
         assert review.height() >= 90
         assert bounds(review)[1] + review.height() <= bounds(selection)[1]
@@ -207,17 +273,7 @@ def scene(screenshot_dir=None):
         click("navGallery")
         wait(lambda: not controller.library.filterDuplicateOnly and not controller.library.model.busy,
              "ordinary gallery")
-        click("updateNotesToggle")
-
-        window.setWidth(1080)
-        window.setHeight(760)
-        QTest.qWait(80)
-
-        # "나중에" hides it for this session; a different release brings it back.
-        click("updateLaterButton")
-        assert not notice.property("visible")
-        assert "새 버전이 나왔어요 · 1.9.0" in updates.status
-        window.resize(680, 480)
+        # Keep the active date picker in place until its own action has finished.
         QTest.qWait(100)
         click("galleryDateFrom")
         popup = find("galleryDatePickerPopup")
@@ -229,18 +285,15 @@ def scene(screenshot_dir=None):
         updates.checkNow()
         wait(lambda: updates.version == "1.9.1" and updates.state == "available", "the next release")
         QTest.qWait(60)
-        assert notice.property("visible") and title.property("text") == "새 버전이 나왔어요 · 1.9.1"
-        # The banner appears asynchronously. Keep the field in sight when
-        # the calendar can no longer fit below it.
+        assert not notice.property("visible") and popup.property("visible")
+        assert bounds(field)[1] == before
         host = popup.property("parent")
-        wait(lambda: bounds(field)[1] > before and popup.property("visible")
-             and popup.property("x") >= field.mapToItem(host, QPointF(field.width(), 0)).x(),
-             "calendar moved beside the field")
         assert popup.property("x") + popup.property("width") <= host.width()
         assert popup.property("y") + popup.property("height") <= host.height()
         QTest.keyClick(window, Qt.Key.Key_Escape)
-        wait(lambda: not popup.property("visible"), "calendar closed")
-        click("galleryFilterToggle")
+        wait(lambda: not popup.property("visible") and notice.property("visible"), "notice after calendar")
+        assert title.property("text") == "새 버전이 나왔어요 · 1.9.1"
+        screenshot("3-notice-gallery")
         window.resize(1080, 760)
         QTest.qWait(80)
 
@@ -255,19 +308,30 @@ def scene(screenshot_dir=None):
             assert find("updateInstallButton").property("text") == "다시 시도"
         server.publish("1.9.1", program)
 
-        # One click: fetch, verify, replace. The window stays usable meanwhile.
+        # One click fetches and verifies the program. Escape cannot hide an active transfer.
         server.slow.clear()
         before = len(server.requests)
         click("updateInstallButton")
-        wait(lambda: len(server.requests) >= before + 2, "the download request")
+        wait(lambda: len(server.requests) == before + 3, "fresh check, checksum and download request")
         assert updates.state == "downloading"
         assert title.property("text").startswith("1.9.1 받는 중")
         assert find("updateProgress").property("visible") and find("updateCancelButton").property("visible")
         assert not find("updateInstallButton").property("visible")
         screenshot("5-downloading")
-        window.setProperty("currentScreen", 0)
+        QTest.keyClick(window, Qt.Key.Key_Escape)
         QTest.qWait(40)
-        assert notice.property("visible")
+        assert notice.property("visible") and window.property("modalOpen")
+        assert find("updateLaterButton").property("text") == "창만 닫기"
+        click("updateLaterButton")
+        assert not window.property("modalOpen") and updates.state == "downloading"
+        click("settingsButton")
+        assert prefs.property("visible") and find("updateCheckButton").property("text") == "진행 상황 보기"
+        click("updateCheckButton")
+        wait(lambda: notice.property("visible") and find("updateProgress").property("visible"), "progress reopened")
+        assert updates.state == "downloading" and len(server.requests) == before + 3
+        click("updateLaterButton")
+        click("navGallery")
+        assert window.property("currentScreen") == 1
         server.slow.set()
         wait(lambda: updates.state == "ready", "the installed release")
         QTest.qWait(80)
@@ -277,13 +341,20 @@ def scene(screenshot_dir=None):
         restart = find("updateRestartButton")
         assert restart.property("visible") and restart.property("enabled")
         assert not find("updateCancelButton").property("visible")
+        controller.download._running = True
+        controller.download.changed.emit()
+        wait(lambda: not restart.property("enabled"), "no restart while saving")
+        assert "저장이 끝나면" in find("updateNoticeHint").property("text")
+        controller.download._running = False
+        controller.download.changed.emit()
+        wait(lambda: restart.property("enabled"), "restart after save")
         screenshot("6-ready")
 
         click("updateLaterButton")
         assert not notice.property("visible")
 
         # Settings can reopen the restart notice after it was dismissed.
-        find("preferencesDialog").open()
+        click("settingsButton")
         QTest.qWait(120)
         status = find("updateStatusLabel")
         assert "지금 버전 1.8.0" in status.property("text") and "1.9.1 준비 완료" in status.property("text")
@@ -295,7 +366,7 @@ def scene(screenshot_dir=None):
         assert switch.property("checked") is False
         screenshot("7-settings")
         click("updateCheckButton")
-        wait(lambda: notice.property("visible") and not find("preferencesDialog").property("visible"),
+        wait(lambda: notice.property("visible") and prefs.property("visible"),
              "the reopened restart notice")
         assert updates.state == "ready" and launcher.read_bytes() == program
         screenshot("8-ready-reopened")
@@ -318,7 +389,7 @@ def scene(screenshot_dir=None):
 
 @unittest.skipUnless(find_spec("PySide6") is not None, "Qt dependencies are not installed")
 class UpdateNoticeQmlTests(unittest.TestCase):
-    def test_notice_appears_on_both_screens_and_one_click_installs(self):
+    def test_update_modal_from_settings_and_gallery_through_install_and_restart(self):
         environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                            PYTHONIOENCODING="utf-8")
         run = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scene"], cwd=ROOT,
@@ -327,9 +398,15 @@ class UpdateNoticeQmlTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         report = json.loads(run.stdout.strip().splitlines()[-1])
         self.assertTrue(report["installed"] and report["restart_requested"])
-        # Two checks, the removed checksum, then a fresh check and verified download.
+        # Each check reads the release once. Opening a deferred notice, closing the
+        # progress window and showing it again must never start another transfer.
         self.assertEqual(report["requests"], [
-            "/latest", "/latest", "/download/v1.9.1/SHA256-1.9.1.txt",
+            "/latest",  # Initial check
+            "/latest",  # Incoming result while choosing a folder layout
+            "/latest",  # Incoming result while typing the size limit
+            "/latest",  # Manual check in settings
+            "/latest",  # New release while the calendar is open
+            "/download/v1.9.1/SHA256-1.9.1.txt",  # Removed checksum
             "/latest", "/download/v1.9.1/SHA256-1.9.1.txt", "/download/v1.9.1/LuvBox.exe"])
 
 

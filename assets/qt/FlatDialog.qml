@@ -10,10 +10,9 @@ Dialog {
     property int preferredWidth: 520
     // Space kept between the dialog and the window edge, both sides together.
     property int windowMargin: 32
-    // Strength of the red light at the top of the dialog; 0 turns it off.
-    property real light: 0.16
     property alias banner: bannerColumn.data
     modal: true
+    Overlay.modal: Rectangle { color: Theme.scrim }
     focus: true
     closePolicy: Popup.CloseOnEscape
     width: Math.min(preferredWidth, parent ? Math.max(240, parent.width - windowMargin) : preferredWidth)
@@ -23,13 +22,10 @@ Dialog {
     rightPadding: Theme.dialogPadding
     topPadding: Theme.gapLarge
     bottomPadding: Theme.gapSmall
-    // Drawn like the startup screen's card, with a little of its red light at the top.
     background: Card {
         radius: Theme.radiusDialog
-        topColor: Theme.dialogTop
-        bottomColor: Theme.dialog
+        color: Theme.dialog
         border.color: Theme.lineStrong
-        glow: dialog.light
     }
     header: Column {
         width: dialog.width

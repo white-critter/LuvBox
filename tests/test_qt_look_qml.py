@@ -1,4 +1,4 @@
-"""The 1.9.0 look, checked in the real product window.
+"""Real-window checks for the gallery, flat theme, navigation and dialogs.
 
 One emphasised button a screen, the statistics and the key list one click away,
 one way to end choosing files, a tip that follows the state, and settings that
@@ -101,7 +101,7 @@ def scene(shots=None):
         settle()
 
     def emphasised():
-        """Names (or texts) of the red main-action buttons showing right now."""
+        """Names or labels of the visible primary actions."""
         return sorted(item.objectName() or str(item.property("text"))
                       for item in window.findChildren(QQuickItem)
                       if item.property("tone") == "primary" and item.property("visible"))
@@ -127,11 +127,12 @@ def scene(shots=None):
         resources.enter_context(patch("luvbox.qt_schedule.task_status", return_value={"registered": False}))
         base = Path(folder)
         paths = resolve_storage(base / "사진 폴더", "offline")
+        dimensions = ((96, 24), (24, 96), (48, 48), (48, 32))
         with closing(HistoryStore.for_storage(paths)) as store:
             for index in range(24):
                 author = ("alice", "bob", "carol")[index % 3]
                 path = paths.media_dir / f"{author}_{3000 + index}_1.png"
-                Image.new("RGB", (48, 32), (40 + index * 6, 30, 50)).save(path)
+                Image.new("RGB", dimensions[index % 4], (40 + index * 6, 30, 50)).save(path)
                 store.record_media("flat", {"tweet_id": str(3000 + index), "num": 1, "type": "photo",
                                             "author": {"name": author},
                                             "date": datetime(2026, 9, 1 + index, 12,
@@ -154,17 +155,16 @@ def scene(shots=None):
         wait(lambda: not controller.busy, "idle application")
         report = {"platform": application.platformName()}
 
-        # --- The window carries the startup screen's light, and it rests while nothing is being saved.
-        light = find("windowLight")
-        assert light.property("strength") > 0 and light.width() > 600 and light.height() > 200
-        assert not window.property("lightBreathing") and light.property("pulse") == 1
+        # No overlay, tint or animated light covers the flat window background.
+        assert window.findChild(QObject, "windowLight") is None
+        assert window.property("color").alpha() == 255
 
         # --- Save screen: one emphasised button, and it is the one that starts the save.
         assert emphasised() == ["saveStartButton"], emphasised()
         assert find("galleryStatisticsButton").property("visible")
         shot("1-save")
 
-        # --- Gallery: nothing is emphasised; statistics and the key list are in the title bar.
+        # --- Gallery: the filter lives with the other chips. A photo fits in either orientation.
         window.setProperty("currentScreen", 1)
         wait(lambda: not model.busy and model.count == 24, "gallery loaded")
         settle(120)
@@ -172,10 +172,38 @@ def scene(shots=None):
         for name in ("galleryStatisticsButton", "shortcutHelpButton", "galleryRefresh", "gallerySelectionToggle"):
             assert find(name).property("visible") and find(name).property("enabled"), name
         assert window.findChild(QObject, "galleryToolsButton") is None, "no menu hides the statistics"
+        def thumbnails():
+            pending = [find("galleryGrid")]
+            result = []
+            while pending:
+                item = pending.pop()
+                if item.objectName() == "galleryThumbnail" and item.isVisible() and item.property("paintedWidth") > 0:
+                    result.append(item)
+                pending.extend(item.childItems())
+            return result
+
+        def assert_fitted():
+            wait(lambda: len(thumbnails()) >= 4, "gallery thumbnail dimensions")
+            ratios = set()
+            for image in thumbnails():
+                w, h = image.property("paintedWidth"), image.property("paintedHeight")
+                assert 0 < w <= image.width() + 1 and 0 < h <= image.height() + 1, (w, h, image.size())
+                assert min(abs(w - image.width()), abs(h - image.height())) < 1
+                ratios.add(round(w / h, 1))
+                tile = image.parentItem()
+                for name in ("galleryItemFavorite", "galleryItemSelection"):
+                    control = tile.findChild(QObject, name)
+                    assert control.y() >= image.y() + image.height(), name
+                    assert control.y() + control.height() <= tile.height(), name
+            assert len(ratios) == 4 and min(ratios) <= 0.3 and max(ratios) >= 3.9, ratios
+
+        assert_fitted()
         shot("2-gallery")
         click("galleryStatisticsButton")
         statistics = find("statisticsDialog")
         wait(lambda: statistics.property("visible") and statistics.property("loaded"), "statistics by one click")
+        assert not window.property("modalOpen") and find("workspaceBack").isVisible()
+        assert find("galleryStatisticsButton").property("checked")
         assert emphasised() == []
         shot("3-statistics")
         closed(statistics, "statistics")
@@ -183,7 +211,7 @@ def scene(shots=None):
         help_dialog = find("shortcutHelp")
         wait(lambda: help_dialog.property("visible"), "key list by one click")
         # Both lists show side by side and nothing needs scrolling at this size.
-        assert help_dialog.property("wide")
+        assert help_dialog.property("wide") and window.property("modalOpen")
         settle(120)
         assert help_dialog.property("height") < window.height() - 32, (
             help_dialog.property("height"), window.height(), help_dialog.property("chromeHeight"))
@@ -210,6 +238,7 @@ def scene(shots=None):
         wait(lambda: library.selectionMode and bar.property("visible"), "selection bar shown")
         settle(80)
         assert toggle.property("text") == "선택 끝내기" and toggle.property("lit")
+        assert_fitted()
         assert window.findChild(QObject, "gallerySelectionDone") is None, "a second button to end selecting"
         ending = [item for item in window.findChildren(QQuickItem)
                   if item.property("visible") and item.property("tone") is not None
@@ -255,6 +284,8 @@ def scene(shots=None):
         preferences, _showing = opened("preferencesDialog", 0)
         scroll = find("preferencesScroll")
         assert preferences.property("wide")
+        assert preferences.parentItem() == find("workspace") and not window.property("modalOpen")
+        assert find("settingsButton").property("checked")
         click("advancedSettingsToggle")
         wait(lambda: find("videoLimitField").property("visible"), "advanced part open")
         settle(120)
@@ -280,7 +311,16 @@ def scene(shots=None):
         assert preferences.property("wide")
         closed(preferences, "settings")
 
-        # --- Every other window: at most one emphasised button, and the confirmations have exactly one.
+        # The sidebar remains usable on a page. Shortcut help gets its own modal.
+        click("settingsButton")
+        click("galleryStatisticsButton")
+        wait(lambda: statistics.property("visible") and not preferences.property("visible"), "sidebar to statistics")
+        assert not window.property("modalOpen")
+        QTest.keyClick(window, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+        wait(lambda: window.property("currentScreen") == 1, "back to gallery")
+        assert not find("workspaceBack").isVisible()
+
+        # --- Other pages and popups have at most one primary action.
         for name in ("runHistoryDialog", "shortcutHelp", "statisticsDialog"):
             dialog, showing = opened(name, 0)
             closed(dialog, name)
@@ -365,6 +405,15 @@ def scene(shots=None):
 
 @unittest.skipUnless(find_spec("PySide6") is not None, "Qt dependencies are not installed")
 class LookSceneTests(unittest.TestCase):
+    def test_no_gradients_or_lighting_in_product_surfaces(self):
+        sources = list((ROOT / "assets/qt").glob("*.qml"))
+        sources.extend((ROOT / "assets/browser-extension").glob("*/*.css"))
+        sources.extend([ROOT / "tools/launcher/Launcher.cs", ROOT / "luvbox/browser_bridge.py"])
+        for path in sources:
+            with self.subTest(name=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8-sig"),
+                                    r"(?i)gradient|glow|box-shadow|text-shadow|DropShadow|MultiEffect|PreserveAspectCrop")
+
     def test_one_main_button_per_screen_and_everything_in_reach(self):
         result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scene"],
                                 cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60,

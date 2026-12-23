@@ -22,7 +22,7 @@ CheckBox {
         x: control.leftPadding
         y: control.topPadding
         radius: Theme.radiusSmall
-        color: control.checked ? Theme.accent : Theme.scrim
+        color: control.checked ? Theme.accent : Theme.field
         border.width: control.visualFocus ? 2 : (control.checked ? 0 : 1)
         border.color: control.visualFocus ? Theme.focus
             : (control.enabled ? Theme.textMuted : Theme.textDisabled)

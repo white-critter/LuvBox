@@ -36,8 +36,6 @@ LAUNCHER_ICON = "assets/icons/luvbox.ico"
 # Embedded files and the names Launcher.cs asks for.
 LAUNCHER_RESOURCES = (
     ("tools/launcher/splash.ini", "LuvBox.splash.ini"),
-    ("assets/splash/card.png", "LuvBox.card.png"),
-    ("assets/splash/glow.png", "LuvBox.glow.png"),
     ("assets/splash/mark.png", "LuvBox.mark.png"),
     ("assets/fonts/Pretendard/Pretendard-Regular.ttf", "LuvBox.font.ttf"),
 )

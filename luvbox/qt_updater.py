@@ -175,8 +175,12 @@ class UpdateController(QObject):
             return ""
         return f"{when.month}월 {when.day}일 확인"
 
+    def worker_stopped(self):
+        """A cancelled network read may outlive the window, but never a file swap."""
+        return self._worker is None or not self._worker.is_alive()
+
     def _start_worker(self):
-        if self._worker is None or not self._worker.is_alive():
+        if self.worker_stopped():
             self._worker = Thread(target=self._work, name="LuvBox update", daemon=True)
             self._worker.start()
 
@@ -264,14 +268,14 @@ class UpdateController(QObject):
 
     @Slot()
     def dismiss(self):
-        """Hide the banner while keeping the version and status visible in settings."""
+        """Keep the current operation and its status in settings when the dialog is hidden."""
         if not self._dismissed:
             self._dismissed = True
             self.changed.emit()
 
     @Slot()
-    def showReadyNotice(self):
-        if self._state == "ready" and self._dismissed and not self._closing:
+    def showUpdateNotice(self):
+        if self._state in {"downloading", "ready"} and self._dismissed and not self._closing:
             self._dismissed = False
             self.changed.emit()
 
