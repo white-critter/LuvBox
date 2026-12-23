@@ -7,6 +7,11 @@ ScrollView {
     rightPadding: ScrollBar.vertical.policy === ScrollBar.AlwaysOn ? 14 : 0
     ScrollBar.vertical.policy: contentHeight > height + 2 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
 
+    // A field can have a hint below it. Keep both in view while editing.
+    property Item focusHint: null
+    onFocusHintChanged: if (focusHint) Qt.callLater(revealFocus)
+    onContentHeightChanged: if (focusHint) Qt.callLater(revealFocus)
+
     // ScrollView clips its contents but does not reveal controls reached by Tab.
     // Follow focus only when the focused item belongs to this scrolling form.
     function revealFocus() {
@@ -22,7 +27,9 @@ ScrollView {
             return
         const point = item.mapToItem(flick.contentItem, 0, 0)
         const top = point.y - 8
-        const bottom = point.y + Math.min(item.height, flick.height - 16) + 8
+        const extent = focusHint ? Math.max(item.height, focusHint.mapToItem(item, 0, focusHint.height).y)
+                                 : item.height
+        const bottom = point.y + Math.min(extent, flick.height - 16) + 8
         let target = flick.contentY
         if (top < target)
             target = top

@@ -55,6 +55,16 @@
 
 ## 빌드와 재배포
 
+### Pillow ImageMath
+
+2026-12-23에 확인한 Dependabot 경고 3건은 [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) 한 건입니다. `requirements.txt`와 `requirements-lock.txt`가 Pillow 13.0.0을 고정하고 `requirements-dev.txt`가 첫 파일을 포함합니다. 외부 이미지에 특정 ImageMath 정수 연산을 적용하면 프로세스가 종료될 수 있습니다. [상위 프로젝트의 수정](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08)은 반영됐지만 확인 시점에 [PyPI](https://pypi.org/project/pillow/)에는 수정판이 없었습니다.
+
+앱은 이 연산을 쓰지 않으며 공개한 2.0.2 실행 파일에도 `PIL.ImageMath`와 `PIL._imagingmath`가 없습니다. 소스 실행 환경에는 두 모듈이 설치되므로 앱 소스의 참조와 미리보기·캐시·중복 비교 중 모듈 로드 여부를 회귀 테스트로 확인합니다. 빌드는 두 모듈을 명시적으로 제외합니다. `tools/build_snapshot.py`는 봉인과 패키징 때 실행 파일 안의 Python 모듈, 실행 폴더의 파일, `base_library.zip` 항목을 검사하고 어느 한쪽이라도 포함되면 중단합니다.
+
+공식 수정판과 Windows용 배포 파일을 확인한 뒤 두 고정 버전을 함께 올리고 전체 테스트와 격리 빌드 검사를 다시 실행합니다. 원격 반영 후 세 의존성 파일에서 경고 해소를 각각 확인합니다.
+
+### 런타임과 빌드 입력
+
 Python 3.12.16의 유출된 중간 CA 키 차단과 Expat 2.9.0 보안 수정을 포함한 런타임을 사용합니다. 준비·빌드는 각 계열의 최소 보안 버전(3.12.16·3.13.18·3.14.10·3.15.2)을 검사합니다. [Python 공식 보안 공지](https://www.python.org/downloads/release/python-31216/)를 기준으로 하며, 패키지 취약점 조회만으로 인터프리터 보안을 대신하지 않습니다.
 
 고정 의존성과 Git LFS 입력은 버전·크기·SHA-256을 확인합니다. Python·QML·실행기 소스·배포 소스·번들 도구 입력과 의존성 버전을 PyInstaller 실행 전에 기록하고 빌드 후 다시 대조합니다. 이 기록에 EXE와 실행 폴더 전체 파일의 상대 경로·SHA-256을 결합하며 패키징 때도 대조하므로 소스만 수정한 뒤 이전 EXE와 묶거나 봉인 뒤 번들 QML·DLL을 바꿀 수 없습니다. 패키징은 `LuvBox.exe` 안의 ZIP을 풀어 파일마다 그 실행 폴더와 대조합니다. 소스 ZIP 압축 뒤에도 교체 직전에 다시 대조하고, 그동안 입력이 바뀌었다면 기존 배포 파일과 체크섬을 보존합니다.

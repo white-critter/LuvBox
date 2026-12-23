@@ -816,6 +816,20 @@ def _run_qml_scene():
         assert not panel.property("timeEdited")
         assert time_field.property("text") == "09:00"
         assert not time_help.property("visible")
+
+        # A wrapping folder name must not change the panel width as the
+        # vertical scrollbar comes and goes. Exercise both states on purpose.
+        def needs_scroll():
+            return qml(schedule_dialog, "contentItem.contentHeight > contentItem.height + 2")
+
+        win.setHeight(760)
+        wait(lambda: not controller.schedule.busy and not needs_scroll(), "schedule fits")
+        roomy_width = panel.property("width")
+        win.setHeight(480)
+        time_field.setProperty("text", "99:99")
+        assert QMetaObject.invokeMethod(time_field, "textEdited")
+        wait(lambda: time_help.property("visible") and needs_scroll(), "schedule scrolls")
+        assert panel.property("width") == roomy_width, (panel.property("width"), roomy_width)
         assert QMetaObject.invokeMethod(schedule_dialog, "close")
         wait(lambda: not schedule_dialog.property("visible"), "schedule dialog finish")
 

@@ -2,8 +2,10 @@
 
 from pathlib import Path
 from io import BytesIO
+import re
 import struct
 import tempfile
+import tokenize
 import unittest
 from unittest.mock import patch
 import zlib
@@ -16,6 +18,18 @@ from luvbox.preview import gif_screen_size, thumbnail
 
 
 class ImageSecurityTests(unittest.TestCase):
+    def test_application_sources_do_not_reference_image_math(self):
+        # Cover lazy imports and literal module names outside the decoder tests.
+        root = Path(__file__).resolve().parents[1]
+        excluded = re.compile(r"\b(?:ImageMath|_imagingmath)\b", re.IGNORECASE)
+        references = []
+        for path in [root / "entry.py", *(root / "luvbox").rglob("*.py")]:
+            with path.open("rb") as source:
+                for token in tokenize.tokenize(source.readline):
+                    if token.type in (tokenize.NAME, tokenize.STRING) and excluded.search(token.string):
+                        references.append((path.relative_to(root), token.start[0]))
+        self.assertEqual(references, [])
+
     @unittest.skipUnless(features.check("webp"), "Pillow WebP decoder is unavailable")
     def test_large_encoded_raster_is_rejected_before_open_even_when_renamed(self):
         encoded = BytesIO()

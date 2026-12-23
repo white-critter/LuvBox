@@ -17,6 +17,7 @@ ColumnLayout {
     property string action: ""
     property string requestedTime: ""
     property bool timeEdited: false
+    readonly property Item focusedHint: timeField.activeFocus && timeHelp.visible ? timeHelp : null
     readonly property bool validTime: /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(timeField.text.trim())
     spacing: 10
 
@@ -156,6 +157,7 @@ ColumnLayout {
         color: Theme.textMuted
     }
     Label {
+        id: timeHelp
         objectName: "scheduleTimeHelp"
         Layout.fillWidth: true
         visible: panel.timeEdited && !panel.validTime

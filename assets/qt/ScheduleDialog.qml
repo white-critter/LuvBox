@@ -25,7 +25,10 @@ FlatDialog {
         id: scroll
         clip: true
         contentWidth: availableWidth
-        rightPadding: ScrollBar.vertical.policy === ScrollBar.AlwaysOn ? 14 : 0
+        focusHint: panel.focusedHint
+        // Keep the folder label at one width when validation or refresh
+        // changes the panel height, so wrapping cannot toggle the scrollbar.
+        rightPadding: 14
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         ScrollBar.vertical.policy: contentHeight > height + 2 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
         // Created with the window: the save screen's summary needs the schedule status at start.

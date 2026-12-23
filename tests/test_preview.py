@@ -43,6 +43,32 @@ class PreviewTests(unittest.TestCase):
             text=True, timeout=10)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
+    def test_previews_cache_and_duplicate_checks_do_not_load_image_math(self):
+        # GHSA-rr9w-vmjp-9cg9. Check imports in a fresh process, including the
+        # source installation where the full Pillow wheel is available.
+        photos = [self.image("photo." + suffix, (64, 48)) for suffix in ("jpg", "png", "gif", "webp")]
+        renamed = self.root / "renamed.png"
+        with Image.new("RGB", (16, 16), "green") as picture:
+            picture.save(renamed, format="TIFF")
+        self.fresh_decoder("""
+import sys
+from pathlib import Path
+from tests import app_data_isolation
+from luvbox import duplicates, preview, thumbcache
+for path in map(Path, sys.argv[1:-1]):
+    with preview.thumbnail(path).image as image:
+        with thumbcache.decode(thumbcache.encode(image)) as cached:
+            assert cached.size == image.size
+    assert duplicates.compute_dhash(path)
+    assert duplicates.pixel_vector(path) is not None
+renamed = Path(sys.argv[-1])
+assert preview.thumbnail(renamed).image is None
+assert preview.thumbnail_bytes(renamed.read_bytes()) is None
+assert not duplicates.compute_dhash(renamed)
+assert duplicates.pixel_vector(renamed) is None
+assert not {"PIL.ImageMath", "PIL._imagingmath"}.intersection(sys.modules)
+""", *photos, renamed)
+
     def test_first_raster_decode_avoids_global_plugin_initialization_even_when_renamed(self):
         from PIL import features
         for file_format, suffix in (("JPEG", ".jpg"), ("PNG", ".png"),

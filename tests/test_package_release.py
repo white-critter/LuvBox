@@ -13,11 +13,11 @@ import unittest
 import zipfile
 from unittest.mock import patch
 
-from tools import package_release
 try:
     from tests import app_data_isolation  # noqa: F401  (never this PC's real app data)
 except ModuleNotFoundError:      # run as a script: the tests folder is the path
     import app_data_isolation  # noqa: F401
+from tools import package_release
 
 
 class _PageResources(HTMLParser):
@@ -94,8 +94,10 @@ class QtOnlyPackagingTests(unittest.TestCase):
         self.assertIn("--exclude-module tkinter", build)
         self.assertIn("--exclude-module _tkinter", build)
         self.assertIn("--exclude-module PIL._imagingtk", build)
-        # No decode opens AVIF: each Image.open names its formats (JPEG, PNG, WebP, BMP).
+        # No application decode opens AVIF or needs ImageMath.
         self.assertIn("--exclude-module PIL._avif", build)
+        self.assertIn("--exclude-module PIL.ImageMath", build)
+        self.assertIn("--exclude-module PIL._imagingmath", build)
         self.assertNotIn("--collect-binaries PIL", build)
         self.assertNotIn("assets\\theme", build)
         self.assertNotIn("build_theme.py", build)

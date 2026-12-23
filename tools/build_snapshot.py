@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +43,26 @@ def _path(root):
     return root / "build" / f"build-inputs-{__version__}.json"
 
 
+def _require_no_image_math(executable, files):
+    """Reject both halves of Pillow ImageMath (GHSA-rr9w-vmjp-9cg9) before startup and release."""
+    from PyInstaller.archive.readers import pkg_archive_contents
+
+    # COLLECT alone cannot see the Python modules embedded in the executable.
+    names = pkg_archive_contents(str(executable), recursive=True)
+    if "PIL.Image" not in names:
+        raise ValueError("Cannot verify the frozen module list: PIL.Image is missing")
+    names.extend(files)
+    for relative in files:
+        if Path(relative).name.casefold() == "base_library.zip":
+            with zipfile.ZipFile(executable.parent / relative) as archive:
+                names.extend(archive.namelist())
+    for name in names:
+        # Dotted module names, archive paths and ABI-tagged Windows extensions.
+        parts = name.casefold().replace("/", ".").replace("\\", ".").split(".")
+        if {"imagemath", "_imagingmath"}.intersection(parts):
+            raise ValueError(f"Build contains an excluded Pillow ImageMath module: {name}")
+
+
 def _application_inputs(executable, root):
     from tools.package_release import project_file
 
@@ -61,6 +82,7 @@ def _application_inputs(executable, root):
                     raise ValueError("The application runtime contains duplicate Windows paths")
                 windows_paths.add(name.casefold())
                 files[name] = _digest(path)
+    _require_no_image_math(executable, files)
     return files
 
 

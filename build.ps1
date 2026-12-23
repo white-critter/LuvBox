@@ -54,6 +54,7 @@ try {
     --exclude-module tkinter --exclude-module _tkinter --exclude-module turtle `
     --exclude-module PIL.ImageTk --exclude-module PIL._imagingtk --exclude-module PIL._tkinter_finder `
     --exclude-module PIL._avif `
+    --exclude-module PIL.ImageMath --exclude-module PIL._imagingmath `
     --hidden-import PySide6.QtCore --hidden-import PySide6.QtGui --hidden-import PySide6.QtQml `
     --hidden-import PySide6.QtQuick --hidden-import PySide6.QtQuickControls2 `
     --hidden-import PySide6.QtMultimedia --hidden-import PySide6.QtNetwork `
@@ -97,7 +98,7 @@ finally {
     $env:PATH = $buildOriginalPath
 }
 & $taskPython 'tools\build_snapshot.py' 'seal'
-if ($LASTEXITCODE -ne 0) { throw '빌드 중 소스나 입력이 변경되었습니다. 다시 빌드하세요.' }
+if ($LASTEXITCODE -ne 0) { throw '빌드 입력이나 실행 파일을 확인하지 못했습니다. 위의 검사 내용을 확인하고 다시 빌드하세요.' }
 & $taskPython 'tools\build_launcher.py'
 if ($LASTEXITCODE -ne 0) { throw '실행기를 컴파일하거나 앱을 LuvBox.exe 하나로 묶지 못했습니다.' }
 # Both checks start the single program the way a person does. Its launcher

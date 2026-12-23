@@ -11,6 +11,7 @@ from unittest.mock import patch
 import zipfile
 
 from tests import app_data_isolation  # noqa: F401  (never this PC's real app data)
+from PyInstaller.archive.writers import CArchiveWriter, ZlibArchiveWriter
 from luvbox import launcher, release_signature, updater
 from tests.release_server import TEST_KEY, sign_for_tests
 from tools import build_launcher, build_snapshot, package_release
@@ -37,8 +38,14 @@ class BuildSnapshotTests(unittest.TestCase):
             path.write_text("original project input", encoding="utf-8")
         self.executable = self.root / "build" / "app" / "LuvBox" / "LuvBox.exe"
         self.executable.parent.mkdir(parents=True)
-        self.executable.write_bytes(b"synthetic frozen executable")
+        self.write_executable("PIL.Image")
         self.single = self.root / "build" / "single" / "LuvBox.exe"
+
+    def write_executable(self, *modules):
+        # Real nested archive tables, with empty entries and no application code.
+        pyz = self.root / "fixture.pyz"
+        ZlibArchiveWriter(str(pyz), [(name, None, "PYMODULE") for name in modules])
+        CArchiveWriter(str(self.executable), [("PYZ.pyz", str(pyz), False, "z")], "python3.dll")
 
     def complete_build(self):
         build_snapshot.record(self.root)
@@ -61,6 +68,52 @@ class BuildSnapshotTests(unittest.TestCase):
     def test_unchanged_completed_build_can_be_packaged(self):
         self.complete_build()
         build_snapshot.require_snapshot(self.executable, self.root)
+
+    def test_image_math_in_the_embedded_python_archive_blocks_sealing(self):
+        for module in ("PIL.ImageMath", "PIL._imagingmath"):
+            with self.subTest(module=module):
+                self.write_executable("PIL.Image", module)
+                with self.assertRaisesRegex(ValueError, "ImageMath"):
+                    self.complete_build()
+                self.assertNotIn("executable_sha256", build_snapshot._read(self.root))
+
+    def test_image_math_in_the_runtime_folder_or_python_zip_blocks_sealing(self):
+        runtime = self.executable.parent / "_internal"
+        pil = runtime / "PIL"
+        pil.mkdir(parents=True)
+        (pil / "_imaging.cp312-win_amd64.pyd").write_bytes(b"allowed")
+        self.complete_build()
+        for name in ("_IMAGINGMATH.cp312-win_amd64.pyd", "ImageMath.pyc"):
+            with self.subTest(name=name):
+                path = pil / name
+                path.write_bytes(b"excluded")
+                with self.assertRaisesRegex(ValueError, "ImageMath"):
+                    self.complete_build()
+                path.unlink()
+        with zipfile.ZipFile(runtime / "base_library.zip", "w") as archive:
+            archive.writestr("PIL/ImageMath.pyc", b"excluded")
+        with self.assertRaisesRegex(ValueError, "ImageMath"):
+            self.complete_build()
+
+    def test_incomplete_python_module_inventory_blocks_sealing(self):
+        self.write_executable("unrelated")
+        with self.assertRaisesRegex(ValueError, r"PIL\.Image"):
+            self.complete_build()
+
+    def test_packaging_rechecks_the_module_inventory_after_sealing(self):
+        self.complete_build()
+        self.pack_single()
+        pil = self.executable.parent / "_internal" / "PIL"
+        pil.mkdir(parents=True)
+        (pil / "_imagingmath.pyd").write_bytes(b"excluded")
+        with patch.object(package_release, "ROOT", self.root), \
+                patch.object(package_release, "require_inputs"), \
+                patch.object(package_release.subprocess, "run"), \
+                patch.object(package_release, "_require_startup_report") as startup:
+            with self.assertRaisesRegex(ValueError, "ImageMath"):
+                package_release.package()
+        startup.assert_not_called()
+        self.assertEqual(list((self.root / "release").iterdir()), [])
 
     def test_changed_python_qml_or_shipped_document_requires_rebuild(self):
         for name in ("luvbox/core.py", "assets/qt/Main.qml", "docs/development.md"):

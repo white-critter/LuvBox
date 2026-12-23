@@ -21,7 +21,9 @@ from pathlib import Path
 import threading
 import time
 from unittest.mock import patch
-from PySide6.QtCore import QObject, Property, QMetaObject, QUrl
+from PySide6.QtCore import QObject, Property, QMetaObject, Qt, QUrl
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -66,6 +68,8 @@ class App(QObject):
     def account(self): return "fixture"
     @Property(str, constant=True)
     def outputFolder(self): return str(Path.cwd() / "synthetic-media")
+    @Property(str, constant=True)
+    def outputFolderDisplay(self): return "내 폴더 › " + "긴 폴더 이름 " * 20
     @Property(bool, constant=True)
     def canStart(self): return True
 
@@ -79,17 +83,15 @@ with patch("luvbox.qt_schedule.task_status", side_effect=read), patch("luvbox.qt
     engine.loadData(b''' + 'r"""' + r'''
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Layouts
 ApplicationWindow {
     required property var testApp
     width: 680; height: 760; visible: true
-    ScrollView {
-        anchors.fill: parent
-        ColumnLayout {
-            width: parent.availableWidth
-            SchedulePanel { app: testApp; Layout.fillWidth: true }
-        }
+    ScheduleDialog {
+        id: dialog
+        app: testApp
+        parent: Overlay.overlay
     }
+    Component.onCompleted: dialog.open()
 }
 ''' + '"""' + r''', QUrl.fromLocalFile(str(Path.cwd() / "assets/qt/schedule-fixture.qml")))
     assert engine.rootObjects(), errors
@@ -135,6 +137,23 @@ ApplicationWindow {
     wait(lambda: not controller.busy)
     assert registrations == ["09:15"]
     assert controller.registered and "09:15" in summary.property("text")
+
+    # At the minimum window height the title bar leaves 420px for the dialog.
+    view = root.findChild(QObject, "scheduleDialog").property("contentItem")
+    hint = root.findChild(QObject, "scheduleTimeHelp")
+    def fully_visible(item: QQuickItem):
+        top = item.mapToItem(view, 0, 0).y()
+        return item.isVisible() and top >= 0 and top + item.height() <= view.height() + 1
+
+    root.setHeight(420)
+    wait(lambda: view.property("contentHeight") > view.height() + 2)
+    field.forceActiveFocus()
+    QTest.keyClick(root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(root, Qt.Key.Key_9)
+    # Visibility changes before the column assigns the hint its final position.
+    wait(lambda: hint.y() > field.mapToItem(panel, 0, 0).y() and fully_visible(field) and fully_visible(hint))
+    assert field.hasActiveFocus() and field.property("text") == "9"
+    assert not save.property("enabled") and registrations == ["09:15"]
     assert not errors, errors
     controller.shutdown()
     wait(lambda: not controller._worker.is_alive())
@@ -143,7 +162,8 @@ ApplicationWindow {
 '''
         with tempfile.TemporaryDirectory(prefix="luvbox-schedule-qml-") as folder:
             result = subprocess.run([sys.executable, "-c", script], cwd=ROOT,
-                                    env={**os.environ, "LOCALAPPDATA": folder, "QT_QPA_PLATFORM": "offscreen"},
+                                    env={**os.environ, "LOCALAPPDATA": folder, "QML_DISK_CACHE_PATH": str(Path(folder) / "qmlcache"),
+                                         "QT_QPA_PLATFORM": "offscreen"},
                                     capture_output=True, timeout=20,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
