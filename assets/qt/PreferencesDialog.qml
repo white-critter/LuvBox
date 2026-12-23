@@ -334,7 +334,7 @@ FlatDialog {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.textMuted
                             }
-                            Canvas {
+                            ThemeCanvas {
                                 id: caret
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter

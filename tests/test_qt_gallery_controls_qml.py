@@ -25,7 +25,7 @@ def scene():
 
     from PIL import Image
     from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, QPointF, Qt, qInstallMessageHandler
-    from PySide6.QtGui import QAccessible, QAccessibleActionInterface
+    from PySide6.QtGui import QAccessible, QAccessibleActionInterface, QFont, QFontDatabase
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from PySide6.QtQml import QQmlApplicationEngine
@@ -40,6 +40,11 @@ def scene():
 
     QQuickStyle.setStyle("Basic")
     application = QApplication([])
+    for face in ("Regular", "Bold"):
+        QFontDatabase.addApplicationFont(str(ROOT / "assets/fonts/Pretendard" / f"Pretendard-{face}.ttf"))
+    font = QFont("Pretendard")
+    font.setPixelSize(14)
+    application.setFont(font)
     messages = []
     previous = qInstallMessageHandler(lambda _level, _context, message: messages.append(message))
     controller = engine = window = None
@@ -169,6 +174,25 @@ def scene():
             tops = [find(name).mapToScene(QPointF(0, 0)).y() for name in ordered if find(name).isVisible()]
             assert tops == sorted(set(tops)) and len(tops) >= 4, (label, tops)
 
+        def date_row(label):
+            # A range can move below the other filters. Its fields must never
+            # form separate lines, even when first opened in a narrow window.
+            bar = find("galleryFilterBar")
+            fields = [find(name) for name in ("galleryDateField", "galleryDateFrom",
+                                              "galleryDateSeparator", "galleryDateTo")]
+            for endpoint in (fields[1], fields[3]):
+                value = endpoint.findChild(QObject, "dateValue")
+                assert value.isVisible() and not value.property("truncated"), (label, value.property("text"))
+            reset = find("galleryFilterReset")
+            if reset.isVisible():
+                fields.append(reset)
+            positions = [item.mapToItem(bar, QPointF(0, item.height() / 2)) for item in fields]
+            assert max(p.y() for p in positions) - min(p.y() for p in positions) <= 1, (label, positions)
+            assert all(positions[i].x() + fields[i].width() < positions[i + 1].x()
+                       for i in range(len(fields) - 1)), (label, positions)
+            assert positions[-1].x() + fields[-1].width() <= bar.width() + 0.5, (label, positions, bar.width())
+            assert bar.height() <= fields[0].height() * 2 + bar.property("spacing") + 1, (label, bar.height())
+
         for width, height in ((680, 480), (1080, 760)):
             window.setWidth(width)
             window.setHeight(height)
@@ -241,6 +265,7 @@ def scene():
             else:
                 assert max(bands) - min(bands) >= 30, (width, total, bar.property("width"), bands)
             assert author_combo.property("width") <= 280 and find("galleryDateFrom").property("width") >= 136
+            date_row(f"first open at {width}")
             open_grid = find("galleryGrid").property("height")
             open_bar = find("galleryFilterBar").property("height")
             click("galleryFilterToggle")
@@ -270,6 +295,22 @@ def scene():
             wait(lambda: not stats.property("visible"), "statistics closed")
             date_from, date_to = find("galleryDateFrom"), find("galleryDateTo")
             picker = find("galleryDatePickerPopup")
+            if width == 680:
+                icon = date_from.findChild(QObject, "dateCalendarIcon")
+                painted = []
+                icon.painted.connect(lambda: painted.append(icon.property("darkTheme")))
+                for dark in (True, False):
+                    click("themeToggle")
+                    wait(lambda: painted and painted[-1] == dark, "calendar redrawn with the new palette")
+                # Wide digits, both clear buttons and a preview action used to
+                # leave too little room for the day at the end of each date.
+                assert controller.library.setAdvancedFilters("", "posted", "2000-08-08", "2028-02-29")
+                wait(lambda: not model.busy and model.total == 5, "wide date range applied")
+                find("galleryGrid").setProperty("currentIndex", 0)
+                wait(lambda: find("galleryOpenPreview").isVisible(), "preview action")
+                QTest.qWait(60)
+                date_row("wide dates with preview")
+                find("galleryGrid").setProperty("currentIndex", -1)
             from datetime import date, timedelta
             for button, days in (("galleryRecentWeek", 7), ("galleryRecentMonth", 30)):
                 click("galleryDateFrom")
@@ -279,6 +320,8 @@ def scene():
                 wait(lambda: not picker.property("visible") and not controller.library.model.busy, "range applied")
                 assert controller.library.dateFrom == (today_date - timedelta(days=days - 1)).isoformat()
                 assert controller.library.dateTo == today_date.isoformat()
+                QTest.qWait(45)
+                date_row(f"last {days} days at {width}")
             controller.library.setAdvancedFilters(controller.library.filterAuthor, controller.library.dateField, "", "")
             wait(lambda: not controller.library.model.busy, "cleared quick range")
             # A date is applied the moment it is chosen: Space opens the calendar, a day closes it.
@@ -316,6 +359,11 @@ def scene():
                     assert picker.property("viewMonth") == month, (key, month, day)
                     assert find(f"datePickerDay_{day}").property("activeFocus")
                 assert controller.library.dateFrom == "" and controller.library.dateTo == ""
+                # Arrow navigation must leave exactly one day in the Tab sequence.
+                QTest.keyClick(window, Qt.Key.Key_Tab)
+                wait(lambda: find("datePickerToday").property("activeFocus"), "Tab leaves the date grid")
+                QTest.keyClick(window, Qt.Key.Key_Backtab)
+                wait(lambda: find("datePickerDay_1").property("activeFocus"), "Backtab restores the chosen day")
                 # Crossing New Year's Day goes to December of the previous year.
                 picker.setProperty("viewYear", 2027)
                 picker.setProperty("viewMonth", 0)
@@ -642,7 +690,8 @@ def scene():
         delete(controller)
         controller = None
         errors = [m for m in messages if any(term in m for term in (
-            "ReferenceError", "TypeError", "Binding loop", "Cannot assign", "Cannot read", "is not a type"))]
+            "ReferenceError", "TypeError", "Binding loop", "Cannot assign", "Cannot read", "is not a type",
+            "Cannot set activeFocusOnTab"))]
         assert not errors, errors
         print(json.dumps({"ok": True, "sizes": ["680x480", "1080x760"],
                           "filters": True, "selection": True, "cancel_preserves_files": True,

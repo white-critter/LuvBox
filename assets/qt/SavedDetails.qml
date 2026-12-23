@@ -62,7 +62,7 @@ Frame {
                     visible: !details.item.preview_loading
                         && (!details.item.preview_url || savedThumbnail.status === Image.Error)
                     spacing: 6
-                    Canvas {
+                    ThemeCanvas {
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: 36
                         height: 30

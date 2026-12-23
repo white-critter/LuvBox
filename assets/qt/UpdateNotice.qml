@@ -16,12 +16,14 @@ Card {
         || (!!app.management && app.management.mutating)
         || (!!app.localManagement && app.localManagement.mutating)))
     property bool notesOpen: false
+    property int notesHeightLimit: 132
+    readonly property bool compact: notesHeightLimit < 132
+    readonly property int verticalInset: compact ? Theme.gapSmall : Theme.gap
     signal restartRequested()
 
     visible: !!updates && updates.noticeVisible
-    implicitHeight: visible ? content.implicitHeight + 24 : 0
+    implicitHeight: visible ? content.implicitHeight + 2 * verticalInset : 0
     border.color: Theme.accentLine
-    // News worth a look: this panel carries the red light.
     glow: 0.16
     Accessible.role: Accessible.Grouping
     Accessible.name: "업데이트 알림"
@@ -32,14 +34,16 @@ Card {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 12
+        anchors.topMargin: notice.verticalInset
         anchors.leftMargin: 16
         anchors.rightMargin: 12
-        spacing: 8
+        spacing: notice.compact ? Theme.gapTiny : Theme.gapSmall
 
         GridLayout {
+            id: heading
             Layout.fillWidth: true
-            columns: notice.width < 760 ? 2 : 3
+            // Reserve space for the message, then wrap the actions as a unit.
+            columns: width >= actions.implicitWidth + 208 + 2 * columnSpacing ? 3 : 2
             columnSpacing: 10
             rowSpacing: 8
 
@@ -95,11 +99,13 @@ Card {
                 }
             }
             RowLayout {
-                Layout.columnSpan: notice.width < 760 ? 2 : 1
+                id: actions
+                Layout.columnSpan: heading.columns === 2 ? 2 : 1
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                 spacing: 8
 
                 FlatButton {
+                    compact: notice.compact
                     objectName: "updateNotesToggle"
                     visible: notice.phase === "available" && !!notice.updates && notice.updates.notes.length > 0
                     text: notice.notesOpen ? "변경 사항 접기" : "변경 사항"
@@ -107,12 +113,14 @@ Card {
                     onClicked: notice.notesOpen = !notice.notesOpen
                 }
                 FlatButton {
+                    compact: notice.compact
                     objectName: "updateCancelButton"
                     visible: notice.phase === "downloading"
                     text: notice.updates && notice.updates.version ? "받기 취소" : "확인 취소"
                     onClicked: notice.updates.cancel()
                 }
                 FlatButton {
+                    compact: notice.compact
                     objectName: "updateReleasePageButton"
                     visible: notice.phase === "failed"
                         || (notice.phase === "available" && !!notice.updates && !notice.updates.canInstall)
@@ -121,6 +129,7 @@ Card {
                     onClicked: notice.updates.openReleasePage()
                 }
                 FlatButton {
+                    compact: notice.compact
                     objectName: "updateLaterButton"
                     tone: "ghost"
                     visible: notice.phase !== "downloading"
@@ -128,6 +137,7 @@ Card {
                     onClicked: notice.updates.dismiss()
                 }
                 FlatButton {
+                    compact: notice.compact
                     objectName: "updateInstallButton"
                     visible: (notice.phase === "available" || notice.phase === "failed")
                         && !!notice.updates && (notice.updates.canInstall || notice.updates.retryLatest)
@@ -139,6 +149,7 @@ Card {
                     onClicked: notice.updates.install()
                 }
                 FlatButton {
+                    compact: notice.compact
                     objectName: "updateRestartButton"
                     visible: notice.phase === "ready"
                     enabled: !notice.busyWork
@@ -176,7 +187,7 @@ Card {
             objectName: "updateNotes"
             readonly property bool scrollable: contentHeight > height + 1
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(notesText.implicitHeight, 132)
+            Layout.preferredHeight: Math.min(notesText.implicitHeight, notice.notesHeightLimit)
             visible: notice.notesOpen && notice.phase === "available"
             clip: true
             contentHeight: notesText.implicitHeight

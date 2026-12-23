@@ -36,10 +36,12 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 10
-        anchors.rightMargin: 8
-        spacing: 6
-        Canvas {
+        // Leave room for all ten digits and separators even with the clear button.
+        anchors.leftMargin: Theme.gapSmall
+        anchors.rightMargin: 6
+        spacing: Theme.gapTiny
+        ThemeCanvas {
+            objectName: "dateCalendarIcon"
             Layout.preferredWidth: 14
             Layout.preferredHeight: 14
             onPaint: {
@@ -59,6 +61,7 @@ Rectangle {
             }
         }
         Label {
+            objectName: "dateValue"
             Layout.fillWidth: true
             text: field.text.length > 0 ? field.text : field.placeholder
             color: field.text.length > 0 ? Theme.text : Theme.textFaint

@@ -177,6 +177,36 @@ def scene(screenshot_dir=None):
         assert abs(notes.property("contentY") + notes.height() - notes.property("contentHeight")) < 1
         QTest.keyClick(window, Qt.Key.Key_Home)
         assert notes.property("contentY") == 0
+
+        # With all the optional rows open, the duplicate list and actions
+        # must remain visible. Keyboard focus can reveal each row above them.
+        click("galleryDuplicateFilter")
+        wait(lambda: controller.library.filterDuplicateOnly and not controller.library.model.busy,
+             "duplicate mode")
+        click("galleryFilterToggle")
+        click("gallerySelectionToggle")
+        tools = find("galleryTools")
+        selection = find("gallerySelectionBar")
+        review = find("duplicateReview")
+        wait(lambda: selection.isVisible() and tools.property("contentHeight") > tools.height(),
+             "tool rows can scroll")
+        QTest.qWait(80)
+        assert review.height() >= 90
+        assert bounds(review)[1] + review.height() <= bounds(selection)[1]
+        assert bounds(selection)[1] + selection.height() <= window.height()
+
+        def fully_visible(control):
+            y = control.mapToItem(tools, QPointF(0, 0)).y()
+            return 0 <= y and y + control.height() <= tools.height() + 1
+
+        for name in ("galleryDuplicateNear", "galleryDateTo", "gallerySelectionToggle"):
+            control = find(name)
+            control.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+            wait(lambda: control.hasActiveFocus() and fully_visible(control), name + " visible by keyboard")
+        click("gallerySelectionToggle")
+        click("navGallery")
+        wait(lambda: not controller.library.filterDuplicateOnly and not controller.library.model.busy,
+             "ordinary gallery")
         click("updateNotesToggle")
 
         window.setWidth(1080)
@@ -187,12 +217,32 @@ def scene(screenshot_dir=None):
         click("updateLaterButton")
         assert not notice.property("visible")
         assert "새 버전이 나왔어요 · 1.9.0" in updates.status
+        window.resize(680, 480)
+        QTest.qWait(100)
+        click("galleryDateFrom")
+        popup = find("galleryDatePickerPopup")
+        wait(lambda: popup.property("visible"), "calendar before the release arrives")
+        field = find("galleryDateFrom")
+        before = bounds(field)[1]
         program = server.publish("1.9.1", make_program("1.9.1", os.urandom(1024 * 1024)),
                                  notes="### 주요 변경 사항\n\n- 다음 변경\n")
         updates.checkNow()
         wait(lambda: updates.version == "1.9.1" and updates.state == "available", "the next release")
         QTest.qWait(60)
         assert notice.property("visible") and title.property("text") == "새 버전이 나왔어요 · 1.9.1"
+        # The banner appears asynchronously. Keep the field in sight when
+        # the calendar can no longer fit below it.
+        host = popup.property("parent")
+        wait(lambda: bounds(field)[1] > before and popup.property("visible")
+             and popup.property("x") >= field.mapToItem(host, QPointF(field.width(), 0)).x(),
+             "calendar moved beside the field")
+        assert popup.property("x") + popup.property("width") <= host.width()
+        assert popup.property("y") + popup.property("height") <= host.height()
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait(lambda: not popup.property("visible"), "calendar closed")
+        click("galleryFilterToggle")
+        window.resize(1080, 760)
+        QTest.qWait(80)
 
         # A removed asset and failed latest check leave a retry directly in the notice.
         del server.files["/download/v1.9.1/SHA256-1.9.1.txt"]

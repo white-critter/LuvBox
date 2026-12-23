@@ -254,7 +254,7 @@ Item {
         visible: preview.unavailable
         spacing: 10
 
-        Canvas {
+        ThemeCanvas {
             anchors.horizontalCenter: parent.horizontalCenter
             width: 56
             height: 46

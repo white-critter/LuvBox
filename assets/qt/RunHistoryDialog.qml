@@ -277,7 +277,7 @@ FlatDialog {
             }
             onRejected: dialog.close()
         }
-        Canvas {
+        ThemeCanvas {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.margins: 7

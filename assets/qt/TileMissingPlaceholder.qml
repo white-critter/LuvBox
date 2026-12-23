@@ -23,7 +23,7 @@ Rectangle {
             width: 32
             height: 26
             active: placeholder.active
-            sourceComponent: Canvas {
+            sourceComponent: ThemeCanvas {
                 width: 32
                 height: 26
                 onPaint: {

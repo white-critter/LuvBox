@@ -227,27 +227,29 @@ def qml_scene():
             popup = find("galleryDatePickerPopup")
             host = popup.property("parent")
             wait(lambda: popup.property("visible"), "datePicker visible")
-            initial_y = popup.property("y")
             initial_field_pos = date_from.mapToScene(QPointF(0, 0))
             window.resize(680, 480)
             wait(lambda: abs(date_from.mapToScene(QPointF(0, 0)).x() - initial_field_pos.x()) > 10
                  or abs(date_from.mapToScene(QPointF(0, 0)).y() - initial_field_pos.y()) > 10,
                  "dateFrom moved after resize")
 
-            def expected_popup_pos():
+            def below_field():
                 pos = date_from.mapToItem(host, QPointF(0, date_from.property("height") + 6))
-                popup_h = max(308, popup.property("height"), popup.property("implicitHeight"))
-                ex = max(8, min(host.property("width") - popup.property("width") - 8, pos.x()))
-                ey = max(8, min(host.property("height") - popup_h - 8, pos.y()))
-                return ex, ey
+                x, y = popup.property("x"), popup.property("y")
+                right = host.property("width") - popup.property("width") - 8
+                bottom = host.property("height") - popup.property("height") - 8
+                return (popup.property("visible") and 8 <= x <= right + 1 and 8 <= y <= bottom + 1
+                        and abs(x - min(right, pos.x())) <= 1 and abs(y - pos.y()) <= 1)
 
-            wait(lambda: (
-                abs(popup.property("x") - expected_popup_pos()[0]) <= 1.0
-                and abs(popup.property("y") - expected_popup_pos()[1]) <= 1.0
-                and abs(popup.property("y") - initial_y) > 5
-            ), "datePickerPopup followed dateFrom and stayed inside popupHost after resize")
-            assert popup.property("x") >= 8 and popup.property("y") >= 8
-            assert popup.property("x") + popup.property("width") <= host.property("width")
+            # A calendar that merely stays on screen can still cover its own field.
+            wait(below_field, "calendar below the visible date at minimum size")
+            small_height = popup.property("height")
+            window.resize(1280, 860)
+            wait(lambda: below_field() and popup.property("height") > small_height,
+                 "calendar follows its field when the filter bar returns to one line")
+            window.resize(680, 480)
+            wait(lambda: below_field() and popup.property("height") == small_height,
+                 "calendar fits again when the filter bar wraps")
             invoke(popup, "close")
 
             # 4) DialogButtons inside DeleteConfirmation, AlikeConfirmation, SchedulePanel emit accepted once.

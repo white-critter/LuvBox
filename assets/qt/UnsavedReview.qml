@@ -539,7 +539,7 @@ Item {
                                 width: 32
                                 height: 26
                                 active: !picture.visible
-                                sourceComponent: Canvas {
+                                sourceComponent: ThemeCanvas {
                                     objectName: "unsavedPlaceholder"
                                     property string kind: cell.mediaType
                                     onKindChanged: requestPaint()
