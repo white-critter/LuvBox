@@ -50,6 +50,55 @@ class UserWordingPolicyTests(unittest.TestCase):
     def test_project_surfaces_pass_wording_policy(self):
         package_release.require_user_facing_wording(ROOT)
 
+    def test_connection_pages_scan_the_text_after_script_and_style(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _write_clean_tree(root)
+            (root / "luvbox").mkdir()
+            markup = ('<!-- WinError --><ScRiPt data-name="a > b">const text = "SQLite";</sCRipt  >'
+                      '<style>.QML { color: red }</style\n><p>연결을 확인하세요.</p>')
+            paths = [root / "assets" / "browser-extension" / browser / "connect.html"
+                     for browser in ("chromium", "firefox")]
+            for path in paths:
+                path.write_text(markup, encoding="utf-8")
+            bridge = root / "luvbox" / "browser_bridge.py"
+            bridge.write_text(f"_PAGE = {markup!r}.encode('utf-8')", encoding="utf-8")
+            package_release.require_user_facing_wording(root)
+            for path in [*paths, bridge]:
+                with self.subTest(path=path.relative_to(root)):
+                    page = markup + "<p>SQL&#105;te</p>"
+                    source = f"_PAGE = {page.encode()!r}" if path == bridge else page
+                    path.write_text(source, encoding="utf-8")
+                    with self.assertRaises(ValueError) as error:
+                        package_release.require_user_facing_wording(root)
+                    self.assertIn(f"{path.relative_to(root).as_posix()}: SQLite", str(error.exception))
+                    path.write_text("", encoding="utf-8")
+
+    def test_connection_page_checks_accessible_and_visible_labels(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _write_clean_tree(root)
+            page = root / "assets" / "browser-extension" / "chromium" / "connect.html"
+            for markup in ('<button aria-label="WinError">확인</button>', '<img alt="WinError">',
+                           '<progress aria-valuetext="WinError"></progress>', '<input type="submit" value="WinError">',
+                           '<input placeholder="WinError">', '<p title="Win&#69;rror">오류</p>',
+                           '<p>Win<strong>Error</strong></p>'):
+                with self.subTest(markup=markup):
+                    page.write_text(markup, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "connect.html: WinError"):
+                        package_release.require_user_facing_wording(root)
+
+    def test_unclosed_markup_cannot_hide_the_rest_of_a_connection_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _write_clean_tree(root)
+            page = root / "assets" / "browser-extension" / "firefox" / "connect.html"
+            for tag in ("script", "style"):
+                with self.subTest(tag=tag):
+                    page.write_text(f"<{tag}>...</other><p>연결하기</p>", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"connect.html: unclosed <{tag}>"):
+                        package_release.require_user_facing_wording(root)
+
     def test_internal_terms_are_rejected_across_user_surfaces(self):
         cases = (
             ("README.md", "# 러브박스\nPySide6로 만들었습니다.\n", "README.md"),

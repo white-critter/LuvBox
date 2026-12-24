@@ -126,8 +126,8 @@ class InPlaceRecycleTests(unittest.TestCase):
         self.shell = SimpleNamespace(_management=self.management, _library=self.library,
                                      _records=SimpleNamespace(refresh=lambda: self.record_refreshes.append(1)),
                                      _gallery_dirty=True, changed=SimpleNamespace(emit=lambda: None))
-        self.management.libraryChanged.connect(
-            lambda: ApplicationController._managed_library_changed(self.shell))
+        app_data_isolation.connect_for_test(
+            self, self.management.libraryChanged, lambda: ApplicationController._managed_library_changed(self.shell))
         self.library.setLibrary("alice", str(self.output), False)
         self.management.setLibrary("alice", str(self.output), False)
         self.wait(lambda: not self.library.model.busy and self.library.model.count == 3)
@@ -197,8 +197,8 @@ class InPlaceRecycleTests(unittest.TestCase):
         self.library.selectItem(before[2])
         self.wait(lambda: not self.library.selectionBusy and self.library.selectedKey == before[2])
         states = []
-        self.library.changed.connect(
-            lambda: states.append(self.library.selectionBusy or bool(self.library.selectedKey)))
+        app_data_isolation.connect_for_test(
+            self, self.library.changed, lambda: states.append(self.library.selectionBusy or bool(self.library.selectedKey)))
         self.assertTrue(self.library.removeDeleted([before[2]]))
         self.assertTrue(states and all(states), states)
         self.assertTrue(self.library.selectionBusy)

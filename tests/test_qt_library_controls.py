@@ -205,7 +205,7 @@ class LibraryControlsTests(unittest.TestCase):
 
         held, calls, seen = Event(), [], []
         self.wait(lambda: self.library._favorite_count_loaded)
-        self.library.changed.connect(lambda: seen.append(self.library.favoriteCount))
+        app_data_isolation.connect_for_test(self, self.library.changed, lambda: seen.append(self.library.favoriteCount))
 
         def counts(generation):
             calls.append(generation)

@@ -60,10 +60,21 @@ class LoginTests(unittest.TestCase):
     def test_missing_and_bad_session_is_not_connected(self):
         self.assertFalse(login.has_session())
         self.session.parent.mkdir()
-        self.session.write_bytes(SECRET.encode())
+        damaged = b"unreadable-session-example"
+        self.session.write_bytes(damaged)
         self.assertFalse(login.has_session())
         with self.assertRaises(ValueError) as error:
             login.load_session_cookies()
+        self.assertNotIn(damaged.decode(), str(error.exception))
+        self.assertEqual(self.session.read_bytes(), damaged)
+
+    def test_decryption_error_does_not_disclose_its_details(self):
+        self.session.parent.mkdir()
+        self.session.write_bytes(login._HEADER + b"damaged ciphertext")
+        with patch("luvbox.login._dpapi", side_effect=ValueError(SECRET)) as decrypt:
+            with self.assertRaises(ValueError) as error:
+                login.load_session_cookies()
+        decrypt.assert_called_once_with(b"damaged ciphertext", protect=False)
         self.assertNotIn(SECRET, str(error.exception))
 
     def test_store_rejects_missing_auth_without_writing(self):

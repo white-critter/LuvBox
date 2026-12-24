@@ -111,6 +111,60 @@ class AppDataIsolationTests(unittest.TestCase):
         after = {item.name for item in cache.glob("*.qmlc")}
         self.assertEqual(len(after - before), 1, f"one new cache file for the one new QML file, got {after - before}")
 
+    def test_qt_imports_leave_no_uncollectable_properties_or_hidden_warnings(self):
+        # Only the child interpreter can report its own final collection.
+        code = """
+from tests import app_data_isolation
+from luvbox.qt_app import ApplicationController
+import warnings
+warnings.warn("resource probe", ResourceWarning)
+"""
+        result = subprocess.run([sys.executable, "-W", "always::ResourceWarning", "-c", code],
+                                cwd=TESTS.parent, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ResourceWarning: resource probe", result.stderr)
+        self.assertNotIn("uncollectable objects", result.stderr)
+        self.assertNotIn("Exception ignored", result.stderr)
+
+    def test_signal_cleanup_disconnects_only_the_test_observer(self):
+        from PySide6.QtCore import QObject, Signal
+
+        class Sender(QObject):
+            changed = Signal()
+
+        sender = Sender()
+        calls = []
+        sender.changed.connect(lambda: calls.append("existing"))
+        case = unittest.TestCase()
+        app_data_isolation.connect_for_test(case, sender.changed, lambda: calls.append("test"))
+        sender.changed.emit()
+        self.assertTrue(case.doCleanups())
+        sender.changed.emit()
+        self.assertEqual(calls, ["existing", "test", "existing"])
+
+    def test_qt_cleanup_leaves_live_and_unrelated_classes_untouched(self):
+        code = """
+from tests import app_data_isolation
+from PySide6.QtCore import QObject, Property
+from luvbox.qt_wheel import WheelInputFilter
+
+class ActiveFilter(WheelInputFilter):
+    pass
+
+class Other(QObject):
+    name = Property(str, lambda self: "other")
+
+active = ActiveFilter()
+app_data_isolation._release_qt_properties()
+assert active.enabled and Other().name == "other"
+del active
+app_data_isolation._release_qt_properties()
+assert "enabled" not in vars(WheelInputFilter) and Other().name == "other"
+"""
+        result = subprocess.run([sys.executable, "-c", code], cwd=TESTS.parent,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_the_collector_runs_between_tests_on_the_main_thread_only(self):
         # Collected on a worker thread, finished Qt controllers were destroyed off their thread and a
         # later test crashed. While a test runs the collector is off; the wrapper runs it afterwards.

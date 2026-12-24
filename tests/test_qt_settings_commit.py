@@ -473,7 +473,8 @@ class SettingsCommitTests(unittest.TestCase):
 
     def test_saved_files_notify_the_gallery_once_until_it_is_refreshed(self):
         notices = []
-        self.controller.changed.connect(lambda: notices.append(self.controller.galleryChanged))
+        app_data_isolation.connect_for_test(
+            self, self.controller.changed, lambda: notices.append(self.controller.galleryChanged))
         saved = {"type": "saved", "path": "photo.jpg"}
         for _ in range(3):
             self.controller._download_event(saved)

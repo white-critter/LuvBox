@@ -1,4 +1,4 @@
-# LuvBox 2.0.4 개발 안내
+# LuvBox 2.0.5 개발 안내
 
 현재 앱은 Windows용 PySide6 + Qt Quick 단일 UI입니다. 기본 실행은 저장 화면이며, 같은 앱에서 X 연결·저장·갤러리·설정을 사용합니다. 최신 검사 결과는 [검증 기록](verification.md), 유지하는 보안 경계는 [보안 검토](security-review.md), 측정 방법은 [성능 안내](performance.md)를 참고하세요.
 
@@ -176,6 +176,8 @@ New-Item -ItemType Directory -Force '.test-output' | Out-Null
 
 테스트가 도는 동안에는 파이썬의 순환 가비지 수집을 꺼 두고, 테스트 하나가 끝날 때마다 메인 스레드에서 한 번 돌립니다(`tests/app_data_isolation.py`가 `unittest.TestCase.run`을 감쌉니다). 수집은 메모리를 할당하던 스레드에서 돌기 때문에, 작업 스레드에서 돌면 끝난 테스트가 남긴 컨트롤러(서로 참조가 얽힌 Qt 객체)를 그 스레드에서 파괴합니다. 그러면 그 객체의 타이머가 이벤트 루프에 남아, 뒤의 다른 테스트가 이벤트를 처리하다 접근 위반으로 프로세스째 끝났습니다(1.9.6 작업 중 전체 실행에서 두 번, 네 모듈 조합으로 매번 재현). 어느 테스트에서 터지는지는 타이밍에 달려 있어, 작업 스레드가 하는 일이 조금만 늘어도 드러납니다. 앱은 컨트롤러 한 벌을 실행 내내 쓰고 종료할 때 직접 지우므로 이 경로에 들지 않습니다. 장면 스크립트(자식 프로세스)는 이 감싸기를 거치지 않습니다. Qt 컨트롤러를 만드는 테스트는 정리할 때 작업 스레드가 끝날 때까지 이벤트를 처리하며 기다립니다(`shutdown()`만 부르고 끝내지 않습니다).
 
+테스트에서 신호를 보낸 객체나 테스트 인스턴스를 다시 참조하는 함수는 `app_data_isolation.connect_for_test(self, signal, callback)`으로 연결합니다. 테스트가 끝나면 등록한 연결만 해제합니다. 검사 프로세스가 종료될 때는 사용 중인 클래스와 그 부모를 제외하고 `luvbox.qt_` 모듈이 직접 선언한 `Property`만 분리합니다. 속성에서 읽기 함수와 모듈을 거쳐 원래 클래스로 돌아가는 순환을 끊기 위해서입니다. 실행 중인 앱과 외부 라이브러리에는 적용하지 않으며 `ResourceWarning` 필터도 바꾸지 않습니다.
+
 Qt는 `LOCALAPPDATA`를 읽지 않습니다. 컴파일한 QML(`.qmlc`)을 두는 캐시 폴더를 Windows에 직접 물어보므로, `LOCALAPPDATA`만 바꾸면 그 캐시는 실제 폴더에 남습니다. 1.9.4까지는 테스트가 실제 `%LOCALAPPDATA%\Python\cache\qmlcache`에, 묶은 `LuvBox.exe`의 시작 점검이 실제 `%LOCALAPPDATA%\LuvBox\LuvBox\cache\qmlcache`에 캐시 파일을 썼습니다(기록·설정이 아닌 캐시입니다). 격리 모듈은 `QML_DISK_CACHE_PATH`를 임시 앱 데이터 폴더 안의 `qml-cache`로 정하고(앱 폴더 `LuvBox` 옆이며, 테스트가 띄운 자식 프로세스가 물려받아 함께 씁니다), `tools/check_qt_startup.py`는 점검 폴더 안의 `qml-cache`로 정합니다. 소스에서 `--qt-smoke`·`--self-test`를 직접 실행해 이 변수가 없을 때는 `qt_smoke.py`가 `QML_DISABLE_DISK_CACHE=1`로 캐시를 아예 쓰지 않습니다(`tests/test_qt_smoke_isolation.py`). Qt는 이 값을 프로세스가 처음 QML을 읽을 때 한 번만 읽으므로 그 전에 정해야 합니다. 격리 폴더로 앱이나 QML 창을 띄우는 스크립트는 `LOCALAPPDATA`와 함께 이 변수도 정합니다. 실제 폴더를 건드리지 않았는지 전후 목록으로 확인할 때는 `%LOCALAPPDATA%\LuvBox`뿐 아니라 `%LOCALAPPDATA%\Python\cache`도 함께 봅니다.
 
 기록을 읽어 파일을 지우거나 묶거나 세는 기능(중복, 삭제, 통계, 복구, 폴더 구성)은 생성한 시험 데이터만으로 끝내지 않습니다. 실제 기록의 **사본**으로 모양을 먼저 보고(원본은 읽기만, `?mode=ro&immutable=1`로 열면 옆에 `-wal`/`-shm`을 남기지 않습니다), 경로만 바꾼 복제본에서 기능을 돌립니다. 기록 한 줄은 파일 하나가 아닙니다. 한 파일은 폴더 구성 방식마다 기록을 가질 수 있어(작성자별로 저장한 뒤 한 폴더로 옮기면 두 기록이 같은 경로를 가리킵니다) 사람이 보는 목록과 수는 `history.py`의 `_listed`·`_shadowed`로 파일 하나를 한 번만 셉니다. 파일을 "사본"으로 지우는 동작은 그 순간 내용이 같은 다른 실제 파일이 있는지 확인합니다(`deletion.kept_copy`). 1.10.4부터 "같은 내용"은 바이트가 같은(SHA-256) 파일뿐입니다. 화소 비교로 묶인 사진은 남는 파일과 바이트가 같지 않으면 그대로 둡니다.
@@ -204,7 +206,7 @@ Windows OpenSSL DLL은 빌드 Python의 `DLLs`에서 명시적으로 수집합�
 
 앱이 읽지 않는 구성요소는 의도적으로 싣지 않습니다. Qt 번역 파일은 `tools\pyinstaller\hook-PySide6.py`가, Pillow의 AVIF 디코더는 `--exclude-module PIL._avif`가, ExifTool의 HTML 설명서 폴더는 `tools\exiftool\download.py`가 뺍니다(앱은 번역기를 설치하지 않고 모든 이미지 열기가 형식을 직접 지정합니다). 패키징은 번역 파일이 다시 수집되면 거부합니다. ExifTool의 `t` 폴더는 이 프로젝트의 시험이 실제 MP4/MOV 샘플(`t/images/QuickTime.mov`)로 읽으므로 남깁니다. 구성을 바꾼 뒤에는 전체 시험과 실제 EXE의 `--self-test`로 메타데이터·미디어 기능을 다시 확인합니다.
 
-산출물은 `release/LuvBox.exe`, `release/SHA256-2.0.4.txt`, `release/LuvBox-2.0.4-source-licenses.zip`입니다. 이 세 파일을 그 이름 그대로 GitHub 릴리스에 올립니다. 빌드는 시작할 때, 직접 패키징은 실행할 때 README·사용 안내·개발 안내·변경 사항의 버전과 사용자 비노출 규칙을 확인하고, 다르면 멈춥니다(`tools/package_release.py --check-guides`의 `require_current_guides`·`require_user_facing_wording`, `AGENTS.md`, `tests/test_guide_versions.py`, `tests/test_user_wording_policy.py`). 빌드 단계의 격리 검사는 실제 X 인증·다운로드나 사용자 예약 변경을 대신하지 않습니다.
+산출물은 `release/LuvBox.exe`, `release/SHA256-2.0.5.txt`, `release/LuvBox-2.0.5-source-licenses.zip`입니다. 이 세 파일을 그 이름 그대로 GitHub 릴리스에 올립니다. 빌드는 시작할 때, 직접 패키징은 실행할 때 README·사용 안내·개발 안내·변경 사항의 버전과 사용자 비노출 규칙을 확인하고, 다르면 멈춥니다(`tools/package_release.py --check-guides`의 `require_current_guides`·`require_user_facing_wording`, `AGENTS.md`, `tests/test_guide_versions.py`, `tests/test_user_wording_policy.py`). 빌드 단계의 격리 검사는 실제 X 인증·다운로드나 사용자 예약 변경을 대신하지 않습니다.
 
 릴리스 커밋과 태그를 만들기 전에 `git fetch` 뒤 `origin/main`과 비교합니다. 원격에 새 커밋이 있으면 먼저 병합해 다시 검사·빌드하고, 브랜치 푸시가 성공한 뒤에만 태그를 올립니다(1.6.9는 태그를 먼저 올린 뒤 원격의 병합 커밋을 발견해 배포하지 않았습니다). 올린 뒤에는 `LuvBox.exe`를 다시 받아 해시를 대조하고 격리된 `LOCALAPPDATA`로 시작 검사를 한 번 더 합니다. 릴리스의 이전 버전은 앱 안의 업데이트로 이 릴리스를 받으므로, 첨부 이름을 바꾸거나 빼지 않습니다.
 

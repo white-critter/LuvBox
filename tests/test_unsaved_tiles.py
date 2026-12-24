@@ -246,7 +246,8 @@ class TileListTests(unittest.TestCase):
         self.records.loadMoreUnsaved()
         self.settled(2 * PAGE)
         resets = []
-        self.records.unsavedModel.modelReset.connect(lambda: resets.append(self.records.unsavedModel.rowCount()))
+        app_data_isolation.connect_for_test(
+            self, self.records.unsavedModel.modelReset, lambda: resets.append(self.records.unsavedModel.rowCount()))
         self.records.setUnsavedView("missing")
         self.assertEqual((resets, self.records.unsavedRows, len(self.records._previews)), ([0], [], 0))
         self.wait(lambda: not self.records.unsavedBusy)

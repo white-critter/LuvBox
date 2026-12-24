@@ -913,13 +913,23 @@ class HistoryTests(unittest.TestCase):
 
     def test_bad_archive_does_not_prevent_actual_file_import_and_is_not_modified(self):
         archive = self.account / ".luvbox-archive.sqlite3"
-        archive.write_bytes(b"bad archive " + SECRET.encode())
+        damaged = b"SQLite format 3\0truncated-archive"
+        archive.write_bytes(damaged)
         self.file("alice/100_1.jpg")
         result = self.store.import_legacy()
         self.assertTrue(result["warnings"])
-        self.assertNotIn(SECRET, json.dumps(result))
+        self.assertNotIn("truncated-archive", json.dumps(result))
         self.assertEqual(self.store.summary()["files"], 1)
-        self.assertEqual(archive.read_bytes(), b"bad archive " + SECRET.encode())
+        self.assertEqual(archive.read_bytes(), damaged)
+
+    def test_archive_read_failure_does_not_disclose_its_details(self):
+        archive = self.account / ".luvbox-archive.sqlite3"
+        archive.touch()
+        with patch("luvbox.history.sqlite3.connect", side_effect=sqlite3.DatabaseError(SECRET)) as connect:
+            result = self.store.import_legacy()
+        connect.assert_called_once()
+        self.assertTrue(result["warnings"])
+        self.assertNotIn(SECRET, json.dumps(result))
 
     def test_refresh_never_blocks_a_concurrent_download_writer(self):
         # A download worker shares this catalog with a 5 s busy timeout. The

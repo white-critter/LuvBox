@@ -117,13 +117,18 @@ class SeriesCase(unittest.TestCase):
         self.library = _Library(alike)
         self.management = _Management(self.library)
         self.requested = []
-        self.management.deleteConfirmationRequested.connect(lambda: self.requested.append(self.shown()))
+        app_data_isolation.connect_for_test(
+            self, self.management.deleteConfirmationRequested, lambda: self.requested.append(self.shown()))
         self.management.libraryChanged.connect(self.library.read_again)
 
         def close():
             self.management.shutdown()
             self.wait(lambda: not self.management._worker.is_alive())
         self.addCleanup(close)
+
+    def delay_library_refresh(self):
+        app_data_isolation.connect_for_test(
+            self, self.management.libraryChanged, lambda: setattr(self.library, "settled", False))
 
     def wait(self, predicate, timeout=5):
         until = time.monotonic() + timeout
@@ -328,7 +333,7 @@ class SeriesTests(SeriesCase):
 class ListReadAgainTests(SeriesCase):
     def test_the_next_photo_waits_for_the_list_to_be_read_again(self):
         self.start()
-        self.management.libraryChanged.connect(lambda: setattr(self.library, "settled", False))
+        self.delay_library_refresh()
         self.pick("a", "b")
         self.until_shown("a")
         self.management.confirmDelete(True)
@@ -374,7 +379,7 @@ class ListReadAgainTests(SeriesCase):
 
     def test_a_list_that_never_settles_ends_the_round(self):
         self.start()
-        self.management.libraryChanged.connect(lambda: setattr(self.library, "settled", False))
+        self.delay_library_refresh()
         self.management._settle_limit = 0.2
         self.pick("a", "b")
         self.until_shown("a")
@@ -386,7 +391,7 @@ class ListReadAgainTests(SeriesCase):
 
     def test_stop_while_the_list_is_read_again_ends_the_round(self):
         self.start()
-        self.management.libraryChanged.connect(lambda: setattr(self.library, "settled", False))
+        self.delay_library_refresh()
         self.pick("a", "b")
         self.until_shown("a")
         self.management.confirmDelete(True)
@@ -510,7 +515,7 @@ class TroubleTests(SeriesCase):
 
     def test_closing_the_program_ends_the_round(self):
         self.start()
-        self.management.libraryChanged.connect(lambda: setattr(self.library, "settled", False))
+        self.delay_library_refresh()
         self.pick("a", "b")
         self.until_shown("a")
         self.management.confirmDelete(True)

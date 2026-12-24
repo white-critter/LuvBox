@@ -10,6 +10,7 @@ from threading import Event
 import time
 import unittest
 from unittest.mock import Mock, patch
+import weakref
 
 from tests import app_data_isolation  # noqa: F401  (never this PC's real app data)
 from luvbox import updater
@@ -39,20 +40,18 @@ class UpdateControllerTests(unittest.TestCase):
         self.old = make_program("1.8.0")
         self.launcher.write_bytes(self.old)
         self.settings = Mock()
-        self.controllers = []
 
     def controller(self, *, launcher=True, current="1.8.0", **preferences):
         made = UpdateController(settings=self.settings, preferences={**default_settings(), **preferences},
                                 current=current, source=self.server.source,
                                 launcher=(lambda: self.launcher) if launcher else (lambda: None),
                                 folder=self.folder / "updates")
-        self.controllers.append(made)
         self.addCleanup(self.close, made)
         return made
 
     def close(self, controller):
         controller.shutdown()
-        self.wait(lambda: controller._shutdown_complete)
+        self.wait(lambda: controller._shutdown_complete and controller.worker_stopped())
 
     def wait(self, condition, timeout=20):
         deadline = time.monotonic() + timeout
@@ -233,7 +232,7 @@ class UpdateControllerTests(unittest.TestCase):
         controller.checkNow()
         self.wait(lambda: controller.state == "available")
         states = []
-        controller.changed.connect(lambda: states.append(controller.state))
+        app_data_isolation.connect_for_test(self, controller.changed, lambda: states.append(controller.state))
         controller.install()
         self.assertEqual(controller.state, "downloading")
         self.wait(lambda: controller.state == "ready")
@@ -457,6 +456,27 @@ class ApplicationUpdateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QCoreApplication.instance() or QCoreApplication([])
+
+    def test_finished_signals_do_not_keep_closed_controllers_alive(self):
+        from luvbox.qt_app import ApplicationController
+
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.dict(os.environ, {"LOCALAPPDATA": folder}),
+              patch("luvbox.qt_schedule.task_status", return_value={"registered": False})):
+            controller = ApplicationController()
+            app_ref = weakref.ref(controller)
+            child_ref = weakref.ref(controller.updates)
+            controller.requestClose()
+            deadline = time.monotonic() + 10
+            while not (controller.shutdownReady and controller.updates.worker_stopped()) and time.monotonic() < deadline:
+                self.application.processEvents()
+                time.sleep(0.005)
+            self.assertTrue(controller.shutdownReady)
+            self.assertTrue(controller.updates.worker_stopped())
+            del controller
+            self.application.processEvents()
+            self.assertIsNone(app_ref())
+            self.assertIsNone(child_ref())
 
     def test_exiting_during_a_check_keeps_the_new_automatic_update_setting(self):
         from luvbox.app_settings import SettingsRepository

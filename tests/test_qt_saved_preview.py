@@ -310,7 +310,8 @@ class SavedPreviewControllerTests(unittest.TestCase):
                 controller.setDetailsEnabled(True)
                 controller._accept_preview((controller._preview_generation, {"preview_url": "first-preview"}))
                 states = []
-                controller.savedItemChanged.connect(lambda: states.append(controller.currentSavedItem))
+                app_data_isolation.connect_for_test(
+                    self, controller.savedItemChanged, lambda: states.append(controller.currentSavedItem))
                 service.pending.append(self.event(path.with_name("second.png")))
                 controller._pump()
             self.assertEqual([(state["filename"], state["preview_loading"]) for state in states],

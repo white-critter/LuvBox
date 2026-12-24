@@ -224,13 +224,13 @@ class GroupModelTests(unittest.TestCase):
 
     def setUp(self):
         self.model = DuplicateGroupModel()
-        self.events = []
-        self.model.modelReset.connect(lambda: self.events.append("reset"))
-        self.model.rowsRemoved.connect(lambda _parent, first, last: self.events.append(("removed", first, last)))
-        self.model.rowsInserted.connect(lambda _parent, first, last: self.events.append(("inserted", first, last)))
-        self.model.dataChanged.connect(lambda first, _last, roles: self.events.append(
-            ("changed", first.row(), sorted(self.names[role] for role in roles))))
-        self.names = {role: bytes(name).decode() for role, name in self.model.roleNames().items()}
+        events = self.events = []
+        names = self.names = {role: bytes(name).decode() for role, name in self.model.roleNames().items()}
+        self.model.modelReset.connect(lambda: events.append("reset"))
+        self.model.rowsRemoved.connect(lambda _parent, first, last: events.append(("removed", first, last)))
+        self.model.rowsInserted.connect(lambda _parent, first, last: events.append(("inserted", first, last)))
+        self.model.dataChanged.connect(lambda first, _last, roles: events.append(
+            ("changed", first.row(), sorted(names[role] for role in roles))))
         self.start = numbered([group(11, "a1", "a2"), group(12, "b1", "b2", "b3"), group(13, "c1", "c2"),
                                group(14, "d1", "d2")])
         self.model.adopt(self.start)

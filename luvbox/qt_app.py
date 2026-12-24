@@ -3,6 +3,7 @@
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import os
 import re
 from pathlib import Path
@@ -179,16 +180,15 @@ class ApplicationController(QObject):
         self._download.authenticationChanged.connect(self._accounts.updateAuthentication)
         self._download.reviewRequested.connect(self._prepare_review)
         self._download.reviewDismissed.connect(self._dismiss_review)
-        self._accounts.shutdownFinished.connect(lambda: self._part_closed("accounts"))
-        self._download.shutdownFinished.connect(lambda: self._part_closed("download"))
-        self._library.shutdownFinished.connect(lambda: self._part_closed("library"))
-        self._browser_setup.shutdownFinished.connect(lambda: self._part_closed("browser_setup"))
-        self._schedule.shutdownFinished.connect(lambda: self._part_closed("schedule"))
-        self._management.shutdownFinished.connect(lambda: self._part_closed("management"))
-        self._records.shutdownFinished.connect(lambda: self._part_closed("records"))
-        self._local_folder.shutdownFinished.connect(lambda: self._part_closed("local_folder"))
-        self._local_management.shutdownFinished.connect(lambda: self._part_closed("local_management"))
-        self._updates.shutdownFinished.connect(lambda: self._part_closed("updates"))
+        self._shutdown_targets = {
+            "accounts": self._accounts, "download": self._download, "library": self._library,
+            "browser_setup": self._browser_setup, "schedule": self._schedule,
+            "management": self._management, "records": self._records, "updates": self._updates,
+            "local_folder": self._local_folder, "local_management": self._local_management,
+        }
+        # A callback retained by a child must not keep its parent alive.
+        for name, part in self._shutdown_targets.items():
+            part.shutdownFinished.connect(partial(self._shutdown_parts.add, name))
         self._completed.connect(self._accept, Qt.ConnectionType.QueuedConnection)
         self._commands = Queue()
         self._io_thread = threading.Thread(target=self._work, name="qt-app-storage", daemon=True)
@@ -1341,28 +1341,15 @@ class ApplicationController(QObject):
         self._dismiss_review()
         if not self._download.running:
             self._record_manual_outcome({"status": "cancelled", "message": "앱을 닫아 저장 준비를 취소했습니다."})
-        self._accounts.shutdown()
-        self._download.shutdown()
-        self._library.shutdown()
-        self._browser_setup.shutdown()
-        self._schedule.shutdown()
-        self._management.shutdown()
-        self._records.shutdown()
-        self._updates.shutdown()
-        self._local_folder.shutdown()
-        self._local_management.shutdown()
+        for part in self._shutdown_targets.values():
+            part.shutdown()
         self._close_timer.start()
         self.changed.emit()
 
-    def _part_closed(self, name):
-        self._shutdown_parts.add(name)
-
     def _finish_close(self):
-        if self._shutdown_parts >= {"accounts", "download", "library", "browser_setup", "schedule", "management",
-                                     "records", "updates", "local_folder", "local_management"}:
-            if not self._io_shutdown_queued:
-                self._io_shutdown_queued = True
-                self._commands.put(("quit", None))
+        if not self._io_shutdown_queued and self._shutdown_parts >= self._shutdown_targets.keys():
+            self._io_shutdown_queued = True
+            self._commands.put(("quit", None))
         if self._io_shutdown_queued and not self._io_thread.is_alive():
             self._close_timer.stop()
             self._shutdown_ready = True
@@ -1555,6 +1542,8 @@ def launch(*, startup_probe=None):
         if instance is not None:
             instance.release()
         return 1
+    # Keep GUI ownership if a cancelled update check outlives the window.
+    controller.setParent(application)
     wheel_input = WheelInputFilter()
     engine = QQmlApplicationEngine()
     engine.addImageProvider("thumbs", controller._library.provider)

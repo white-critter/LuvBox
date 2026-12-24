@@ -51,7 +51,8 @@ class AlikeChoiceTests(unittest.TestCase):
         self.library = _Library(alike)
         self.management = ManagementController(self.library)
         self.requested = []
-        self.management.deleteConfirmationRequested.connect(lambda: self.requested.append(True))
+        app_data_isolation.connect_for_test(
+            self, self.management.deleteConfirmationRequested, lambda: self.requested.append(True))
 
         def close():
             self.management.shutdown()

@@ -69,7 +69,7 @@ class RoundCase(FolderControllerCase):
             keys = self.management.takeRecycledKeys()
             if keys is None or (keys and not self.controller.removeDeleted(keys)):
                 self.controller.refresh()
-        self.management.libraryChanged.connect(list_changed)
+        app_data_isolation.connect_for_test(self, self.management.libraryChanged, list_changed)
 
     def shown(self):
         pair = self.management.deleteAlike

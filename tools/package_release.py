@@ -12,6 +12,7 @@ owns the names and the checksum format), so they are not this module's to change
 
 import ast
 import hashlib
+from html.parser import HTMLParser
 import importlib.metadata
 import json
 import os
@@ -454,6 +455,38 @@ def _extract_qml_user_strings(text: str) -> str:
     return "\n".join(collected)
 
 
+class _PageWording(HTMLParser):
+    """Read the text and accessible labels of our static connection pages."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.labels = []
+        self.skipping = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skipping = tag
+            return
+        for key, value in attrs:
+            if not value:
+                continue
+            if key in ("alt", "title", "aria-label", "aria-description", "aria-valuetext", "placeholder"):
+                self.labels.append(value)
+            elif tag == "input" and key == "value" and (dict(attrs).get("type") or "").lower() != "hidden":
+                self.labels.append(value)
+        if tag in ("br", "p", "div", "section", "button", "label", "li"):
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag == self.skipping:
+            self.skipping = None
+
+    def handle_data(self, data):
+        if not self.skipping:
+            self.parts.append(data)
+
+
 def require_user_facing_wording(root: Path) -> None:
     """Refuse internal/system/developer jargon in user-facing surfaces."""
     root = Path(root)
@@ -463,6 +496,15 @@ def require_user_facing_wording(root: Path) -> None:
         hits = _find_forbidden_terms(content)
         if hits:
             violations.append(f"{label}: {', '.join(hits)}")
+
+    def scan_page(label: str, markup: str) -> None:
+        page = _PageWording()
+        page.feed(markup)
+        page.close()
+        if page.skipping:
+            violations.append(f"{label}: unclosed <{page.skipping}>")
+        # Check both individual runs and words split by inline formatting.
+        scan(label, "\n".join([*page.labels, *page.parts, "".join(page.parts)]))
 
     for rel in _USER_DOC_FILES:
         path = root / rel
@@ -490,10 +532,7 @@ def require_user_facing_wording(root: Path) -> None:
     for variant in ("chromium", "firefox"):
         html = root / "assets" / "browser-extension" / variant / "connect.html"
         if html.is_file():
-            raw_html = re.sub(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", " ",
-                              html.read_text(encoding="utf-8"), flags=re.IGNORECASE | re.DOTALL)
-            visible_html = re.sub(r"<[^>]+>", " ", raw_html)
-            scan(f"assets/browser-extension/{variant}/connect.html", visible_html)
+            scan_page(f"assets/browser-extension/{variant}/connect.html", html.read_text(encoding="utf-8"))
         ext_js = root / "assets" / "browser-extension" / variant / "extension-page.js"
         if ext_js.is_file():
             clean_js = _strip_c_comments(ext_js.read_text(encoding="utf-8"))
@@ -540,9 +579,7 @@ def require_user_facing_wording(root: Path) -> None:
                 elif isinstance(val, ast.Constant) and isinstance(val.value, (str, bytes)):
                     raw_page = val.value.decode("utf-8", "ignore") if isinstance(val.value, bytes) else val.value
                 if raw_page:
-                    raw_page = re.sub(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", " ",
-                                      raw_page, flags=re.IGNORECASE | re.DOTALL)
-                    scan("luvbox/browser_bridge.py", re.sub(r"<[^>]+>", " ", raw_page))
+                    scan_page("luvbox/browser_bridge.py", raw_page)
                 break
 
     if violations:

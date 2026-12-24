@@ -93,6 +93,13 @@ def fixture_symlink(link, target, *, directory=False):
         raise
 
 
+def connect_for_test(case, signal, callback):
+    """Disconnect a test observer even when its closure owns the signal's sender."""
+    from PySide6.QtCore import QObject
+
+    case.addCleanup(QObject.disconnect, signal.connect(callback))
+
+
 # Qt objects have to be destroyed on the thread that owns them. Python's cyclic
 # collector runs on whichever thread happens to allocate, and a test process
 # leaves many finished controllers behind in reference cycles. Collected on a
@@ -125,6 +132,32 @@ def _run_then_collect(self, result=None):
 
 if unittest.TestCase.run is not _run_then_collect:
     unittest.TestCase.run = _run_then_collect
+
+
+def _release_qt_properties():
+    """Break class -> Property -> getter -> module cycles at test process exit."""
+    qt = sys.modules.get("PySide6.QtCore")
+    if qt is None:
+        return
+    # PySide properties have a native finalizer. Once their owning module is
+    # torn down, cyclic GC cannot reclaim them. Only detach properties we own,
+    # and never change an object's class (including a base class) while in use.
+    gc.collect()
+    live = {base for obj in gc.get_objects() if issubclass(type(obj), qt.QObject)
+            for base in type(obj).__mro__}
+    for name, module in tuple(sys.modules.items()):
+        if not name.startswith("luvbox.qt_") or module is None:
+            continue
+        for cls in tuple(vars(module).values()):
+            if (not isinstance(cls, type(qt.QObject)) or cls.__module__ != name
+                    or not issubclass(cls, qt.QObject) or cls in live):
+                continue
+            for key, value in tuple(vars(cls).items()):
+                if isinstance(value, qt.Property):
+                    delattr(cls, key)
+
+
+atexit.register(_release_qt_properties)
 
 REACHED = []                              # attempts to use the real folder, for the exit check
 

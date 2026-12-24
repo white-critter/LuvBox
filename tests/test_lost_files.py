@@ -244,7 +244,7 @@ class ControllerTests(LostCatalog):
         self.records = RecordsController()
         self.addCleanup(self.close)
         self.changes, self.retries = [], []
-        self.records.catalogChanged.connect(lambda: self.changes.append(True))
+        app_data_isolation.connect_for_test(self, self.records.catalogChanged, lambda: self.changes.append(True))
         self.records.retryRequested.connect(self.retries.append)
         self.records.setLibrary(ACCOUNT, str(self.paths.output_dir), False)
         self.wait(lambda: self.records.missingCount == 3, "missing files were not counted")
