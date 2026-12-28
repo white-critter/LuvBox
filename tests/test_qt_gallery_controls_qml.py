@@ -153,10 +153,12 @@ def scene():
             QTest.qWait(30)
             settle()
             for bar_name, minimum in (("gallerySearchRow", 6), ("galleryFilterBar", 4),
-                                      ("galleryFilterRow", 1), ("galleryStatusLine", 0)):
+                                      ("galleryStatusLine", 0)):
                 bar = find(bar_name)
                 kids = [child for child in bar.childItems()
                         if child.property("visible") and child.property("width") >= 1 and child.property("height") >= 1]
+                if bar_name == "galleryFilterBar" and find("galleryOpenPreview").isVisible():
+                    kids.append(find("galleryOpenPreview"))
                 rects = []
                 for child in kids:
                     origin = child.mapToScene(QPointF(0, 0))
@@ -193,7 +195,7 @@ def scene():
             assert positions[-1].x() + fields[-1].width() <= bar.width() + 0.5, (label, positions, bar.width())
             assert bar.height() <= fields[0].height() * 2 + bar.property("spacing") + 1, (label, bar.height())
 
-        for width, height in ((680, 480), (1080, 760)):
+        for width, height in ((464, 480), (680, 480), (1080, 760)):
             window.setWidth(width)
             window.setHeight(height)
             settle()
@@ -214,7 +216,7 @@ def scene():
             toolbar_separated(f"idle {width}")
             # The quick filters are always in reach; only the date range folds away.
             author_combo = find("galleryAuthorFilter")
-            for name in ("galleryFavoriteFilter", "galleryDuplicateFilter", "gallerySavedSearches",
+            for name in ("galleryDuplicateFilter", "gallerySavedSearches",
                          "galleryAuthorFilter", "galleryFilterToggle", "themeToggle"):
                 assert find(name).property("visible"), name
             assert author_combo.property("displayText") == "작성자"
@@ -237,11 +239,11 @@ def scene():
                     node = node.parent()
                 return False
 
-            assert inside("galleryFavoriteFilter", "galleryFilterBar")
-            assert not inside("galleryFavoriteFilter", "navigation")
+            assert window.findChild(QObject, "galleryFavoriteFilter") is None
+            assert inside("galleryAuthorFilter", "galleryFilterBar")
             assert inside("galleryFilterToggle", "galleryFilterBar")
             assert inside("galleryFilterReset", "galleryFilterBar")
-            names = ("galleryFavoriteFilter", "galleryDuplicateFilter", "gallerySavedSearches",
+            names = ("galleryDuplicateFilter", "gallerySavedSearches",
                      "galleryAuthorFilter", "themeToggle", "searchBox",
                      "galleryDateField", "galleryDateFrom",
                      "galleryDateTo", "galleryFilterToggle", "galleryRefresh", "gallerySelectionToggle")
@@ -251,7 +253,8 @@ def scene():
                 origin = item.mapToScene(QPointF(0, 0))
                 rect = (origin.x(), origin.y(), item.property("width"), item.property("height"))
                 assert item.property("visible") and rect[2] >= 36 and rect[3] >= 36, (name, rect)
-                assert rect[0] >= 8 and rect[0] + rect[2] <= width - 8, (name, rect, width)
+                margin = 4 if name in ("galleryDuplicateFilter", "gallerySavedSearches") and width < 512 else 8
+                assert rect[0] >= margin and rect[0] + rect[2] <= width - 8, (name, rect, width)
                 placed.append(rect)
             for index, left in enumerate(placed):
                 for right in placed[index + 1:]:
@@ -266,7 +269,8 @@ def scene():
                 assert max(bands) - min(bands) <= 2, (width, total, bar.property("width"), bands)
             else:
                 assert max(bands) - min(bands) >= 30, (width, total, bar.property("width"), bands)
-            assert author_combo.property("width") <= 280 and find("galleryDateFrom").property("width") >= 136
+            assert author_combo.property("width") <= 280
+            assert find("galleryDateFrom").property("width") >= (118 if width < 600 else 136)
             date_row(f"first open at {width}")
             open_grid = find("galleryGrid").property("height")
             open_bar = find("galleryFilterBar").property("height")
@@ -297,7 +301,7 @@ def scene():
             wait(lambda: not stats.property("visible"), "statistics closed")
             date_from, date_to = find("galleryDateFrom"), find("galleryDateTo")
             picker = find("galleryDatePickerPopup")
-            if width == 680:
+            if width in (464, 680):
                 icon = date_from.findChild(QObject, "dateCalendarIcon")
                 painted = []
                 icon.painted.connect(lambda: painted.append(icon.property("darkTheme")))
@@ -312,6 +316,8 @@ def scene():
                 wait(lambda: find("galleryOpenPreview").isVisible(), "preview action")
                 QTest.qWait(60)
                 date_row("wide dates with preview")
+                toolbar_separated(f"preview with dates {width}")
+                assert not count.property("truncated")
                 find("galleryGrid").setProperty("currentIndex", -1)
             from datetime import date, timedelta
             for button, days in (("galleryRecentWeek", 7), ("galleryRecentMonth", 30)):
@@ -483,7 +489,8 @@ def scene():
             QTest.qWait(30)
             origin = reset.mapToScene(QPointF(0, 0))
             assert reset.property("width") >= 36 and reset.property("height") >= 36
-            assert origin.x() >= 16 and origin.x() + reset.property("width") <= width - 16, (origin.x(), width)
+            margin = 8 if width < 512 else 16
+            assert origin.x() >= 16 and origin.x() + reset.property("width") <= width - margin, (origin.x(), width)
             toolbar_separated(f"filtered {width}")
             # A start date after the end moves the end along instead of failing.
             click("galleryDateFrom")
@@ -638,12 +645,11 @@ def scene():
              and scroll.property("contentItem").property("contentY") > 0, "show the match in a long post")
         click("previewDetailsButton")
         wait(lambda: not post_preview.property("detailsVisible"), "allow hiding the match")
-        count = controller.library.favoriteCount
-        assert controller.library.toggleFavorite(only)
-        wait(lambda: controller.library.favoriteCount == count + 1, "sidebar count after a star")
+        assert window.findChild(QObject, "previewFavoriteButton") is None
+        QTest.keyClick(window, Qt.Key.Key_F)
+        controller.library.changed.emit()
         assert not post_preview.property("detailsVisible")
-        assert not controller.library.toggleFavorite(only)
-        wait(lambda: controller.library.favoriteCount == count, "sidebar count after removing a star")
+        assert controller.library.selectedKey == only
         invoke(post_preview, "close")
         wait(lambda: not post_preview.property("visible"), "close the search match")
         click("galleryFilterReset")
@@ -695,7 +701,7 @@ def scene():
             "ReferenceError", "TypeError", "Binding loop", "Cannot assign", "Cannot read", "is not a type",
             "Cannot set activeFocusOnTab"))]
         assert not errors, errors
-        print(json.dumps({"ok": True, "sizes": ["680x480", "1080x760"],
+        print(json.dumps({"ok": True, "sizes": ["464x480", "680x480", "1080x760"],
                           "filters": True, "selection": True, "cancel_preserves_files": True,
                           "qml_errors": errors}))
     finally:

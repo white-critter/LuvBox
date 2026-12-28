@@ -112,12 +112,10 @@ class LibraryRepositoryTests(unittest.TestCase):
 
     def test_duplicate_scan_cannot_follow_a_concurrent_catalog_switch(self):
         other = resolve_storage(self.base / "Other", "offline")
-        photo = ("flat", "200", 1, "photo")
         with closing(HistoryStore.for_storage(other)) as store:
             path = other.media_dir / "200_1.jpg"
             path.write_bytes(b"test photo")
             store.record_media("flat", {"tweet_id": "200", "num": 1, "type": "photo"}, path)
-            store.toggle_favorite(*photo)
 
         epoch = self.repository.catalog_epoch()
         same_catalog = self.repository.same_catalog
@@ -134,7 +132,7 @@ class LibraryRepositoryTests(unittest.TestCase):
         self.repository.configure(_Request(2, "offline", str(other.output_dir), False))
         self.assertEqual(self.repository.scan_duplicates(1, epoch=epoch), 0)
         with closing(HistoryStore.for_storage(other)) as store:
-            self.assertTrue(store.is_favorite(*photo))
+            self.assertEqual([row["path"] for row in store.records()], [str(path)])
             self.assertEqual(store.get_image_hashes(), {})
 
     def test_decode_uses_the_registered_file_without_reopening_the_catalog(self):
@@ -189,6 +187,24 @@ class LibraryRepositoryTests(unittest.TestCase):
         self.assertEqual(row["_delete_signature"], (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
         self.assertTrue(all(type(part) is int for part in row["_delete_signature"]))
         self.assertEqual(row["path"], str(self.files[0]))
+
+    def test_gallery_confirmation_distinguishes_a_flat_copy_from_an_author_copy(self):
+        from luvbox.qt_management import _confirmation_name
+
+        name = "same_501_1.jpg"
+        metadata = {"tweet_id": "501", "num": 1, "type": "photo", "author": {"name": "same"}}
+        with closing(HistoryStore.for_storage(self.paths)) as store:
+            for mode, directory in (("author", "same"), ("flat", "")):
+                path = self.paths.media_dir / directory / name
+                path.parent.mkdir(exist_ok=True)
+                Image.new("RGB", (20, 20)).save(path)
+                store.record_media(mode, metadata, path)
+        _, rows = self.repository.read("1", 0, 100)
+        keys = [row["key"] for row in rows if "_501_" in row["key"]]
+        self.assertEqual(len(keys), 2)
+        result = self.repository.deletion_manifest(keys)
+        self.assertCountEqual([_confirmation_name(row) for row in result["rows"]], [name, "same  ›  " + name])
+        self.assertTrue(all(Path(row["path"]).is_file() for row in result["rows"]))
 
     def test_recycle_selection_excludes_missing_and_unserved_items(self):
         self.files[0].unlink()

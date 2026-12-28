@@ -95,7 +95,7 @@ def scene(*, measure=False, qml_root=None, screenshot_dir=None):
         wait(lambda: not controller.library.model.busy)
         report = {"geometry": [], "keyboard": {}, "platform": application.platformName(),
                   "device_pixel_ratio": window.devicePixelRatio()}
-        error_text = "사진 목록을 불러오지 못했습니다. 저장 폴더와 접근 권한을 확인해 주세요."
+        error_text = "미디어 목록을 불러오지 못했습니다. 저장 폴더와 접근 권한을 확인해 주세요."
         controller.library.model._error = error_text
         controller.library.model.changed.emit()
         for width, height in ((680, 480), (1080, 760)):

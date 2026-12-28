@@ -197,7 +197,6 @@ def scene(part, shots=None):
                     if author in ("alice", "bob_b"):
                         tag = "travel" if author == "alice" else "food"
                         store.record_tweets([(tweet, "사진 #" + tag)])
-            store.toggle_favorite("flat", "1001", 1, "photo")
         (base / "LuvBox").mkdir(exist_ok=True)
         (base / "LuvBox/settings.json").write_text(
             json.dumps({"account": "offline", "output_dir": str(paths.output_dir)}), encoding="utf-8")
@@ -292,18 +291,12 @@ def scene(part, shots=None):
             reloaded(generation)
             assert grid.property("activeFocus"), ("the list opened with the mouse kept the keys", focused())
 
-            # Chips: after a click, Space belongs to the grid, not to the chip.
-            favorites = find("galleryFavoriteFilter")
+            # Resetting a filter must hand the keys back to the grid.
             generation = library._generation
-            click(favorites)
-            wait(lambda: library.filterFavoriteOnly, "favorites on")
+            click(find("galleryFilterReset"))
             reloaded(generation)
-            assert grid.property("activeFocus"), ("the favorites chip kept the keys", focused())
-            key(Qt.Key.Key_Space)
-            settle(100)
-            assert library.filterFavoriteOnly, "Space turned the favorites filter off again"
-            click(favorites)
-            wait(lambda: not library.filterFavoriteOnly and not model.busy, "favorites off")
+            assert grid.property("activeFocus"), ("the reset button kept the keys", focused())
+            assert not library.filterSummary
             choose = find("gallerySelectionToggle")
             click(choose)
             wait(lambda: library.selectionMode, "choosing several")
@@ -368,8 +361,8 @@ def scene(part, shots=None):
             settle()
             tab_to(order)
             generation = library._generation
-            key(Qt.Key.Key_Up)
-            wait(lambda: library._order == "posted", "Up on the focused sort list")
+            key(Qt.Key.Key_Down)
+            wait(lambda: library._order == "posted", "Down on the focused sort list")
             reloaded(generation)
             assert order.property("activeFocus"), ("a list the keyboard reached lost the keys", focused())
             # Opened and closed from the keyboard, it keeps them too; Esc then goes to the grid.

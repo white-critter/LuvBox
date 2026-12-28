@@ -275,36 +275,36 @@ def scene(shots=None):
         shot("4-after-batch")
         assert len(list(kept.iterdir())) == 5
 
-        # The shortcut list opens from the title bar and with F1, fits the window, and
+        # The shortcut list opens from the sidebar and with F1, fits the window, and
         # blocks the single-letter shortcuts behind it.
         click("gallerySelectionToggle")
         help_dialog = find("shortcutHelp")
         QMetaObject.invokeMethod(grid, "forceActiveFocus")
         settle()
         QTest.keyClick(window, Qt.Key.Key_F1)
-        wait(lambda: help_dialog.property("visible"), "shortcut help by F1")
+        wait(lambda: help_dialog.property("selected") and not window.property("modalOpen"), "shortcut help by F1")
         assert 0 <= help_dialog.property("x") and help_dialog.property("x") + help_dialog.property("width") <= 680
         assert 0 <= help_dialog.property("y") and help_dialog.property("y") + help_dialog.property("height") <= 480
         shot("5-shortcut-help")
-        QTest.keyClick(window, Qt.Key.Key_B)
+        QTest.keyClick(window, Qt.Key.Key_D)
         settle()
-        assert not library.filterFavoriteOnly, "letters must not reach the gallery behind the list"
+        assert not library.filterDuplicateOnly, "letters must not reach the gallery behind the list"
         QTest.keyClick(window, Qt.Key.Key_Escape)
         wait(lambda: not help_dialog.property("visible"), "shortcut help closed by Escape")
         # A focused list keeps letters for itself; the grid gets them back afterwards.
         QMetaObject.invokeMethod(size_choice, "forceActiveFocus")
         settle()
         assert window.property("listEngaged") and not window.property("letterKeysFree")
-        QTest.keyClick(window, Qt.Key.Key_B)
+        QTest.keyClick(window, Qt.Key.Key_D)
         settle()
-        assert not library.filterFavoriteOnly, "B typed into a list must not toggle the favorites filter"
+        assert not library.filterDuplicateOnly, "D belongs to the focused list"
         QMetaObject.invokeMethod(grid, "forceActiveFocus")
         settle()
         assert window.property("letterKeysFree")
-        QTest.keyClick(window, Qt.Key.Key_B)
-        wait(lambda: library.filterFavoriteOnly and not model.busy, "B toggles favorites from the grid")
-        QTest.keyClick(window, Qt.Key.Key_B)
-        wait(lambda: not library.filterFavoriteOnly and not model.busy and model.count == 55, "B toggles back")
+        QTest.keyClick(window, Qt.Key.Key_D)
+        wait(lambda: library.filterDuplicateOnly and not model.busy, "D opens duplicate view")
+        QTest.keyClick(window, Qt.Key.Key_D)
+        wait(lambda: not library.filterDuplicateOnly and not model.busy and model.count == 55, "D toggles back")
         # While a gallery menu is open a letter is not a gallery shortcut either.
         photo_menu = find("galleryPhotoMenu")
         # Reading a page is asynchronous. The delegates become clickable after the next layout.
@@ -316,16 +316,16 @@ def scene(shots=None):
         QTest.mouseClick(window, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, location)
         wait(lambda: photo_menu.property("visible"), "photo menu open")
         assert window.property("menuOpen") and not window.property("letterKeysFree")
-        QTest.keyClick(window, Qt.Key.Key_B)
+        QTest.keyClick(window, Qt.Key.Key_D)
         settle()
-        assert not library.filterFavoriteOnly, "B typed over an open menu must not toggle the favorites filter"
+        assert not library.filterDuplicateOnly, "D over an open menu must not be a gallery shortcut"
         QTest.keyClick(window, Qt.Key.Key_Escape)
         wait(lambda: not photo_menu.property("visible") and window.property("letterKeysFree"), "photo menu closed")
-        # The list is one click away in the title bar, next to the statistics.
+        # The page is one click away in the sidebar.
         assert find("galleryStatisticsButton").property("visible")
         click("shortcutHelpButton")
         wait(lambda: help_dialog.property("visible"), "shortcut help by button")
-        click("shortcutHelpClose")
+        click("workspaceBack")
         wait(lambda: not help_dialog.property("visible"), "shortcut help closed by button")
 
         controller.requestClose()

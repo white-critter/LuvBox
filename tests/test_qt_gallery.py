@@ -119,7 +119,7 @@ class GalleryModelTests(unittest.TestCase):
 
         model = self.model(reader)
         self.wait_for(lambda: not model.busy)
-        self.assertEqual(model.error, "사진 목록을 불러오지 못했습니다.")
+        self.assertEqual(model.error, "미디어 목록을 불러오지 못했습니다.")
         self.assertEqual(model.count, 0)
         self.assertFalse(model.canFetchMore())
 

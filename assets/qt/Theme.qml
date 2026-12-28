@@ -34,6 +34,8 @@ QtObject {
     readonly property color accentText: dark ? "#abc8ff" : "#204fd0"
     readonly property color focus: dark ? "#8db4ff" : "#2757c2"
     readonly property color error: dark ? "#ff99a8" : "#b32136"
+    readonly property color captionClose: "#c42b1c"
+    readonly property color captionClosePressed: "#a92117"
     readonly property color notice: dark ? "#f3c26c" : "#8b5100"
     readonly property color good: dark ? "#80dbb4" : "#11613f"
     readonly property color errorSoft: dark ? "#402630" : "#ffebee"
@@ -41,7 +43,6 @@ QtObject {
     readonly property color goodSoft: dark ? "#173b34" : "#e0f6ec"
     readonly property color link: dark ? "#9dbfff" : "#204aba"
     readonly property color scrim: dark ? "#85060c18" : "#66101a2b"
-    readonly property color star: dark ? "#ffda71" : "#905a00"
     readonly property color keepFill: "#176347"
     readonly property color alikeFill: "#485771"
 

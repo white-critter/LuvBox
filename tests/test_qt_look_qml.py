@@ -159,8 +159,8 @@ def scene(shots=None):
         assert window.findChild(QObject, "windowLight") is None
         assert window.property("color").alpha() == 255
 
-        # --- Save screen: one emphasised button, and it is the one that starts the save.
-        assert emphasised() == ["saveStartButton"], emphasised()
+        # --- Before the first login, the one emphasised action connects the account.
+        assert emphasised() == ["saveConnectButton"], emphasised()
         assert find("galleryStatisticsButton").property("visible")
         shot("1-save")
 
@@ -191,7 +191,7 @@ def scene(shots=None):
                 assert min(abs(w - image.width()), abs(h - image.height())) < 1
                 ratios.add(round(w / h, 1))
                 tile = image.parentItem()
-                for name in ("galleryItemFavorite", "galleryItemSelection"):
+                for name in ("galleryMediaKind", "galleryItemSelection"):
                     control = tile.findChild(QObject, name)
                     assert control.y() >= image.y() + image.height(), name
                     assert control.y() + control.height() <= tile.height(), name
@@ -211,10 +211,11 @@ def scene(shots=None):
         help_dialog = find("shortcutHelp")
         wait(lambda: help_dialog.property("visible"), "key list by one click")
         # Both lists show side by side and nothing needs scrolling at this size.
-        assert help_dialog.property("wide") and window.property("modalOpen")
+        assert help_dialog.property("wide") and not window.property("modalOpen")
+        assert help_dialog.parentItem() == find("workspace")
         settle(120)
         assert help_dialog.property("height") < window.height() - 32, (
-            help_dialog.property("height"), window.height(), help_dialog.property("chromeHeight"))
+            help_dialog.property("height"), window.height(), help_dialog.property("frameHeight"))
         shot("4-shortcuts")
         closed(help_dialog, "key list")
 
@@ -223,7 +224,7 @@ def scene(shots=None):
         assert refresh.property("text") == "새로고침" and not refresh.property("lit")
         controller._gallery_dirty = True
         controller.changed.emit()
-        wait(lambda: refresh.property("text") == "새 사진 보기" and refresh.property("lit"), "refresh lit")
+        wait(lambda: refresh.property("text") == "새 미디어 보기" and refresh.property("lit"), "refresh lit")
         controller._gallery_dirty = False
         controller.changed.emit()
         wait(lambda: refresh.property("text") == "새로고침", "refresh quiet again")
@@ -252,12 +253,17 @@ def scene(shots=None):
         assert library.selectedCount == 24
         assert find("galleryRecycleSelected").property("tone") == "danger"
         shot("5-selection")
-        window.resize(680, 480)
-        settle(120)
         first, last = find("gallerySelectLoaded"), find("galleryRecycleSelected")
-        assert abs(center(first).y() - center(last).y()) <= 1, (center(first), center(last))
-        assert bar.mapToScene(QPointF(bar.width(), 0)).x() >= last.mapToScene(QPointF(last.width(), 0)).x()
-        assert not find("gallerySelectionCount").property("truncated")
+        for width in (680, 512, 464):
+            window.resize(width, 480)
+            settle(120)
+            assert abs(center(first).y() - center(last).y()) <= 1, (center(first), center(last))
+            assert bar.mapToScene(QPointF(bar.width(), 0)).x() >= last.mapToScene(QPointF(last.width(), 0)).x()
+            assert not find("gallerySelectionCount").property("truncated")
+            toggle = find("gallerySelectionToggle")
+            assert toggle.mapToScene(QPointF(toggle.width(), 0)).x() <= width - 8
+            assert not toggle.property("truncated")
+            shot(f"5-selection-{width}")
         window.resize(1280, 860)
         settle(120)
         click("gallerySelectionToggle")
@@ -364,7 +370,7 @@ def scene(shots=None):
         wait(lambda: not controller.management.deleteConfirmationPending, "delete cancelled")
         window.setProperty("currentScreen", 0)
         settle(80)
-        assert emphasised() == ["saveStartButton"], emphasised()
+        assert emphasised() == ["saveConnectButton"], emphasised()
         # Three tabs, one chosen at a time; the 폴더 정리 tab without a folder has one main button.
         tabs = [find(name) for name in ("navSave", "navGallery", "navLocalFolder")]
         assert [tab.property("text") for tab in tabs] == ["저장", "갤러리", "폴더 정리"]

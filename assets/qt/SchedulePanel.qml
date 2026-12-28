@@ -49,7 +49,7 @@ ColumnLayout {
 
     Label {
         Layout.fillWidth: true
-        text: "매일 새 좋아요를 저장합니다."
+        text: "매일 새 좋아요부터 확인하고, 필요한 경우 전체 목록을 확인합니다."
         color: Theme.textMuted
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
@@ -72,7 +72,7 @@ ColumnLayout {
     }
     Label {
         Layout.fillWidth: true
-        text: "예약은 현재 계정과 저장 폴더를 사용합니다."
+        text: "현재 계정과 저장 폴더를 사용합니다. 예약 시각에는 사진마다 묻지 않고 자동으로 저장합니다."
         color: Theme.textMuted
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
@@ -237,7 +237,7 @@ ColumnLayout {
                 ? "다음 예약부터 중지합니다."
                 : panel.action === "migrate"
                 ? "같은 시각에 현재 버전으로 실행합니다."
-                : "매일 " + panel.requestedTime + "에 자동으로 저장합니다."
+                : "매일 " + panel.requestedTime + "에 사진마다 묻지 않고 자동으로 저장합니다."
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
         }

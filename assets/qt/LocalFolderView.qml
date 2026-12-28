@@ -27,6 +27,7 @@ Item {
     readonly property bool checkingFolder: !!folder && folder.openingFolder
     readonly property bool opened: !!folder && folder.hasFolder
     readonly property bool duplicateMode: !!folder && folder.filterDuplicateOnly
+    readonly property bool narrow: width < 575
     readonly property bool modalOpen: folderPicker.visible || previewPopup.visible ||
         deleteConfirmation.visible || alikeConfirmation.visible || forgetDialog.visible
     readonly property bool listOpen: orderCombo.popup.visible || mediaTypeCombo.popup.visible || densityCombo.popup.visible
@@ -303,22 +304,6 @@ Item {
         onActivated: if (view.folder) view.folder.setDuplicateOnly(!view.folder.filterDuplicateOnly)
     }
     Shortcut {
-        sequence: "B"
-        enabled: view.letterKeysFree
-        onActivated: if (view.folder) view.folder.setFavoriteOnly(!view.folder.filterFavoriteOnly)
-    }
-    Shortcut {
-        sequence: "F"
-        enabled: view.letterKeysFree && !view.duplicateMode && !!view.folder
-            && (!!view.folder.selectedKey || grid.currentIndex >= 0)
-        onActivated: {
-            const currentTile = grid.currentItem as FolderTile
-            const key = view.folder.selectedKey || (currentTile ? currentTile.tileKey : "")
-            if (key)
-                view.flashNotice(view.folder.favoriteNotice(key))
-        }
-    }
-    Shortcut {
         sequence: "Escape"
         enabled: view.screenActive && !view.menuOpen && localDuplicateHelp.showing
         onActivated: localDuplicateHelp.close()
@@ -494,7 +479,7 @@ Item {
                     id: folderPathLabel
                     objectName: "localFolderPath"
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 80
+                    Layout.minimumWidth: view.narrow ? 54 : 80
                     text: view.app ? view.app.displayFolder(view.folderPath) : ""
                     elide: Text.ElideMiddle
                     color: Theme.text
@@ -521,6 +506,8 @@ Item {
                     id: recentButton
                     objectName: "localFolderRecentButton"
                     text: "최근 폴더"
+                    compact: view.narrow
+                    leftPadding: view.narrow ? Theme.gapSmall : Theme.gapLarge
                     dropdown: true
                     dropdownOpen: recentMenu.visible
                     focusPolicy: Qt.TabFocus
@@ -530,6 +517,8 @@ Item {
                 FlatButton {
                     objectName: "localFolderChange"
                     text: "폴더 변경"
+                    compact: view.narrow
+                    leftPadding: view.narrow ? Theme.gapSmall : Theme.gapLarge
                     focusPolicy: Qt.TabFocus
                     enabled: !!view.folder && !view.folder.busy
                     onClicked: view.openFolderPicker()
@@ -540,12 +529,12 @@ Item {
             RowLayout {
                 objectName: "localFolderSearchRow"
                 Layout.fillWidth: true
-                spacing: Theme.gapSmall
+                spacing: view.narrow ? Theme.gapTiny : Theme.gapSmall
                 FlatField {
                     id: searchField
                     objectName: "localFolderSearch"
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 120
+                    Layout.minimumWidth: view.narrow ? 88 : 120
                     placeholderText: "파일명 검색"
                     Accessible.name: "파일명 검색"
                     selectByMouse: true
@@ -617,13 +606,14 @@ Item {
                 FlatCombo {
                     id: orderCombo
                     objectName: "localFolderOrder"
-                    label: "정렬"
+                    label: view.narrow ? "" : "정렬"
+                    leftPadding: view.narrow ? 10 : 14
                     model: ["수정일순", "이름순", "크기순"]
                     enabled: !!view.folder && !view.duplicateMode
-                    implicitWidth: 152
+                    implicitWidth: view.narrow ? 100 : 152
                     focusPolicy: Qt.TabFocus
                     escapeFocus: grid
-                    Accessible.name: "사진 정렬"
+                    Accessible.name: "파일 정렬"
                     readonly property var orderKeys: ["modified", "name", "size"]
                     currentIndex: {
                         const idx = view.folder ? orderKeys.indexOf(view.folder.folderOrder) : 0
@@ -641,10 +631,11 @@ Item {
                 FlatCombo {
                     id: mediaTypeCombo
                     objectName: "localFolderMediaType"
-                    label: "종류"
+                    label: view.narrow ? "" : "종류"
+                    leftPadding: view.narrow ? 10 : 14
                     model: ["전체", "사진", "GIF"]
                     enabled: !!view.folder && !view.duplicateMode
-                    implicitWidth: 116
+                    implicitWidth: view.narrow ? 78 : 116
                     focusPolicy: Qt.TabFocus
                     escapeFocus: grid
                     Accessible.name: "미디어 종류"
@@ -666,12 +657,13 @@ Item {
                     id: densityCombo
                     objectName: "localFolderDensity"
                     label: "크기"
+                    leftPadding: view.narrow ? Theme.gapSmall : 14
                     model: ["작게", "보통", "크게"]
                     currentIndex: view.densityChoice
-                    implicitWidth: 116
+                    implicitWidth: view.narrow ? 104 : 116
                     focusPolicy: Qt.TabFocus
                     escapeFocus: view.duplicateMode ? duplicateReview : grid
-                    Accessible.name: "사진 크기"
+                    Accessible.name: "목록의 미디어 크기"
                     onActivated: index => {
                         view.densitySelected(index)
                         currentIndex = Qt.binding(function() { return view.densityChoice })
@@ -683,28 +675,13 @@ Item {
             RowLayout {
                 objectName: "localFolderFilterRow"
                 Layout.fillWidth: true
-                spacing: Theme.gapSmall
+                spacing: view.narrow ? Theme.gapTiny : Theme.gapSmall
                 WrapRow {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
                     FlatButton {
-                        objectName: "localFolderFavorites"
-                        focusPolicy: Qt.TabFocus
-                        tone: "chip"
-                        width: implicitWidth
-                        checkable: true
-                        checked: !!view.folder && view.folder.filterFavoriteOnly
-                        text: checked ? "★ 즐겨찾기" : "☆ 즐겨찾기"
-                        Accessible.name: "즐겨찾기 필터"
-                        tip: checked ? "즐겨찾기 필터 해제 (B)" : "즐겨찾기한 사진만 보기 (B)"
-                        onClicked: {
-                            if (view.folder)
-                                view.folder.setFavoriteOnly(!view.folder.filterFavoriteOnly)
-                            checked = Qt.binding(function() { return !!view.folder && view.folder.filterFavoriteOnly })
-                        }
-                    }
-                    FlatButton {
                         objectName: "localFolderDuplicates"
+                        compact: view.narrow
                         focusPolicy: Qt.TabFocus
                         tone: "chip"
                         width: implicitWidth
@@ -724,13 +701,14 @@ Item {
                     }
                     FlatButton {
                         objectName: "localFolderFilterReset"
+                        compact: view.narrow
                         text: "× 필터 지우기"
                         tone: "ghost"
                         focusPolicy: Qt.TabFocus
                         Accessible.name: "필터 초기화"
                         visible: !!view.folder && (view.folder.filterSummary.length > 0 || searchField.displayText.length > 0
                             || mediaTypeCombo.currentIndex > 0 || orderCombo.currentIndex > 0
-                            || view.folder.filterFavoriteOnly || view.folder.filterDuplicateOnly)
+                            || view.folder.filterDuplicateOnly)
                         onClicked: {
                             searchDelay.stop()
                             searchField.clearText()
@@ -744,6 +722,7 @@ Item {
                     focusPolicy: Qt.TabFocus
                     Layout.alignment: Qt.AlignTop
                     text: "미리보기"
+                    compact: view.narrow
                     visible: grid.currentIndex >= 0 && !view.duplicateMode
                     tip: "고른 사진을 크게 보기 (Enter)"
                     onClicked: previewPopup.open()
@@ -754,6 +733,7 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     tone: "quiet"
                     text: "새로고침"
+                    compact: view.narrow
                     enabled: !!view.folder && !view.folder.busy
                     tip: "목록 다시 읽기 (F5)"
                     onClicked: if (view.folder) view.folder.refreshFolder()
@@ -765,7 +745,10 @@ Item {
                     readonly property bool choosing: !!view.folder && view.folder.selectionMode
                     tone: choosing ? "chip" : "quiet"
                     chosen: choosing
-                    text: choosing ? "선택 끝내기" : "여러 개 선택"
+                    compact: view.narrow
+                    text: view.narrow ? (choosing ? "선택 끝" : "선택")
+                         : choosing ? "선택 끝내기" : "여러 개 선택"
+                    Accessible.name: choosing ? "선택 끝내기" : "여러 개 선택"
                     enabled: !!view.folder
                     tip: choosing ? "여러 개 선택 끝내기 (Esc)" : "여러 장을 골라 한 번에 정리하기"
                     onClicked: if (view.folder) view.folder.setSelectionMode(!view.folder.selectionMode)
@@ -945,7 +928,7 @@ Item {
                                 ? view.folder.duplicateSummary : "같은 사진을 묶어 한 장씩 남깁니다"
                             ToolTip.visible: guideHover.hovered
                             ToolTip.delay: 450
-                            ToolTip.text: text + "\n즐겨찾기를 뺀 사본의 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
+                            ToolTip.text: text + "\n사본을 모두 정리했을 때 줄어드는 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
                             HoverHandler { id: guideHover }
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
@@ -964,7 +947,7 @@ Item {
                                 },
                                 DuplicateHelpRow {
                                     badge: "사본"; badgeColor: Theme.accent
-                                    text: "완전히 같은 파일입니다. 즐겨찾기는 일괄 선택에서 제외합니다."
+                                    text: "완전히 같은 파일입니다. 한 장씩 남기고 사본만 선택할 수 있어요."
                                 },
                                 DuplicateHelpRow {
                                     badge: "비슷함"; badgeColor: Theme.alikeFill
@@ -1030,7 +1013,7 @@ Item {
                             text: "사본 일괄 선택"
                             focusPolicy: Qt.TabFocus
                             enabled: !!view.folder && !view.folder.copiesLocked && view.folder.folderModel.count > 0
-                            tip: view.folder && view.folder.copiesLocked ? view.folder.holdReason : "불러온 사본 중 즐겨찾기를 빼고 선택"
+                            tip: view.folder && view.folder.copiesLocked ? view.folder.holdReason : "각 묶음에서 남길 사진 한 장을 빼고 사본만 선택"
                             onClicked: {
                                 if (!view.folder)
                                     return
@@ -1117,8 +1100,10 @@ Item {
                 currentIndex: -1
                 boundsBehavior: Flickable.StopAtBounds
                 readonly property int columns: Math.max(1, Math.floor(width / Math.max(1, cellWidth)))
-                cellWidth: Math.max(1, Math.floor(width / Math.max(1, Math.floor(width / view.tileWidth))))
-                cellHeight: Math.round(view.tileWidth * 0.75) + 48
+                readonly property int nominalSize: view.tileWidth === 240 && width >= 380
+                    ? Math.min(view.tileWidth, Math.floor(width / 2)) : view.tileWidth
+                cellWidth: Math.max(1, Math.floor(width / Math.max(1, Math.floor(width / nominalSize))))
+                cellHeight: Math.round(nominalSize * (view.height < 510 && view.narrow ? 0.55 : 0.75)) + 48
                 cacheBuffer: cellHeight
                 model: view.folder ? view.folder.folderModel : null
                 ScrollBar.vertical: ScrollBar {
@@ -1211,7 +1196,7 @@ Item {
                     required property string thumbUrl
                     required property bool thumbReady
                     required property bool thumbMissing
-                    required property bool favorite
+                    required property string mediaKind
                     required property string detail
                     readonly property string tileKey: cell.key
                     property bool activeTile: true
@@ -1260,7 +1245,7 @@ Item {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.margins: 8
-                            height: Math.round(view.tileWidth * 0.75) - 16
+                            height: grid.cellHeight - 64
                             source: cell.activeTile && cell.thumbReady && !cell.thumbMissing ? cell.thumbUrl : ""
                             asynchronous: true
                             cache: false
@@ -1273,11 +1258,19 @@ Item {
                             missingFile: cell.thumbMissing
                             captionText: cell.caption
                         }
+                        MediaBadge {
+                            id: folderKind
+                            kind: cell.mediaKind
+                            anchors.right: thumbImage.right
+                            anchors.top: thumbImage.bottom
+                            anchors.topMargin: Theme.gapTiny
+                        }
                         Label {
                             anchors.left: thumbImage.left
                             anchors.leftMargin: tileCheck.visible ? tileCheck.width : 0
-                            anchors.right: folderFav.left
-                            anchors.verticalCenter: folderFav.verticalCenter
+                            anchors.right: folderKind.left
+                            anchors.rightMargin: folderKind.visible ? Theme.gapTiny : 0
+                            anchors.verticalCenter: folderKind.verticalCenter
                             text: cell.caption
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
@@ -1315,22 +1308,11 @@ Item {
                                     view.openPreview(cell.key)
                             }
                         }
-                        TileFavorite {
-                            id: folderFav
-                            objectName: "localFolderItemFavorite"
-                            anchors.right: thumbImage.right
-                            anchors.top: thumbImage.bottom
-                            anchors.topMargin: Theme.gapTiny
-                            favorite: cell.favorite
-                            highlighted: tileMouse.containsMouse || grid.currentIndex === cell.index
-                            enabled: !!view.folder && !view.folder.filesLocked
-                            onClicked: view.folder.toggleFavorite(cell.key)
-                        }
                         TileSelectionCheck {
                             id: tileCheck
                             objectName: "tileCheck"
                             anchors.left: parent.left
-                            anchors.verticalCenter: folderFav.verticalCenter
+                            anchors.verticalCenter: folderKind.verticalCenter
                             z: 2
                             visible: !!view.folder && view.folder.selectionMode
                             enabled: visible && !cell.thumbMissing && !!view.folder && view.folder.canSelect(cell.key)
@@ -1359,92 +1341,22 @@ Item {
                 text: {
                     if (view.folder && view.folder.scanningFolder)
                         return "폴더를 읽는 중…"
-                    if (view.folder && view.folder.filterFavoriteOnly && !searchField.displayText.length
-                                    && mediaTypeCombo.currentIndex === 0)
-                        return "아직 즐겨찾기가 없어요 · 사진의 ★이나 F 키로 담아 보세요"
                     if (view.folder && (view.folder.filterSummary.length > 0 || searchField.displayText.length > 0
                             || mediaTypeCombo.currentIndex > 0))
-                        return "조건에 맞는 사진이 없어요"
-                    return "이 폴더에 사진이 없어요"
+                        return "조건에 맞는 사진이나 GIF가 없어요"
+                    return "이 폴더에 사진이나 GIF가 없어요"
                 }
                 color: Theme.textMuted
             }
         }
 
         // Picked photos: what can be done with all of them at once (same layout and order as Gallery).
-        Card {
-            objectName: "localFolderSelectionBar"
-            Layout.fillWidth: true
-            visible: !!view.folder && view.folder.selectionMode
-            border.color: Theme.accentLine
-            implicitHeight: localSelectionLayout.implicitHeight + 2 * Theme.gapSmall
-            GridLayout {
-                id: localSelectionLayout
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Theme.gapLarge
-                anchors.rightMargin: Theme.gapSmall
-                columns: width >= localSelectionControls.implicitWidth + localSelectionActions.implicitWidth + columnSpacing ? 2 : 1
-                columnSpacing: Theme.gap
-                rowSpacing: Theme.gapTiny
-                RowLayout {
-                    id: localSelectionControls
-                    Layout.fillWidth: true
-                    spacing: Theme.gapTiny
-                    Label {
-                        Layout.fillWidth: true
-                        text: view.folder ? Number(view.folder.selectedCount).toLocaleString(Qt.locale(), "f", 0) + "개 선택" : ""
-                        font.bold: true
-                        color: Theme.text
-                        elide: Text.ElideRight
-                    }
-                    FlatButton {
-                        objectName: "localFolderSelectLoaded"
-                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                        text: "불러온 항목 선택"
-                        tone: "ghost"
-                        focusPolicy: Qt.TabFocus
-                        tip: view.duplicateMode ? "즐겨찾기를 뺀 항목 선택 (Ctrl+A)"
-                             : "지금 불러온 사진을 모두 선택 (Ctrl+A)"
-                        onClicked: if (view.folder) view.folder.selectLoaded()
-                    }
-                    FlatButton {
-                        objectName: "localFolderInvertSelection"
-                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                        text: "선택 반전"
-                        tone: "ghost"
-                        focusPolicy: Qt.TabFocus
-                        tip: view.duplicateMode ? "즐겨찾기를 뺀 항목의 선택 반전 (Ctrl+I)"
-                             : "불러온 사진 중 고르지 않은 것만 선택 (Ctrl+I)"
-                        onClicked: if (view.folder) view.folder.invertSelection()
-                    }
-                    FlatButton {
-                        objectName: "localFolderSelectionClear"
-                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                        text: "선택 해제"
-                        tone: "ghost"
-                        focusPolicy: Qt.TabFocus
-                        onClicked: if (view.folder) view.folder.clearSelection()
-                    }
-                }
-                RowLayout {
-                    id: localSelectionActions
-                    Layout.alignment: Qt.AlignRight
-                    spacing: Theme.gapSmall
-                    FlatButton {
-                        objectName: "localFolderRecycleSelected"
-                        leftPadding: localSelectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                        text: "휴지통으로"
-                        tone: "danger"
-                        focusPolicy: Qt.TabFocus
-                        enabled: !!view.folder && !!view.manager && view.folder.selectedCount > 0 && view.lockReason.length === 0
-                            && !view.manager.mutating
-                        tip: view.lockReason
-                        onClicked: view.manager.prepareDelete(view.folder.selectedKeys)
-                    }
-                }
-            }
+        MediaSelectionBar {
+            prefix: "localFolder"
+            library: view.folder
+            lockReason: view.lockReason
+            canRecycle: !!view.manager && !view.manager.mutating && !lockReason.length
+            onRecycleRequested: view.manager.prepareDelete(library.selectedKeys)
         }
     }
 
@@ -1497,7 +1409,6 @@ Item {
         library: view.folder
         local: true
         onPreviewRequested: previewPopup.open()
-        onNotice: message => view.flashNotice(message)
     }
     // A recent folder off the list. Its record (what LuvBox keeps about it in the app data folder)
     // goes only with the switch on; the folder and its photos are never touched.
@@ -1547,7 +1458,7 @@ Item {
                     Layout.fillWidth: true
                     trailing: true
                     wrap: true
-                    text: "이 폴더의 정리 기록도 지우기 (즐겨찾기·중복 아님)"
+                    text: "‘중복 아님’으로 표시한 기록도 지우기"
                     Accessible.name: text
                 }
             }
@@ -1589,19 +1500,6 @@ Item {
         readonly property string openedKey: view.folder ? view.folder.selectedKey : ""
         readonly property bool shortcutActive: previewPopup.visible && !deleteConfirmation.visible
             && !alikeConfirmation.visible && !view.saveReviewOpen
-        function toggleFavorite() {
-            if (!view.folder || !view.folder.selectedKey)
-                return
-            const note = view.folder.favoriteNotice(view.folder.selectedKey)
-            view.flashNotice(note)
-            if (note && view.folder.status === note) {
-                notice = note
-                noticeKey = openedKey
-            } else {
-                notice = ""
-                noticeKey = ""
-            }
-        }
         function resetScroll() {
             if (localPreviewMetaScroll.contentItem)
                 localPreviewMetaScroll.contentItem.contentY = 0
@@ -1633,11 +1531,6 @@ Item {
             sequence: "Right"
             enabled: previewPopup.shortcutActive && !!view.folder && view.folder.canNext
             onActivated: view.folder.nextItem()
-        }
-        Shortcut {
-            sequence: "F"
-            enabled: previewPopup.shortcutActive && !!view.folder && !!view.folder.selectedKey
-            onActivated: previewPopup.toggleFavorite()
         }
         PreviewShortcuts {
             preview: localPreviewMedia
@@ -1751,15 +1644,6 @@ Item {
                         else
                             view.manager.prepareDelete([view.folder.selectedKey])
                     }
-                }
-                FlatButton {
-                    objectName: "localFolderPreviewFavorite"
-                    text: view.folder && view.folder.selectedIsFavorite ? "★ 즐겨찾기 해제" : "☆ 즐겨찾기"
-                    tone: "chip"
-                    focusPolicy: Qt.TabFocus
-                    chosen: !!view.folder && view.folder.selectedIsFavorite
-                    tip: view.folder && view.folder.selectedIsFavorite ? "즐겨찾기 해제 (F)" : "즐겨찾기 추가 (F)"
-                    onClicked: previewPopup.toggleFavorite()
                 }
             }
             DialogButtons {

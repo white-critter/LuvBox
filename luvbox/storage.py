@@ -714,6 +714,7 @@ def _sanitize_shared_history(path: Path) -> None:
         triggers = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")]
         for name in triggers:
             db.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')
+        db.execute("DROP TABLE IF EXISTS favorites")
         if metadata is not None:
             db.execute("DELETE FROM catalog_meta WHERE key IN "
                        "('allowed_media_roots','ai_feedback_migrated_v2',"
@@ -723,7 +724,7 @@ def _sanitize_shared_history(path: Path) -> None:
 
 
 _RETIRED_ANNOTATIONS = frozenset({
-    "media_tags", "ai_embeddings", "ai_feedback", "ai_tag_feedback", "ai_unreadable",
+    "media_tags", "ai_embeddings", "ai_feedback", "ai_tag_feedback", "ai_unreadable", "favorites",
 })
 
 
@@ -792,7 +793,7 @@ def _columns(db: sqlite3.Connection, table: str) -> list[str]:
 
 
 _HISTORY_MERGE_TABLES = frozenset({
-    "media", "runs", "likes", "favorites", "image_hashes", "missing_choices",
+    "media", "runs", "likes", "image_hashes", "missing_choices",
     "deletion_items", "catalog_meta",
 })
 _COLUMN_TYPES = frozenset({"", "TEXT", "INTEGER", "REAL", "BLOB", "NUMERIC"})
@@ -1122,12 +1123,7 @@ def _merge_history(target: sqlite3.Connection, source: sqlite3.Connection, *, al
             "ON CONFLICT(tweet_id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at "
             "WHERE excluded.content!='' AND (tweets.content='' OR excluded.updated_at>tweets.updated_at)",
             source.execute("SELECT tweet_id,content,updated_at FROM tweets"))
-    if "favorites" in source_tables:
-        _prepare_table(target, source, "favorites")
-        for row in _rows(source, "favorites"):
-            target.execute(
-                "INSERT OR IGNORE INTO favorites(folder_mode,tweet_id,num,media_type,created_at) VALUES (?,?,?,?,?)",
-                (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"], row.get("created_at") or ""))
+    target.execute("DROP TABLE IF EXISTS favorites")
     if "image_hashes" in source_tables:
         _prepare_table(target, source, "image_hashes")
         incoming_hashes = _rows(source, "image_hashes")
@@ -1287,38 +1283,31 @@ def initialize_storage(paths: StoragePaths) -> None:
         account_guard.close()
 
 
-_MEDIA_MARK_ID = ("folder_mode", "tweet_id", "num", "media_type")
-_MOVED_MARK_KEYS = {
-    "favorites": _MEDIA_MARK_ID,
-}
-_MOVED_MARK_COLUMNS = {
-    "favorites": (*_MOVED_MARK_KEYS["favorites"], "created_at"),
-}
-
-
-def _moved_snapshot_edits(database: Path, snapshot: Path | None) -> dict | None:
-    """Return destination mark changes, or None for independently edited records."""
+def _matches_moved_snapshot(database: Path, snapshot: Path | None) -> bool:
+    """True for an unedited copy, ignoring only migrations of retired annotations."""
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
-        tables = _tables(db) - {"sqlite_sequence"}
+        ignored = {"sqlite_sequence"}
+        if database.name == _HISTORY_DB:
+            ignored.add("favorites")
+        tables = _tables(db) - ignored
         if snapshot is not None:
             db.execute("ATTACH DATABASE ? AS baseline", (snapshot.as_uri() + "?mode=ro",))
             baseline_tables = {name for name, in db.execute("SELECT name FROM baseline.sqlite_schema WHERE type='table'")}
-            if baseline_tables - {"sqlite_sequence"} - tables:
-                return None
+            if baseline_tables - ignored - tables:
+                return False
         else:
             baseline_tables = set()
-        edits = {}
         for table in tables:
             # Catalog and archive schema names use plain identifiers.
             if not re.fullmatch(r"[a-z][a-z0-9_]*", table):
-                return None
+                return False
             current = f'SELECT * FROM main."{table}"'
             columns = _columns(db, table)
             if table not in baseline_tables:
                 if db.execute(current + " LIMIT 1").fetchone() is not None:
-                    return None
+                    return False
                 continue
             baseline_columns = [row[1] for row in db.execute(f'PRAGMA baseline.table_info("{table}")')]
             before = f'SELECT * FROM baseline."{table}"'
@@ -1328,7 +1317,7 @@ def _moved_snapshot_edits(database: Path, snapshot: Path | None) -> dict | None:
                 if (table != "tweets" or columns != ["tweet_id", "content", "updated_at"]
                         or baseline_columns not in (["tweet_id", "content", "hashtags", "updated_at"],
                                                     ["tweet_id", "content", "updated_at", "hashtags"])):
-                    return None
+                    return False
                 before = "SELECT tweet_id,content,updated_at FROM baseline.tweets"
             if table == "catalog_meta":
                 # Opening a traveling copy strips former-root approvals; ignore retired settings too.
@@ -1337,63 +1326,34 @@ def _moved_snapshot_edits(database: Path, snapshot: Path | None) -> dict | None:
                 before += meta_filter
                 current += meta_filter
             removed, added = before + " EXCEPT " + current, current + " EXCEPT " + before
-            if table in _MOVED_MARK_COLUMNS:
-                if tuple(columns) != _MOVED_MARK_COLUMNS[table]:
-                    return None
-                key_count = len(_MOVED_MARK_KEYS[table])
-                inserts = db.execute(added).fetchall()
-                inserted_keys = {tuple(row[:key_count]) for row in inserts}
-                deletes = [
-                    tuple(row[:key_count])
-                    for row in db.execute(removed)
-                    if tuple(row[:key_count]) not in inserted_keys
-                ]
-                if deletes or inserts:
-                    edits[table] = (deletes, inserts)
-            elif any(db.execute(difference + " LIMIT 1").fetchone() is not None for difference in (removed, added)):
-                return None
-        return edits
+            if any(db.execute(difference + " LIMIT 1").fetchone() is not None for difference in (removed, added)):
+                return False
+        return True
 
 
-def _moved_destination_edits(source: StoragePaths, destination: StoragePaths) -> dict | None:
+def _can_adopt_destination(source: StoragePaths, destination: StoragePaths) -> bool:
     """Identify a locally opened copy of the old folder that can be replaced."""
     _record_files(destination.record_dir)
     if not destination.record_dir.is_dir():
-        return {}
+        return True
     if any((destination.record_dir / name).exists() for name in (*_OLD_DATABASES.values(), _LEGACY_SYNC)):
-        return None
+        return False
     written = _snapshot_state(source)
     imported = _snapshot_state(destination)
-    changes = {}
     for name in _DATABASES:
         local = destination.record_dir / name
         if not local.is_file():
             continue
         snapshot = _snapshot_source(destination, name)
         if snapshot is not None and (imported.get(name) != written.get(name) or imported.get(name) != _file_state(snapshot)):
-            return None
+            return False
         try:
-            edits = _moved_snapshot_edits(local, snapshot)
+            if not _matches_moved_snapshot(local, snapshot):
+                return False
         except (OSError, sqlite3.Error, ValueError, TypeError):
-            return None
-        if edits is None:
-            return None
-        changes.update(edits)
-    return changes
+            return False
+    return True
 
-
-def _apply_moved_mark_edits(database: Path, edits: dict) -> None:
-    """Apply destination choices while carrying forward the original catalog's edits."""
-    with closing(sqlite3.connect(database, timeout=1)) as db, db:
-        for table, (deletes, inserts) in edits.items():
-            if deletes:
-                predicate = " AND ".join(key + "=?" for key in _MOVED_MARK_KEYS[table])
-                db.executemany(f"DELETE FROM {table} WHERE {predicate}", deletes)
-            if inserts:
-                columns = _MOVED_MARK_COLUMNS[table]
-                names = ",".join(columns)
-                parameters = ",".join("?" for _ in columns)
-                db.executemany(f"INSERT OR REPLACE INTO {table} ({names}) VALUES ({parameters})", inserts)
 
 
 def adopt_moved_folder(source: StoragePaths, destination: StoragePaths) -> int:
@@ -1402,13 +1362,12 @@ def adopt_moved_folder(source: StoragePaths, destination: StoragePaths) -> int:
     The old place is gone, so ``migrate_records`` cannot run. Until 1.10.7 the
     new place simply started from the records copy inside the folder. Its file
     records still named the old place, so every photo showed as "파일 없음"
-    and no save reconnected them, and favourites and "not duplicates"
+    and no save reconnected them. "Not duplicates"
     marks made after the last save stayed behind in this PC's records of the
     old place.
 
     An empty destination or a copy of the original folder's snapshot starts
-    with the original local records and keeps favorite edits made at
-    the new location. Independent records at the new location stay there.
+    with the original local records. Independent records at the new location stay there.
     The copy inside the folder that this PC wrote itself is remembered as seen,
     so that older copy is not merged back over them (another PC's copy is
     merged as usual). Then every file record under the old folder whose file
@@ -1431,11 +1390,9 @@ def adopt_moved_folder(source: StoragePaths, destination: StoragePaths) -> int:
         output_guard.acquire()
         _recover_relocation(destination, protected=True)
         previous = source.record_dir / _HISTORY_DB
-        edits = None
         if (source.record_dir != destination.record_dir and previous.is_file()
-                and not _linked(source.record_dir) and not _linked(previous)):
-            edits = _moved_destination_edits(source, destination)
-        if edits is not None:
+                and not _linked(source.record_dir) and not _linked(previous)
+                and _can_adopt_destination(source, destination)):
             _record_files(source.record_dir)
             destination.record_dir.parent.mkdir(parents=True, exist_ok=True)
             stage = destination.record_dir.parent / (".relocate-" + destination.record_dir.name + "-" + uuid.uuid4().hex)
@@ -1444,8 +1401,6 @@ def adopt_moved_folder(source: StoragePaths, destination: StoragePaths) -> int:
                 current = source.record_dir / name
                 if current.is_file():
                     _backup_database(current, stage / name)    # a checked copy; the original stays
-            if edits:
-                _apply_moved_mark_edits(stage / _HISTORY_DB, edits)
             written = _snapshot_state(source)
             seen = {}
             for name, state in written.items():
@@ -1553,6 +1508,7 @@ def migrate_records(source: StoragePaths, destination: StoragePaths) -> Migratio
         with closing(sqlite3.connect(history_path, timeout=1)) as db:
             db.execute("PRAGMA journal_mode=DELETE")
             with db:
+                db.execute("DROP TABLE IF EXISTS favorites")
                 db.execute("CREATE TABLE IF NOT EXISTS catalog_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
                 db.execute("INSERT OR REPLACE INTO catalog_meta(key,value) VALUES ('allowed_media_roots',?)",
                            (json.dumps(sorted(set(roots)), ensure_ascii=False),))

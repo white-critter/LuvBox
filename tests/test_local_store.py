@@ -2,7 +2,7 @@
 
 The scan is incremental, never enters links, junctions or the app's own data,
 never opens a cloud-only file, keeps what it knew of unchanged files, and keeps
-the star of a file that went away so it comes back with it.
+the identity of a file that went away when it comes back.
 """
 
 import json
@@ -488,14 +488,13 @@ class ScanTests(FolderCase):
         self.assertEqual(store.sync_folder(True)["changed"], 0)
         self.assertEqual(store.row_by_rel("b.jpg")["file_hash"], "new")
 
-    def test_a_file_renamed_only_in_case_keeps_its_star_and_marks(self):
+    def test_a_file_renamed_only_in_case_keeps_its_identity_and_marks(self):
         """Windows sees IMG_01.jpg and img_01.jpg as one file: renaming only the case is no new file."""
         picture(self.folder / "IMG_01.jpg")
         picture(self.folder / "other.jpg", (1, 2, 3))
         store = self.store()
         store.sync_folder(True)
         row = store.row_by_rel("IMG_01.jpg")
-        store.toggle_favorite(row["rowid"])
         store.save_clusters([["IMG_01.jpg", "other.jpg"]], "near")
         store.set_group_distinct("IMG_01.jpg")
         (self.folder / "IMG_01.jpg").rename(self.folder / "temp.jpg")
@@ -504,15 +503,14 @@ class ScanTests(FolderCase):
         self.assertEqual((counts["added"], counts["changed"], counts["gone"], counts["renamed"]), (0, 0, 0, 1))
         self.assertIsNone(store.row_by_rel("IMG_01.jpg"))
         renamed = store.row_by_rel("img_01.jpg")
-        self.assertEqual((renamed["rowid"], renamed["favorite"], renamed["filename"]), (row["rowid"], 1, "img_01.jpg"))
+        self.assertEqual((renamed["rowid"], renamed["filename"]), (row["rowid"], "img_01.jpg"))
         self.assertEqual(store._distinct_sets(), [frozenset({"img_01.jpg", "other.jpg"})])
 
-    def test_a_file_that_went_away_keeps_its_star_until_it_comes_back(self):
+    def test_a_file_that_went_away_recovers_its_identity_when_it_comes_back(self):
         picture(self.folder / "a.jpg")
         store = self.store()
         store.sync_folder(True)
         rowid = store.records(0, 10)[1][0]["rowid"]
-        store.toggle_favorite(rowid)
         moved = self.base / "a.jpg"
         (self.folder / "a.jpg").rename(moved)
         self.assertEqual(store.sync_folder(True)["gone"], 1)
@@ -520,7 +518,7 @@ class ScanTests(FolderCase):
         moved.rename(self.folder / "a.jpg")
         store.sync_folder(True)
         row = store.records(0, 10)[1][0]
-        self.assertEqual((row["rowid"], row["favorite"]), (rowid, 1))
+        self.assertEqual(row["rowid"], rowid)
 
 
 class ListTests(FolderCase):
@@ -540,12 +538,10 @@ class ListTests(FolderCase):
         total, rows = self.s.records(1, 1, order="name")
         self.assertEqual((total, [r["rel_path"] for r in rows]), (3, ["b.jpg"]))
 
-    def test_favorites(self):
-        rowid = self.s.records(0, 10, order="name")[1][0]["rowid"]
-        self.assertTrue(self.s.toggle_favorite(rowid))
-        self.assertEqual(self.listed(self.s, favorite_only=True), ["a.jpg"])
-        self.assertFalse(self.s.toggle_favorite(rowid))
-        self.assertIsNone(self.s.toggle_favorite(10**6))
+    def test_folder_lists_have_no_retired_flags(self):
+        for row in self.s.records(0, 10, order="name")[1]:
+            self.assertNotIn("favorite", row)
+        self.assertFalse(hasattr(self.s, "toggle_favorite"))
 
     def test_paths_never_leave_the_folder(self):
         for bad in ("../x.jpg", "/x.jpg", "", None, "a/../../x.jpg"):
@@ -677,8 +673,8 @@ class DuplicateTests(FolderCase):
     def test_the_duplicate_page_names_the_keeper_and_the_copies(self):
         self.s.save_hashes([("a.jpg", "h1", "0" * 16, ""), ("b.jpg", "h1", "0" * 16, ""), ("c.jpg", "h2", "0" * 16, "")])
         self.s.save_clusters([["a.jpg", "b.jpg", "c.jpg"]], "near")
-        rowid = {row["rel_path"]: row["rowid"] for row in self.s.records(0, 10)[1]}
-        self.s.toggle_favorite(rowid["c.jpg"])                  # a starred photo is the one kept
+        with self.s._write() as db:
+            db.execute("UPDATE local_files SET filesize=filesize+10000 WHERE rel_path='c.jpg'")
         total, rows = self.s.duplicate_page(0, 10)
         self.assertEqual(total, 3)
         shown = [(r["rel_path"], r["cluster_rank"] == 1, r["hash_rank"] > 1) for r in rows]
@@ -704,7 +700,8 @@ class DuplicateTests(FolderCase):
         self.s.save_hashes([("a.jpg", "h1", "0" * 16, ""), ("b.jpg", "h1", "0" * 16, ""),
                             ("c.jpg", "h2", "0" * 16, "")])
         self.s.save_clusters([["a.jpg", "b.jpg", "c.jpg"], ["d.jpg", "e.jpg"]], "near")
-        self.s.toggle_favorite(self.s.row_by_rel("c.jpg")["rowid"])
+        with self.s._write() as db:
+            db.execute("UPDATE local_files SET filesize=filesize+10000 WHERE rel_path='c.jpg'")
 
         selected, keeper = self.s.alike_pair("a.jpg")
         self.assertEqual((selected["rel_path"], keeper["rel_path"]), ("a.jpg", "c.jpg"))

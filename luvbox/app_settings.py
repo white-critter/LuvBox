@@ -60,6 +60,8 @@ def current_search(saved):
     if not isinstance(saved, dict):
         return None
     current = dict(saved)
+    if current.pop("favorites", False) is not False:
+        return None
     if current.pop("tag", "") != "" or current.pop("ai", "") != "":
         return None
     old = current.pop("hashtag", "")
@@ -71,8 +73,8 @@ def current_search(saved):
             return None
     return current
 
-def _upgrade_preferences(values: dict) -> None:
-    """Translate old saved conditions in memory and on the next normal write.
+def _upgrade_preferences(values: dict) -> bool:
+    """Translate old saved conditions and report whether a retired flag was removed.
 
     Keep an ambiguous combination intact until the user replaces or removes
     it. It cannot be applied as a broader search by accident.
@@ -81,16 +83,27 @@ def _upgrade_preferences(values: dict) -> None:
     values.pop("local_folder_share_learning", None)
     groups = values.get("saved_searches")
     if not isinstance(groups, dict):
-        return
-    for searches in groups.values():
+        return False
+    retired = False
+    for scope, searches in list(groups.items()):
         if not isinstance(searches, dict):
             continue
-        for name, saved in searches.items():
-            if not isinstance(saved, dict) or not {"hashtag", "tag", "ai"}.intersection(saved):
+        for name, saved in list(searches.items()):
+            if not isinstance(saved, dict):
                 continue
-            translated = current_search(saved)
-            if translated is not None and isinstance(translated.get("query"), str):
-                searches[name] = translated
+            # Dropping just a true condition would show photos the person
+            # had excluded. Ordinary searches keep every other condition.
+            retired |= "favorites" in saved
+            if saved.pop("favorites", False) is not False:
+                del searches[name]
+                continue
+            if {"hashtag", "tag", "ai"}.intersection(saved):
+                translated = current_search(saved)
+                if translated is not None and isinstance(translated.get("query"), str):
+                    searches[name] = translated
+        if not searches:
+            del groups[scope]
+    return retired
 
 
 class SettingsRepository:
@@ -109,6 +122,13 @@ class SettingsRepository:
         return self.load_with_status()[0]
 
     def update(self, changes: dict) -> dict:
+        return self._update(changes)
+
+    def prune_retired_searches(self):
+        """Only rewrite intact preferences that actually contain a retired filter."""
+        self._update({}, cleanup=True)
+
+    def _update(self, changes: dict, *, cleanup=False) -> dict:
         if not isinstance(changes, dict) or any(not isinstance(key, str) for key in changes):
             raise UserValueError(_SAVE_ERROR)
         target = settings_path()
@@ -121,10 +141,14 @@ class SettingsRepository:
             try:
                 current = load_settings(strict=True)
             except SettingsDamaged:
+                if cleanup:
+                    return {}
                 _keep_damaged(target)
                 current = {}
             values = {**current, **deepcopy(changes)}
-            _upgrade_preferences(values)
+            retired = _upgrade_preferences(values)
+            if cleanup and not retired:
+                return {}
             try:
                 serialized = json.dumps(values, ensure_ascii=False, indent=2, allow_nan=False)
                 target.parent.mkdir(parents=True, exist_ok=True)

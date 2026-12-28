@@ -339,7 +339,7 @@ def check_scene(*, baseline=False, screenshots=None, features=False):
                 window.setProperty("currentScreen", 1)
                 grid = find("galleryGrid")
                 grid.setProperty("currentIndex", 0)
-                for width, height in ((680, 480), (1080, 760), (1600, 1000)):
+                for width, height in ((464, 480), (512, 480), (680, 480), (1080, 760), (1600, 1000)):
                     window.resize(width, height)
                     settle(.1)
                     heading = find("gallerySearchRow")

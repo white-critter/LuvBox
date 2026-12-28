@@ -55,9 +55,9 @@ class NearIdenticalTests(unittest.TestCase):
         image.save(path, **options)
         return path
 
-    def item(self, path, key=None, favorite=False):
+    def item(self, path, key=None):
         return {"key": key or path.stem, "path": path, "file_hash": compute_file_hash(path),
-                "dhash": compute_dhash(path), "filesize": path.stat().st_size, "favorite": favorite}
+                "dhash": compute_dhash(path), "filesize": path.stat().st_size}
 
     def test_the_same_picture_at_another_quality_or_size_matches(self):
         original = _photo(1)
@@ -101,12 +101,12 @@ class NearIdenticalTests(unittest.TestCase):
                     second = self.save("large.png", large)
                     ImageDraw.Draw(large).rectangle((24, 18, 55, 47), fill="white")
                     edited = self.save("edited.png", large)
-        items = [self.item(first, favorite=True), self.item(second), self.item(edited)]
+        items = [self.item(first), self.item(second), self.item(edited)]
         self.assertEqual(cluster_images(items), [])
         self.assertTrue(nearly_identical(pixel_vector(first), pixel_vector(second)))
         self.assertFalse(nearly_identical(pixel_vector(first), pixel_vector(edited)))
         groups = cluster_images(items, near=True)
-        self.assertEqual([[row["key"] for row in group] for group in groups], [["small", "large"]])
+        self.assertEqual([[row["key"] for row in group] for group in groups], [["large", "small"]])
 
     def test_groups_are_identical_files_unless_near_is_asked_for(self):
         original = _photo(3)
@@ -126,9 +126,8 @@ class NearIdenticalTests(unittest.TestCase):
         self.assertEqual([sorted(entry["key"] for entry in group) for group in near],
                          [["first", "smaller", "twin"]])
         self.assertEqual(seen[-1][0], seen[-1][1])
-        # A favorite is kept first, then the larger file.
-        items[2]["favorite"] = True
-        self.assertEqual(cluster_images(items, near=True)[0][0]["key"], "smaller")
+        self.assertEqual(near[0][0]["filesize"], first.stat().st_size)
+        self.assertEqual(near[0][-1]["key"], "smaller")
 
     def test_black_silhouettes_use_the_alpha_channel_and_still_find_real_resizes(self):
         square = Image.new("RGBA", (256, 256))
@@ -316,21 +315,20 @@ class StoredGroupTests(unittest.TestCase):
     def test_the_duplicate_page_keeps_groups_together_with_the_photo_to_keep_first(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             store.regroup_exact_duplicates()
-            store.toggle_favorite("flat", "302", 1, "photo")
             page = store.duplicate_page(0, 10)
             self.assertEqual([(row["tweet_id"], row["cluster_rank"], row["cluster_size"]) for row in page["rows"]],
-                             [("302", 1, 3), ("303", 2, 3), ("301", 3, 3)])
+                             [("303", 1, 3), ("302", 2, 3), ("301", 3, 3)])
             self.assertEqual((page["total"], page["pages"]), (3, 1))
             # A filter that hides the kept photo must not promote a copy.
-            hidden = store.duplicate_page(0, 10, query="303")
-            self.assertEqual([(row["tweet_id"], row["cluster_rank"]) for row in hidden["rows"]], [("303", 2)])
+            hidden = store.duplicate_page(0, 10, query="302")
+            self.assertEqual([(row["tweet_id"], row["cluster_rank"]) for row in hidden["rows"]], [("302", 2)])
             self.assertEqual(store.duplicate_page(0, 2)["pages"], 2)
         repository = self.repository()
         total, rows = repository.read("1", 0, 10)
         self.assertEqual(total, 3)
         self.assertEqual([(row["keeper"], row["group_size"]) for row in rows], [(True, 3), (False, 3), (False, 3)])
         self.assertTrue(all(row["group"] == rows[0]["group"] and row["detail"] for row in rows))
-        self.assertTrue(rows[0]["favorite"])
+        self.assertNotIn("favorite", rows[0])
 
     def test_a_scan_records_which_rule_made_the_groups(self):
         repository = self.repository()

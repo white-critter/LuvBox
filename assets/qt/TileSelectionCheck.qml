@@ -12,7 +12,7 @@ CheckBox {
     padding: 6
     focusPolicy: Qt.NoFocus
     checked: control.checkedState
-    Accessible.name: "사진 선택: " + control.captionText
+    Accessible.name: "항목 선택: " + control.captionText
     HoverHandler {
         cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }

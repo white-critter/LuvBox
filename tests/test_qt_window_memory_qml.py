@@ -394,7 +394,8 @@ def scene(layout="one"):
         # top stays where it is. The free area's top is not 0 and its bottom is not the screen's.
         left = next(screen for screen in application.screens() if screen.name() == "left")
         free = WithTaskbar(left).availableGeometry()
-        window.setGeometry(free.x() + 100, free.y() + 500, 760, lowest)
+        # Leave less room than even the compact form needs. The free area's bottom must win.
+        window.setGeometry(free.x() + 100, free.y() + 600, 760, lowest)
         for _ in range(5):
             application.processEvents()
         if window.screen().name() != "left":
@@ -410,6 +411,17 @@ def scene(layout="one"):
         download.setDetailsEnabled(False)
         pause(400)
         notes["low"]["after_card"] = window.height()
+        # Snapped windows are Windowed too. Showing details must preserve their assigned rectangle.
+        window.setProperty("systemArranged", True)
+        rect = window.geometry()
+        download.setDetailsEnabled(True)
+        wait(lambda: bool(download.currentSavedItem.get("preview_url")), "details after snap")
+        pause(300)
+        assert window.geometry() == rect and not window.property("saveHeightExpanded")
+        download.setDetailsEnabled(False)
+        pause(150)
+        assert window.geometry() == rect
+        window.setProperty("systemArranged", False)
         download._running = False
         taskbar.stop()
         window.property("appController").requestClose()

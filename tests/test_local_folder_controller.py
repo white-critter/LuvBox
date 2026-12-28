@@ -229,7 +229,7 @@ class OpeningTests(FolderControllerCase):
         self.assertEqual(self.controller.folderPath, str(next_folder))
 
     def test_a_recent_folder_can_be_taken_off_the_list_with_or_without_its_record(self):
-        """The record (stars, "not duplicates") goes only when asked, never the open folder's."""
+        """The "not duplicates" record goes only when asked, never the open folder's."""
         from luvbox import local_store
 
         other = self.base / "다른 폴더"
@@ -442,12 +442,11 @@ class DuplicateTests(FolderControllerCase):
     def test_alike_comparison_does_not_read_unrelated_duplicate_groups(self):
         resized = self.folder / "resized.png"
         with Image.open(self.folder / "keep.jpg") as image:
-            image.resize((256, 192)).save(resized)
+            image.resize((32, 24)).save(resized)
         self.open()
         with closing(LocalFolderStore(self.folder)) as store:
             store.save_hashes([("keep.jpg", "h1", "0" * 16, ""), ("resized.png", "h2", "0" * 16, "")])
             store.save_clusters([["keep.jpg", "resized.png"]], "near")
-            store.toggle_favorite(store.row_by_rel("keep.jpg")["rowid"])
         self.controller.setDuplicateOnly(True)
         self.settle()
         key = next(row["key"] for row in self.controller.model._rows if row["caption"] == resized.name)
@@ -518,44 +517,30 @@ class DuplicateTests(FolderControllerCase):
             self.assertEqual({call.args[0].name for call in digest.call_args_list}, {"other.png", "later.png"})
             self.assertEqual(digest.call_count, 2)
 
-    def test_starred_copies_are_not_suggested_and_newly_starred_picks_are_released(self):
-        from luvbox.qt_library import _format_size
-
+    def test_general_selection_and_copy_selection_have_distinct_scopes(self):
         shutil.copyfile(self.folder / "keep.jpg", self.folder / "extra.jpg")
         self.open()
-        for row in list(self.controller.model._rows):
-            if row["caption"] in {"keep.jpg", "extra.jpg"}:
-                self.assertTrue(self.controller.toggleFavorite(row["key"]))
         self.assertTrue(self.controller.scanDuplicates(False))
         self.wait(lambda: not self.controller.filesLocked and self.controller.duplicateCount == 3, "scan")
         self.controller.setDuplicateOnly(True)
         self.settle()
         items = self.controller.duplicateGroups[0]["items"]
-        self.assertEqual(sum(item["favorite"] for item in items), 2)
-        unstarred = next(item for item in items if not item["favorite"])
-        self.assertEqual(unstarred["caption"], "copy.jpg")
-        self.assertIn("사본 1장", self.controller.duplicateSummary)
-        self.assertIn("즐겨찾기 1장 제외", self.controller.duplicateSummary)
-        self.assertIn(_format_size((self.folder / "copy.jpg").stat().st_size), self.controller.duplicateSummary)
+        self.assertTrue(items[0]["keeper"])
+        self.assertEqual(items[0]["caption"], "copy.jpg")
+        self.assertTrue(all("favorite" not in item for item in items))
+        keys = [row["key"] for row in items]
         self.controller.selectLoaded()
-        self.assertEqual(self.controller.selectedKeys, [unstarred["key"]])
-        self.assertIn("즐겨찾기 2개는 제외", self.controller.status)
+        self.assertCountEqual(self.controller.selectedKeys, keys)
         self.controller.invertSelection()
         self.assertEqual(self.controller.selectedKeys, [])
         self.controller.invertSelection()
-        self.assertEqual(self.controller.selectedKeys, [unstarred["key"]])
+        self.assertCountEqual(self.controller.selectedKeys, keys)
         self.controller.clearSelection()
-        self.assertEqual(self.controller.addToSelection([item["key"] for item in items]), 1)
-        self.assertEqual(self.controller.selectedKeys, [unstarred["key"]])
+        self.assertEqual(self.controller.addToSelection(keys), 2)
+        self.assertCountEqual(self.controller.selectedKeys, keys[1:])
         self.controller.clearSelection()
-        self.assertEqual(self.controller.selectDuplicateCopies(), 1)
-        self.assertEqual(self.controller.selectedKeys, [unstarred["key"]])
-        self.assertTrue(self.controller.toggleFavorite(unstarred["key"]))
-        self.settle()
-        self.assertEqual(self.controller.selectedKeys, [])
-        self.assertEqual(self.controller.selectDuplicateCopies(), 0)
-        self.assertIn("즐겨찾기 2장 제외", self.controller.duplicateSummary)
-        self.assertNotIn("사본", self.controller.duplicateSummary)
+        self.assertEqual(self.controller.selectDuplicateCopies(), 2)
+        self.assertCountEqual(self.controller.selectedKeys, keys[1:])
 
     def test_both_copy_buttons_release_a_new_keeper_but_manual_picks_are_identified(self):
         self.open()
@@ -566,10 +551,9 @@ class DuplicateTests(FolderControllerCase):
         self.settle()
         for action in ("all", "group", "manual"):
             with self.subTest(action=action):
-                self.assertTrue(folder.toggleFavorite(folder.duplicateGroups[0]["items"][1]["key"]))
-                self.settle()
-                star, copy = folder.duplicateGroups[0]["items"]
-                self.assertTrue(star["favorite"] and copy["copy"])
+                folder.clearSelection()
+                keeper, copy = folder.duplicateGroups[0]["items"]
+                self.assertTrue(keeper["keeper"] and copy["copy"])
                 if action == "all":
                     folder.selectDuplicateCopies()
                 else:
@@ -578,7 +562,10 @@ class DuplicateTests(FolderControllerCase):
                     folder.toggleSelection(copy["key"])
                     folder.toggleSelection(copy["key"])
                 self.assertEqual(folder.selectedKeys, [copy["key"]])
-                self.assertFalse(folder.toggleFavorite(star["key"]))
+                # A refreshed catalog can change the proposed keeper.
+                with LocalFolderStore(self.folder) as store, store._write() as db:
+                    db.execute("UPDATE local_files SET filesize=filesize+10 WHERE rel_path=?", (copy["caption"],))
+                folder._duplicate_marks_changed("")
                 self.settle()
                 keeper = folder.duplicateGroups[0]["items"][0]
                 self.assertEqual(keeper["caption"], copy["caption"])
@@ -595,6 +582,29 @@ class DuplicateTests(FolderControllerCase):
                     self.assertIn("‘남김’으로 표시된 사진 1장", manager.deleteSummary)
                     manager.cancelDelete()
         self.assertEqual(list(self.bin.iterdir()), [])
+
+    def test_confirmation_distinguishes_equal_names_and_never_discloses_the_root(self):
+        from luvbox.qt_management import _confirmation_name
+
+        for folder in ("겨울", "여름"):
+            picture(self.folder / folder / "첫날.jpg")
+        before = files_under(self.folder)
+        self.open()
+        management = LocalManagementController(self.controller)
+        self.addCleanup(lambda: (management.shutdown(), self.wait(lambda: not management._worker.is_alive())))
+        keys = [row["key"] for row in self.controller.model._rows if row["caption"].endswith("첫날.jpg")]
+        self.assertEqual(len(keys), 2)
+        management.prepareDelete(keys)
+        self.wait(lambda: management.deleteConfirmationPending or management.error)
+        self.assertEqual(management.deleteCount, 2)
+        for folder in ("겨울", "여름"):
+            self.assertIn(folder + "  ›  첫날.jpg", management.deleteSummary)
+        self.assertNotIn(str(self.folder), management.deleteSummary)
+        management.cancelDelete()
+        self.assertEqual(files_under(self.folder), before)
+        for bad in (r"C:\Users\example\첫날.jpg", "../밖/첫날.jpg", r"\\server\share\첫날.jpg",
+                    "뒤섞인/다른이름.jpg", "줄바꿈\n/첫날.jpg", "D:folder/첫날.jpg"):
+            self.assertEqual(_confirmation_name({"filename": "첫날.jpg", "rel_path": bad}), "첫날.jpg")
 
     def test_copies_are_found_chosen_and_recycled_and_one_file_stays(self):
         self.open()

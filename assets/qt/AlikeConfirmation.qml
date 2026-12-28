@@ -131,13 +131,6 @@ FlatDialog {
                 color: Theme.text
                 elide: Text.ElideRight
             }
-            Label {
-                visible: !!side.photo.favorite
-                opacity: dialog.released ? 0 : 1
-                text: "★"
-                color: Theme.notice
-                font.pixelSize: Theme.fontSection
-            }
         }
         Rectangle {
             Layout.fillWidth: true

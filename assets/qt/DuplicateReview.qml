@@ -25,7 +25,10 @@ Item {
     property bool workBusy: !!app && app.busy
     // While the list is read again after a change, the cards on screen are the earlier ones.
     readonly property bool settling: !!library && library.duplicatesSettling
-    readonly property int tileHeight: Math.round(tileWidth * 0.75) + 78
+    // Keep the original and a copy side by side at a half-screen width.
+    readonly property int fittedWidth: tileWidth === 240 && width >= 380
+        ? Math.min(tileWidth, Math.floor((width - 46) / 2)) : tileWidth
+    readonly property int tileHeight: Math.round(fittedWidth * 0.75) + 78
     readonly property size thumbSourceSize: Qt.size(Math.max(1, tileWidth - 16),
         Math.max(1, Math.round(tileWidth * 0.75) - 16))
     // The photo the last single click was on, and whether it was picked before that click:
@@ -114,13 +117,13 @@ Item {
             readonly property var copies: {
                 const keys = []
                 for (let i = 0; i < items.length; i++) {
-                    if (items[i].copy && !items[i].favorite && !items[i].missing)
+                    if (items[i].copy && !items[i].missing)
                         keys.push(items[i].key)
                 }
                 return keys
             }
             readonly property bool hasCopies: items.some(item => item.copy)
-            readonly property bool protectsFavorite: items.some(item => item.copy && item.favorite)
+            readonly property bool hasSimilar: items.some(item => !item.keeper && !item.copy)
             // The photos of this card the person picked.
             readonly property var chosenKeys: {
                 const revision = review.library ? review.library.selectionRevision : -1
@@ -157,12 +160,18 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    spacing: card.width < 510 ? Theme.gapTiny : Theme.gapSmall
                     Label {
                         objectName: "duplicateGroupTitle"
                         Layout.fillWidth: true
-                        text: "묶음 " + card.number + (card.hasCopies ? " · 같은 사진 " : " · 비슷한 사진 ")
+                        readonly property string summary: "묶음 " + card.number
+                            + (card.hasSimilar ? (card.hasCopies ? " · 같은 사진과 비슷한 사진 " : " · 비슷한 사진 ") : " · 같은 사진 ")
                             + card.size + "장" + (card.items.length < card.size ? " (" + card.items.length + "장 표시)" : "")
+                        text: card.width < 510 && card.chosenKeys.length ? "묶음 " + card.number + " · " + card.size + "장" : summary
+                        Accessible.name: summary
+                        HoverHandler { id: titleHover }
+                        ToolTip.visible: titleHover.hovered && (truncated || text !== summary)
+                        ToolTip.text: summary
                         font.bold: true
                         font.pixelSize: Theme.fontSection
                         color: Theme.text
@@ -178,6 +187,7 @@ Item {
                         // pressed it again, also after the card had scrolled away or the view closed.
                         focusPolicy: Qt.TabFocus
                         visible: card.chosenKeys.length > 0 && card.chosenKeys.length < card.size
+                        leftPadding: card.width < 510 ? 6 : 12
                         text: "선택한 " + card.chosenKeys.length + "장만 중복 아님"
                         enabled: !!review.library && !review.library.copiesLocked && !review.settling
                         tip: "선택한 사진만 묶음에서 빼기"
@@ -192,6 +202,7 @@ Item {
                         compact: true
                         tone: "ghost"
                         focusPolicy: Qt.TabFocus
+                        leftPadding: card.width < 510 ? 6 : 12
                         text: "중복 아님"
                         enabled: !!review.library && !review.library.copiesLocked && !review.settling && card.items.length > 0
                         tip: "묶음 전체를 중복에서 빼기"
@@ -204,10 +215,10 @@ Item {
                         objectName: "duplicateGroupSelect"
                         compact: true
                         focusPolicy: Qt.TabFocus
+                        leftPadding: card.width < 510 ? 6 : 12
                         text: card.copiesSelected ? "선택 해제" : "사본 " + card.copies.length + "장 선택"
                         enabled: card.copies.length > 0 && !!review.library && !review.library.copiesLocked && !review.settling
-                        tip: card.protectsFavorite ? "즐겨찾기에 있는 사본은 제외합니다"
-                            : card.copies.length === 0 ? "선택할 사본이 없습니다. 비슷한 사진은 ‘비교’로 확인하세요" : ""
+                        tip: card.copies.length === 0 ? "선택할 사본이 없습니다. 비슷한 사진은 ‘비교’로 확인하세요" : ""
                         Accessible.name: "묶음 " + card.number + " " + text
                         onActiveFocusChanged: if (activeFocus) list.revealFocus(selectCopies)
                         onClicked: {
@@ -223,22 +234,20 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
                     Repeater {
-                        // One tile per place in the group. A list read again (after every "중복 아님",
-                        // favourite or move) then changes what a tile shows instead of making every
-                        // tile anew, which emptied all pictures for a moment.
+                        // Keep the tiles when a group is refreshed to avoid a flash of empty pictures.
                         model: card.items.length
                         delegate: Rectangle {
                             id: tile
                             required property int index
                             readonly property var modelData: card.items[index]
                                 || ({ key: "", caption: "", detail: "", thumbUrl: "", keeper: false, copy: false,
-                                      favorite: false, missing: true })
+                                      missing: true })
                             objectName: "duplicateTile"
                             readonly property bool chosen: {
                                 const revision = review.library ? review.library.selectionRevision : -1
                                 return revision >= 0 && review.library.isSelected(tile.modelData.key)
                             }
-                            width: review.tileWidth
+                            width: review.fittedWidth
                             height: review.tileHeight
                             radius: Theme.radiusCard
                             activeFocusOnTab: true
@@ -249,21 +258,13 @@ Item {
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: (tile.modelData.keeper ? "남길 사진 " : tile.modelData.copy ? "사본 " : "비슷한 사진 ")
                                 + tile.modelData.caption
-                            Accessible.description: (roleBadge.tip ? roleBadge.tip + " " : "")
-                                + favoriteAction.Accessible.name + " (F)"
+                            Accessible.description: roleBadge.tip
                             Accessible.checkable: true
                             Accessible.checked: chosen
                             // Picked without a mouse too: a screen reader toggles or presses the tile.
                             Accessible.onToggleAction: tileMouse.pick()
                             Accessible.onPressAction: tileMouse.pick()
                             onActiveFocusChanged: if (activeFocus) list.revealFocus(tile)
-                            Keys.onPressed: event => {
-                                if (event.key === Qt.Key_F && event.modifiers === Qt.NoModifier && favoriteAction.enabled) {
-                                    event.accepted = true
-                                    if (!event.isAutoRepeat)
-                                        review.library.toggleFavorite(tile.modelData.key)
-                                }
-                            }
                             Keys.onSpacePressed: event => {
                                 tileMouse.pick()
                                 event.accepted = true
@@ -287,7 +288,7 @@ Item {
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.margins: 8
-                                height: Math.round(review.tileWidth * 0.75) - 16
+                                height: Math.round(review.fittedWidth * 0.75) - 16
                                 source: tile.modelData.missing ? "" : tile.modelData.thumbUrl
                                 sourceSize: review.thumbSourceSize
                                 asynchronous: true
@@ -308,9 +309,7 @@ Item {
                                 id: roleBadge
                                 objectName: "duplicateRole"
                                 // Only a photo that is neither kept nor a copy says more: why it is not offered.
-                                readonly property string tip: tile.modelData.copy && tile.modelData.favorite
-                                    ? "즐겨찾기에 있는 사본입니다. 일괄 선택에서 제외합니다."
-                                    : tile.modelData.keeper || tile.modelData.copy ? ""
+                                readonly property string tip: tile.modelData.keeper || tile.modelData.copy ? ""
                                     : "작은 글씨나 무늬가 다를 수 있습니다. ‘비교’에서 확인하세요."
                                 anchors.left: parent.left
                                 anchors.top: parent.top
@@ -319,7 +318,7 @@ Item {
                                 height: 22
                                 radius: height / 2
                                 color: tile.modelData.keeper ? Theme.keepFill
-                                    : tile.modelData.copy ? (tile.modelData.favorite ? Theme.keepFill : Theme.accent) : Theme.alikeFill
+                                    : tile.modelData.copy ? Theme.accent : Theme.alikeFill
                                 ToolTip.visible: roleHover.hovered && tip.length > 0
                                 ToolTip.delay: 500
                                 ToolTip.text: tip
@@ -328,16 +327,16 @@ Item {
                                     objectName: "duplicateRoleLabel"
                                     anchors.centerIn: parent
                                     text: tile.modelData.keeper ? "남김" : tile.modelData.copy
-                                        ? (tile.modelData.favorite ? "즐겨찾기" : "사본") : "비슷함"
+                                        ? "사본" : "비슷함"
                                     font.pixelSize: Theme.fontTiny
                                     font.bold: true
                                     color: "white"
                                 }
                             }
                             Rectangle {
-                                anchors.right: favoriteAction.left
-                                anchors.verticalCenter: favoriteAction.verticalCenter
-                                anchors.rightMargin: Theme.gapTiny
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 8
                                 width: 22
                                 height: 22
                                 radius: Theme.radiusSmall
@@ -402,17 +401,6 @@ Item {
                                     if (!review.settling)
                                         review.previewRequested(key)
                                 }
-                            }
-                            TileFavorite {
-                                id: favoriteAction
-                                objectName: "duplicateFavorite"
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.margins: Theme.gapTiny
-                                favorite: !!tile.modelData.favorite
-                                highlighted: tile.activeFocus || tileMouse.containsMouse
-                                enabled: !!review.library && !review.settling && !review.library.filesLocked
-                                onClicked: review.library.toggleFavorite(tile.modelData.key)
                             }
                             // The pointer on the badge of a similar photo. The tile's mouse area takes the hover
                             // from what lies under it, so this sits above it. It takes no clicks: they still pick

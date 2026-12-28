@@ -5,7 +5,7 @@ Each part drives the real MainWindow.qml with real controllers on generated phot
 duplicates  the duplicate view's buttons do not keep the keys after a click, the hidden grid takes
             no keys while the duplicate view shows, and "사본 일괄 선택" does nothing outside it
 escape      Esc that clears the highlight makes the library forget the photo too, so the next page
-            does not bring the highlight and the scroll position back, and F stars nothing
+            does not bring the highlight and the scroll position back
 titlebar    통계 opened with the mouse and closed leaves the keys with the photos
 resize      a new thumbnail size does not highlight the first tile when none was highlighted
 savecard    with "자세히 보기" on, the window only grows while files are saved and returns to its
@@ -273,10 +273,12 @@ def scene(part):
             shortcut(Qt.Key.Key_Escape)
             wait(lambda: library.selectedKey == "", "the library forgot the photo")
             assert grid.property("currentIndex") == -1 and library.selectedIndex == -1
-            # F has no photo to star now.
+            # Retired single-letter shortcuts must not change the selection or filters.
+            shortcut(Qt.Key.Key_B)
             shortcut(Qt.Key.Key_F)
             settle(200)
-            assert not any(row["favorite"] for row in model._rows)
+            assert not any("favorite" in row for row in model._rows)
+            assert not library.selectedKey and not library.filterSummary
             # Scrolling to the end of what is loaded reads the next page; the place stays.
             origin = grid.property("originY")
             loaded = model.count

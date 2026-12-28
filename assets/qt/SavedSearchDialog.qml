@@ -3,12 +3,14 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-FlatDialog {
+WorkspacePage {
     id: dialog
     objectName: "savedSearchDialog"
     property var app: null
     property var review: ({})
+    signal searchApplied()
     property string confirmation: ""
+    readonly property bool confirmationOpen: confirmEdit.visible
     property string notice: ""
     property string current: ""
     readonly property bool deleting: confirmation === "delete"
@@ -16,9 +18,8 @@ FlatDialog {
     readonly property bool editable: !!app && !app.busy
     readonly property bool scoped: !!app && app.library.showingResult
     title: managing ? "검색 관리" : "내 검색"
-    subtitle: managing ? review.name || "" : "이 보관함의 검색입니다. 최근 기간은 열 때마다 오늘에 맞춰집니다."
-    preferredWidth: 610
-    height: Math.min(490, parent ? parent.height - 24 : 490)
+    subtitle: managing ? review.name || "" : "자주 쓰는 갤러리 검색 조건을 저장하세요. 최근 기간은 열 때마다 오늘을 기준으로 계산해요."
+    preferredWidth: 780
 
     function list() {
         review = ({})
@@ -26,7 +27,10 @@ FlatDialog {
         notice = ""
         current = app ? app.searchSummary("") : ""
         searchName.clearText()
-        if (!scoped) searchName.forceActiveFocus()
+        if (scoped)
+            savedList.forceActiveFocus()
+        else
+            searchName.forceActiveFocus()
     }
     function manage(name) {
         const snapshot = app.reviewSearch(name)
@@ -51,11 +55,26 @@ FlatDialog {
         }
     }
     onOpened: list()
-    footer: DialogButtons {
-        FlatButton {
-            text: dialog.managing ? "목록으로" : "닫기"
-            onClicked: dialog.managing ? dialog.list() : dialog.close()
-        }
+    onClosed: {
+        confirmEdit.close()
+        confirmation = ""
+        review = ({})
+    }
+    ConfirmChange {
+        id: confirmEdit
+        objectName: "searchConfirmation"
+        parent: dialog.navigator ? dialog.navigator.popupParent : dialog.parent
+        title: dialog.deleting ? "저장한 검색을 삭제할까요?" : "검색 조건을 바꿀까요?"
+        message: (dialog.review.name || "") + "\n" + (dialog.deleting
+            ? "검색 조건만 삭제합니다. 저장한 파일은 그대로 남습니다."
+            : "이름을 유지하고 현재 갤러리 조건으로 바꿉니다.")
+        destructive: dialog.deleting
+        ready: dialog.editable && dialog.managing && (dialog.deleting || !!dialog.review.canReplace)
+        actionName: "confirmSearchEdit"
+        cancelName: "cancelSearchEdit"
+        actionText: dialog.deleting ? "삭제" : "변경"
+        onAccepted: dialog.change(dialog.confirmation, "")
+        onClosed: dialog.confirmation = ""
     }
     contentItem: ColumnLayout {
         spacing: Theme.gapSmall
@@ -63,7 +82,7 @@ FlatDialog {
             Layout.fillWidth: true
             visible: !dialog.managing
             text: dialog.current
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             color: Theme.textMuted
         }
@@ -120,7 +139,7 @@ FlatDialog {
                     tip: dialog.app ? dialog.app.searchSummary(savedRow.modelData) : ""
                     onClicked: {
                         if (dialog.app.openSearch(savedRow.modelData))
-                            dialog.close()
+                            dialog.searchApplied()
                         else
                             dialog.notice = "조건을 적용할 수 없습니다. 계정과 검색 조건을 확인해 주세요."
                     }
@@ -201,12 +220,10 @@ FlatDialog {
         Label {
             Layout.fillWidth: true
             visible: text.length > 0
-            text: dialog.notice || (dialog.confirmation === "replace" ? "저장한 조건을 현재 조건으로 바꿀까요? 이름은 유지됩니다."
-                  : dialog.deleting ? "이 검색을 삭제할까요? 사진은 그대로 남습니다."
-                  : dialog.app && dialog.app.searchError ? dialog.app.searchError : "")
+            text: dialog.notice || (dialog.app && dialog.app.searchError ? dialog.app.searchError : "")
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
-            color: dialog.confirmation ? Theme.text : Theme.notice
+            color: Theme.notice
         }
         RowLayout {
             Layout.fillWidth: true
@@ -215,32 +232,16 @@ FlatDialog {
                 objectName: "deleteSearch"
                 text: "삭제"
                 tone: "danger"
-                visible: !dialog.confirmation
                 enabled: dialog.editable
-                onClicked: { dialog.notice = ""; dialog.confirmation = "delete" }
+                onClicked: { dialog.notice = ""; dialog.confirmation = "delete"; confirmEdit.open() }
             }
             Item { Layout.fillWidth: true }
             FlatButton {
                 objectName: "replaceSearch"
-                visible: !dialog.confirmation
                 text: "현재 조건으로 변경"
                 enabled: dialog.editable && !!dialog.review.canReplace
                 tip: enabled ? "저장한 검색을 현재 갤러리 조건으로 바꿉니다." : "저장할 수 있는 새 조건이 없습니다."
-                onClicked: { dialog.notice = ""; dialog.confirmation = "replace" }
-            }
-            FlatButton {
-                objectName: "cancelSearchEdit"
-                text: "취소"
-                visible: !!dialog.confirmation
-                onClicked: dialog.confirmation = ""
-            }
-            FlatButton {
-                objectName: "confirmSearchEdit"
-                visible: !!dialog.confirmation
-                enabled: dialog.editable
-                text: dialog.deleting ? "삭제 확인" : "변경 확인"
-                tone: dialog.deleting ? "danger" : "primary"
-                onClicked: dialog.change(dialog.confirmation, "")
+                onClicked: { dialog.notice = ""; dialog.confirmation = "replace"; confirmEdit.open() }
             }
         }
     }

@@ -6,6 +6,8 @@ import QtQuick
 Item {
     id: host
     property int spacing: Theme.gapSmall
+    // Reserve room for an action at the end of the first line only.
+    property real firstRowInset: 0
     property real laidHeight: 0
     // Children end at the right edge instead of starting at the left.
     property bool alignRight: false
@@ -16,7 +18,7 @@ Item {
         const rows = []
         let row = []
         let x = 0
-        const limit = width
+        let limit = width - firstRowInset
         for (let index = 0; index < children.length; index++) {
             const child = children[index]
             if (!child || !child.visible || child.width < 1 || child.height < 1)
@@ -24,6 +26,7 @@ Item {
             if (row.length > 0 && x + child.width > limit) {
                 rows.push(row)
                 row = []
+                limit = width
                 x = 0
             }
             row.push(child)
@@ -39,7 +42,8 @@ Item {
                 rowHeight = Math.max(rowHeight, child.height)
                 used += child.width + spacing
             }
-            let left = alignRight ? Math.max(0, limit - used) : 0
+            const right = line === 0 ? width - firstRowInset : width
+            let left = alignRight ? Math.max(0, right - used) : 0
             for (const child of rows[line]) {
                 child.x = left
                 child.y = y + (rowHeight - child.height) / 2
@@ -65,6 +69,7 @@ Item {
     function later() { Qt.callLater(layout) }
 
     onWidthChanged: layout()
+    onFirstRowInsetChanged: later()
     onVisibleChanged: later()
     onAlignRightChanged: later()
     Component.onCompleted: {

@@ -617,8 +617,7 @@ def cluster_images(items: Sequence[dict], *, near: bool = False, vector_for=pixe
             priority.sort(key=lambda i: valid[i]["ident"][1:3], reverse=True)
         elif all("filesize" in item for item in valid):
             priority.sort(key=lambda i: str(valid[i]["key"]))
-        priority.sort(key=lambda i: (bool(valid[i].get("favorite")), valid[i].get("filesize") or 0),
-                      reverse=True)
+        priority.sort(key=lambda i: valid[i].get("filesize") or 0, reverse=True)
         hashes = []
         representatives = []
         seen_roots = set()
@@ -672,8 +671,7 @@ def cluster_images(items: Sequence[dict], *, near: bool = False, vector_for=pixe
         group = grouped[root]
         if len(group) >= 2:
             if not near:
-                group.sort(key=lambda entry: (bool(entry.get("favorite")), entry.get("filesize") or 0,
-                                              str(entry.get("key") or "")), reverse=True)
+                group.sort(key=lambda entry: (entry.get("filesize") or 0, str(entry.get("key") or "")), reverse=True)
             groups.append(group)
     return groups
 
@@ -804,7 +802,7 @@ def cluster_duplicates(items: Sequence[dict], max_distance: int = 6, *, check_ca
     - 'dhash': 16-hex perceptual hash (optional)
 
     Returns list of groups where each group has >= 2 items, sorted so the first
-    item in each group is the preferred primary copy (favorited, then largest).
+    item in each group is the preferred primary copy (largest first).
     """
     if type(max_distance) is not int or not 0 <= max_distance <= 64:
         raise ValueError("max_distance must be an integer between 0 and 64")
@@ -909,7 +907,7 @@ def cluster_duplicates(items: Sequence[dict], max_distance: int = 6, *, check_ca
     for group in clusters_by_root.values():
         if len(group) >= 2:
             # Break ties deterministically in ascending layout/type/path order
-            # before applying the descending favorite/size/tweet_id/num sort.
+            # before applying the descending size/tweet_id/num sort.
             group.sort(
                 key=lambda x: (
                     str(x.get("folder_mode") or ""),
@@ -919,7 +917,6 @@ def cluster_duplicates(items: Sequence[dict], max_distance: int = 6, *, check_ca
             )
             group.sort(
                 key=lambda x: (
-                    bool(x.get("favorite")),
                     x.get("filesize") or 0,
                     str(x.get("tweet_id") or ("" if x.get("rel_path") else (x.get("key") or ""))),
                     int(x.get("num") or 0),

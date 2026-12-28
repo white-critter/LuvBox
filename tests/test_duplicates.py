@@ -164,8 +164,8 @@ class DuplicateTests(unittest.TestCase):
         self.assertEqual(self.store.duplicate_counts(), 0)
         self.assertEqual(self.store.record_page(0, 10, "all", "", duplicate_only=True)["total"], 0)
 
-    def test_three_copies_and_favorite_kept_first(self):
-        paths = resolve_storage(self.root / "FavDup", "offline")
+    def test_three_equal_copies_keep_newest_id_first(self):
+        paths = resolve_storage(self.root / "Triple", "offline")
         with closing(HistoryStore.for_storage(paths)) as store:
             p1 = paths.output_dir / "user_401_1.jpg"
             p2 = paths.output_dir / "user_402_1.jpg"
@@ -177,8 +177,6 @@ class DuplicateTests(unittest.TestCase):
             store.record_media("flat", {"tweet_id": "401", "num": 1, "type": "photo", "author": "user"}, p1)
             store.record_media("flat", {"tweet_id": "402", "num": 1, "type": "photo", "author": "user"}, p2)
             store.record_media("flat", {"tweet_id": "403", "num": 1, "type": "photo", "author": "user"}, p3)
-            # Mark 402 as favorite -> 402 must be kept, 401 and 403 selected as duplicate copies
-            store.toggle_favorite("flat", "402", 1, "photo")
 
         repo = LibraryRepository()
         repo.provider = self
@@ -187,7 +185,7 @@ class DuplicateTests(unittest.TestCase):
         self.assertEqual(repo.scan_duplicates(1), 3)
         copy_keys = repo.duplicate_copy_keys(1)
         self.assertEqual(len(copy_keys), 2)
-        self.assertTrue(all("402" not in k for k in copy_keys))
+        self.assertEqual({key.split("_")[2] for key in copy_keys}, {"401", "402"})
 
     def test_photo_records_for_scan_and_chunked_save(self):
         p1 = self.create_image("s_501_1.jpg", "red")
@@ -382,15 +380,13 @@ class DuplicateTests(unittest.TestCase):
             {"key": "k_2", "dhash": "0000000000000001", "filesize": 100, "favorite": False, "tweet_id": "200", "num": 1},
             {"key": "k_3", "dhash": "0000000000000001", "filesize": 100, "favorite": True, "tweet_id": "050", "num": 1},
         ]
-        # Favorited item must be first; then higher tweet_id among identical size/fav
+        # A mark in a legacy input row cannot alter the deterministic order.
         clusters = cluster_duplicates(items, max_distance=1)
         self.assertEqual(len(clusters), 1)
         group = clusters[0]
-        self.assertEqual(group[0]["key"], "k_3")
-        self.assertEqual(group[1]["key"], "k_2")
-        self.assertEqual(group[2]["key"], "k_1")
+        self.assertEqual([item["key"] for item in group], ["k_2", "k_1", "k_3"])
 
-    def test_duplicate_copy_identities_left_join_preserves_favorites(self):
+    def test_duplicate_copy_identities_preserve_the_larger_file(self):
         p1 = self.create_image("c1.jpg", "blue")
         p2 = self.create_image("c2.jpg", "blue")
         self.store.record_media("flat", {"tweet_id": "301", "num": 1, "type": "photo"}, p1)
@@ -401,10 +397,8 @@ class DuplicateTests(unittest.TestCase):
             ("flat", "302", 1, "photo", 2000, "h1", h1),
         ])
         self.store.save_clusters([[("flat", "301", 1, "photo"), ("flat", "302", 1, "photo")]])
-        # 301 is smaller (1000 vs 2000), but if favorited, it must be kept as primary copy
-        self.store.toggle_favorite("flat", "301", 1, "photo")
         copies = self.store.duplicate_copy_identities()
-        self.assertEqual(copies, [("flat", "302", 1, "photo")])
+        self.assertEqual(copies, [("flat", "301", 1, "photo")])
 
     def test_overview_includes_duplicate_count(self):
         paths = resolve_storage(self.root / "LikesOverview", "offline")

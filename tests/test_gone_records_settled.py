@@ -51,7 +51,6 @@ class GoneRecords(unittest.TestCase):
             # Here under one name; another record names a file that never came.
             self.record(store, "author", "401", "writer_401_1.gif", GIF)
             self.record(store, "flat", "401", "writer_401_gif_1.gif", GIF)
-            self.assertTrue(store.toggle_favorite("flat", "401", 1, GIF))
             self.record(store, "flat", "501", "writer_501_1.jpg")              # deleted in Explorer, undecided
             self.record(store, "flat", "601", "writer_601_1.jpg")              # excluded once, but the file is here
             # Two real copies of one photo.
@@ -64,7 +63,6 @@ class GoneRecords(unittest.TestCase):
             # and holds what the person set on the photo.
             self.record(store, "author", "901", "writer_901_1.jpg")
             self.record(store, "flat", "901", "other_901_1.jpg")
-            self.assertTrue(store.toggle_favorite("flat", "901", 1, PHOTO))
             # Saved under all three layouts; one file is left.
             self.record(store, "author", "951", "writer_951_1.jpg")
             self.record(store, "flat", "951", "flat_951_1.jpg")
@@ -147,7 +145,7 @@ class GoneRecords(unittest.TestCase):
             row = self.row(store, "flat", "401")
             self.assertEqual((row["path"], row["last_path"]), ("", str(self.files[("flat", "401")])))
             self.assertEqual(tuple(self.row(store, "author", "401")), kept)
-            self.assertTrue(store.is_favorite("author", "401", 1, GIF))
+            self.assertEqual(row["media_type"], GIF)
 
     def test_an_excluded_photo_that_is_here_keeps_what_was_set_on_the_record_put_away(self):
         with self.store() as store:
@@ -156,7 +154,7 @@ class GoneRecords(unittest.TestCase):
             row = self.row(store, "flat", "901")
             self.assertEqual((row["path"], row["last_path"]), ("", str(self.files[("flat", "901")])))
             self.assertEqual(tuple(self.row(store, "author", "901")), kept)
-            self.assertTrue(store.is_favorite("author", "901", 1, PHOTO))
+            self.assertEqual(row["media_type"], PHOTO)
 
     def test_a_photo_saved_under_three_layouts_is_listed_once(self):
         with self.store() as store:

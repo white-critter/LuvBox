@@ -40,7 +40,7 @@ class MovedPhotoTests(unittest.TestCase):
                 selected, _ = relink.compare(store, self.key, self.moved_path)
                 self.assertEqual(selected.path, self.moved_path)
 
-    def test_direct_pick_and_undo_restore_exact_paths_favorites_and_cached_hashes(self):
+    def test_direct_pick_and_undo_restore_exact_paths_and_cached_hashes(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             self.moved(store)
             altered = self.moved_path.rename(self.moved_path.with_name("2026_1.png"))
@@ -109,7 +109,7 @@ class MovedPhotoTests(unittest.TestCase):
                     self.assertEqual(relink.search(store, self.key), ([], False))
                 decode.assert_not_called()
 
-    def test_undo_restores_multiple_layouts_and_favorites(self):
+    def test_undo_restores_multiple_layouts(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             self.moved(store)
             self.source.write_bytes(self.original)
@@ -122,8 +122,7 @@ class MovedPhotoTests(unittest.TestCase):
             item, _ = relink.compare(store, self.key, self.moved_path)
             change = relink.connect(store, item)
             self.assertEqual(sum(bool(row["path"]) for row in change.after["media"]), 1)
-            current = next(row["folder_mode"] for row in change.after["media"] if row["path"])
-            self.assertTrue(any(r["folder_mode"] == current for r in change.after["favorites"]))
+            self.assertNotIn("favorites", change.after)
             self.assertFalse(store._lost_targets([self.key]))
             relink.undo(store, change)
             self.assertEqual(relink._state(store, self.key), before)
@@ -139,7 +138,8 @@ class MovedPhotoTests(unittest.TestCase):
             with self.assertRaises(HistoryError):
                 relink.undo(store, change)
             self.source.unlink()
-            self.assertFalse(store.toggle_favorite("flat", *self.key))
+            with store._db as db:
+                db.execute("UPDATE media SET metadata_status='failed' WHERE tweet_id='10'")
             with self.assertRaises(HistoryError):
                 relink.undo(store, change)
             self.assertFalse(store._lost_targets([self.key]))
@@ -154,9 +154,8 @@ class SavedPhotoLocationTests(unittest.TestCase):
         path.write_bytes(b"original")
         with closing(HistoryStore.for_storage(self.paths)) as store:
             store.record_media(mode, metadata, path)
-            store.toggle_favorite(mode, tweet, 1, "photo")
         receipt, _ = results.begin(self.scope, 1, ())
-        results.finish(self.scope, receipt, "finished", 1, 0, {}, set(), photos={(mode, tweet, 1, "photo")})
+        results.finish(self.scope, receipt, "finished", 1, 0, {}, set(), media={(mode, tweet, 1, "photo")})
         return receipt, metadata
 
     def keys(self, receipt, **filters):
@@ -186,9 +185,9 @@ class SavedPhotoLocationTests(unittest.TestCase):
                     store.record_media(after, dict(metadata, num=2), extra)
                 expected = [f"g1_{after}_{tweet}_1_photo"]
                 self.assertEqual(self.keys(receipt), expected)
-                self.assertEqual(self.keys(receipt, favorite_only=True), expected)
+                self.assertEqual(self.keys(receipt, media_type="photo"), expected)
                 self.assertEqual(results.saved_items(self.scope, receipt), {(before, tweet, 1, "photo")})
-                self.assertEqual(results.read(self.scope, receipt)[1]["photos"], 1)
+                self.assertEqual(results.read(self.scope, receipt)[1]["media_count"], 1)
 
     def test_receipt_ignores_new_downloads_and_separate_copies_even_with_the_same_time_and_size(self):
         for tweet, status in (("100", "existing"), ("101", "saved")):
@@ -358,11 +357,10 @@ class QueueTests(unittest.TestCase):
                 file.write_bytes(b"same")
                 store.record_media("flat", dict(tweet_id=str(tweet), num=1, type="photo"), file)
                 all_items.append(("flat", str(tweet), 1, "photo"))
-            store.toggle_favorite("flat", "100", 1, "photo")
             store.save_image_hashes([(*key, 4, "aa", "0000000000000001") for key in all_items])
             store.save_clusters([all_items])
         receipt, _ = results.begin(self.scope, 1, ())
-        results.finish(self.scope, receipt, "finished", 3, 4, {}, set(), photos=photos)
+        results.finish(self.scope, receipt, "finished", 3, 4, {}, set(), media=photos)
         repository = LibraryRepository()
         repository.provider = Mock()
         self.addCleanup(repository.configure, None)
@@ -375,7 +373,7 @@ class QueueTests(unittest.TestCase):
             _, second = repository.read("1", 2, 2)
             self.assertEqual(total, 3)
             self.assertEqual({r["key"] for r in first + second}, expected)
-        configure(favorite_only=True)
+        configure(media_type="video")
         self.assertEqual(repository.read("1", 0, 10)[0], 0)
         configure(duplicate_only=True)
         self.assertEqual({r["key"] for r in repository.read("1", 0, 10)[1]}, expected)
@@ -394,7 +392,7 @@ class QueueTests(unittest.TestCase):
 
         def read():
             with closing(_ReadOnlyHistory(self.paths)) as store:
-                store.restrict_photos(request)
+                store.restrict_media(request)
                 return store.record_page()["total"]
 
         self.assertEqual(read(), 0)
@@ -415,13 +413,13 @@ class QueueTests(unittest.TestCase):
             photo.write_bytes(b"photo")
             store.record_media("flat", dict(tweet_id="100", num=1, type="photo"), photo)
             receipt, _ = results.begin(self.scope, 1, ())
-            results.finish(self.scope, receipt, "finished", 1, 0, {}, set(), photos={("flat", *PHOTO)})
+            results.finish(self.scope, receipt, "finished", 1, 0, {}, set(), media={("flat", *PHOTO)})
             with self.assertRaises(OSError):
-                results.photo_filter(store._db, self.scope, receipt)
+                results.media_filter(store._db, self.scope, receipt)
         for account, separate, total in (("writer", False, 1), ("writer", True, 0), ("else", False, 0)):
             request = _Request(1, account, str(self.paths.output_dir), separate, receipt=receipt)
             with closing(_ReadOnlyHistory(self.paths)) as store:
-                store.restrict_photos(request)
+                store.restrict_media(request)
                 self.assertEqual(store.record_page()["total"], total)
                 with self.assertRaises(sqlite3.OperationalError):
                     store._db.execute("INSERT INTO receipts.details VALUES(99999,0,0)")
@@ -430,7 +428,7 @@ class QueueTests(unittest.TestCase):
         old = self.put({})
         self.assertFalse(results.saved_items(self.scope, old))
         current, _ = results.begin(self.scope, 2, ())
-        results.finish(self.scope, current, "finished", 1, 3, {}, set(), photos={("flat", *PHOTO)})
+        results.finish(self.scope, current, "finished", 1, 3, {}, set(), media={("flat", *PHOTO)})
         self.assertEqual(results.saved_items(self.scope, current), {("flat", *PHOTO)})
         self.assertFalse(results.saved_items((*self.scope[:2], 1), current))
         results.forget(self.scope, current)

@@ -276,11 +276,17 @@ class ApplicationController(QObject):
         return {name: self._preferences[name] for name in _PUBLIC_PREFERENCES}
 
     @Slot(result=bool)
-    def viewResultPhotos(self):
+    def viewResultMedia(self):
         report = self._records.saveResult
-        if self._closing or self._records.resultBusy or not report.get("photos"):
+        if self._closing or self._records.resultBusy or not report.get("mediaCount"):
             return False
         return self._library.show_result(report["id"], report["date"])
+
+    @Slot(result=bool)
+    def viewNewMedia(self):
+        if self._closing or self.operationBusy or not self._records.last_media:
+            return False
+        return self._library.show_result(*self._records.last_media)
 
     def _search_scope(self):
         return (self._account.strip().lstrip("@").lower() + "|" +
@@ -303,7 +309,7 @@ class ApplicationController(QObject):
     @Slot(str, result=str)
     def searchSummary(self, name):
         if not name and self._library.showingResult:
-            return "이번에 저장한 사진을 보는 중입니다. 필터를 지우면 검색을 저장할 수 있습니다."
+            return "이번에 저장한 미디어를 보는 중입니다. 갤러리에서 ‘전체 보기’를 누르면 검색을 저장할 수 있습니다."
         saved = self._saved_searches().get(name) if name else self._library.search_settings()
         return self._library.describe_search(saved)
 
@@ -357,7 +363,7 @@ class ApplicationController(QObject):
         if remove:
             searches.pop(name, None)
         elif self._library.showingResult:
-            return "이번에 저장한 사진을 보는 중입니다. 필터를 지운 뒤 검색을 저장해 주세요."
+            return "이번에 저장한 미디어를 보는 중입니다. 갤러리에서 ‘전체 보기’를 누른 뒤 검색을 저장해 주세요."
         else:
             if name in searches:
                 return "같은 이름의 검색이 있습니다. 다른 이름을 입력해 주세요."
@@ -1252,6 +1258,7 @@ class ApplicationController(QObject):
             elif event.get("code") != 0:
                 status = "error"
             outcome.update(status=status, code=event.get("code"), **self._download.outcome_counts())
+            self._records.remember_media(outcome.get("media_result"))
             self._record_manual_outcome(outcome)
             if self._download.savedCount and not self._closing:
                 self._refresh_overlapping_local()
@@ -1264,6 +1271,7 @@ class ApplicationController(QObject):
         self._activity_info = dict(run_id=uuid.uuid4().hex, account=self._account, output_dir=self._output,
                                    started_at=datetime.now(timezone(timedelta(hours=9))).isoformat())
         self._activity_terminal = {}
+        self._records.remember_media(None)
 
     def _record_manual_outcome(self, outcome):
         info, self._activity_info = self._activity_info, None
@@ -1574,7 +1582,7 @@ def launch(*, startup_probe=None):
     window = engine.rootObjects()[0]
     window.setIcon(application.windowIcon())
     from .window_frame import WindowFrame
-    frame = WindowFrame(window)  # noqa: F841  (kept for the window's lifetime: it follows activation and maximizing)
+    frame = WindowFrame(window)
     from .qt_tray import TrayController
     tray = TrayController(application, window, controller)
     if instance is not None:
@@ -1600,10 +1608,13 @@ def launch(*, startup_probe=None):
         window.show()
     if startup_probe is not None:
         startup_probe.attach(application, controller, window)
-    elif getattr(sys, "frozen", False):
+    else:
+        controller.records.retire_old_marks()
+    if startup_probe is None and getattr(sys, "frozen", False):
         # Source runs and the isolated startup checks never contact GitHub by themselves.
         controller.updates.startAutomaticCheck()
     result = application.exec()
+    frame.close()
     tray.close()
     wheel_input.close()
     controller._library.provider = None

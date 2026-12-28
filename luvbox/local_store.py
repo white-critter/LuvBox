@@ -1,6 +1,6 @@
 """A folder on this PC opened in the "폴더 정리" tab, and what LuvBox knows about it.
 
-Nothing is written into the folder itself. Every list, hash, star and
+Nothing is written into the folder itself. Every list, hash and
 "not duplicates" mark of a folder lives in one SQLite file of the app
 data folder (``local-folders/<folder key>.sqlite3``), independent of the X
 records (``HistoryStore``): a file here is named by its path relative to the
@@ -8,8 +8,8 @@ folder (``rel_path``), never by a tweet.
 
 A scan walks the folder (``os.scandir``, no recursion limit) and keeps what it
 knew of a file whose size and modification time did not change, including its
-hashes. A file that is gone is kept as "present = 0" with its star,
-and comes back with it when restored. Links, junctions,
+hashes. A file that is gone is kept as "present = 0" until it returns.
+Links, junctions,
 the app's own data and a few system folders are never entered; a file that is
 only in the cloud (OneDrive placeholder) is listed but never opened.
 
@@ -40,7 +40,7 @@ ORDERS = {
     "name": "f.filename COLLATE NOCASE ASC, f.rel_path ASC",
     "size": "f.filesize DESC, f.rel_path ASC",
 }
-_DUPLICATE_KEEP_ORDER = "f.favorite DESC, f.filesize DESC, f.rel_path ASC"
+_DUPLICATE_KEEP_ORDER = "f.filesize DESC, f.rel_path ASC"
 _DUPLICATE_GROUPS = (
     "SELECT cluster_id FROM local_files INDEXED BY local_files_cluster "
     "WHERE present=1 AND cluster_id>0 GROUP BY cluster_id HAVING COUNT(*) >= 2"
@@ -249,6 +249,7 @@ class LocalFolderStore:
                             self._db.execute("BEGIN IMMEDIATE")
                             for statement in _SCHEMA:
                                 self._db.execute(statement)
+                            _remove_old_stars(self._db)
                             self._db.execute("INSERT OR REPLACE INTO local_meta(key, value) VALUES ('root_path', ?)",
                                              (str(self.root),))
                             self._db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
@@ -480,7 +481,7 @@ class LocalFolderStore:
         )
 
     def _scan_version(self) -> tuple[str, tuple[tuple[str, str], ...]]:
-        """Version stamp for structural folder state; ignores unrelated favorite edits."""
+        """Version stamp for structural folder state."""
         try:
             with self._tx_lock:
                 seq = self._meta_with(self._db, "folder_scan_seq", "0")
@@ -524,7 +525,7 @@ class LocalFolderStore:
         cloud_offloaded = False
         with closing(db.execute("SELECT rel_path, filesize, mtime_ns, present, cloud FROM local_files")) as rows:
             known = {row["rel_path"]: row for row in _scan_entries(rows, check_cancel)}
-        # A case-only rename keeps the file's star and duplicate decisions.
+        # A case-only rename keeps duplicate decisions.
         by_case = {}
         for rel in _scan_entries(known, check_cancel):
             by_case.setdefault(os.path.normcase(rel), []).append(rel)
@@ -633,7 +634,7 @@ class LocalFolderStore:
             return removed
 
     # -- listing ----------------------------------------------------------------------------
-    def _filter(self, *, query="", favorite_only=False, duplicate_only=False, media_type="all"):
+    def _filter(self, *, query="", duplicate_only=False, media_type="all"):
         clauses, params = ["f.present=1"], []
         if media_type in ("photo", "animated_gif"):
             clauses.append("f.media_type=?")
@@ -642,8 +643,6 @@ class LocalFolderStore:
             escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             clauses.append("f.rel_path LIKE ? ESCAPE '\\'")
             params.append("%" + escaped + "%")
-        if favorite_only:
-            clauses.append("f.favorite=1")
         if duplicate_only:
             clauses.append(f"f.cluster_id>0 AND f.cluster_id IN ({_DUPLICATE_GROUPS})")
         return " WHERE " + " AND ".join(clauses), params
@@ -712,8 +711,8 @@ class LocalFolderStore:
     def duplicate_page(self, offset=0, limit=200, **filters) -> tuple[int, list[dict]]:
         """Present photos of the stored groups, each group together, the photo it keeps first.
 
-        ``cluster_rank`` 1 is the photo kept ("남김"): a starred one first, then
-        the largest file. ``hash_rank`` above 1 is a copy: a photo before it in
+        ``cluster_rank`` 1 is the largest photo, shown as "남김".
+        ``hash_rank`` above 1 is a copy: a photo before it in
         the group has its very bytes. Ranks are over the whole group, whatever
         the filters show of it.
         """
@@ -743,10 +742,10 @@ class LocalFolderStore:
         candidates = f"FROM local_files f INDEXED BY local_files_cluster{where}"
         after_clause = ""
         after_params = ()
-        if isinstance(after, (tuple, list)) and len(after) == 4:
-            cluster_id, favorite, size, rel_path = after
-            after_clause = " AND (f.cluster_id, -f.favorite, -f.filesize, f.rel_path) > (?, ?, ?, ?)"
-            after_params = (int(cluster_id), -int(favorite), -int(size), str(rel_path))
+        if isinstance(after, (tuple, list)) and len(after) == 3:
+            cluster_id, size, rel_path = after
+            after_clause = " AND (f.cluster_id, -f.filesize, f.rel_path) > (?, ?, ?)"
+            after_params = (int(cluster_id), -int(size), str(rel_path))
         page = (f"SELECT f.rowid, f.cluster_id {candidates}{after_clause} "
                 f"ORDER BY f.cluster_id, {_DUPLICATE_KEEP_ORDER} LIMIT ?")
         ranked = self._ranked_duplicates("SELECT cluster_id FROM page")
@@ -775,7 +774,7 @@ class LocalFolderStore:
         for row in self._read(
                 "SELECT rel_path, cluster_id FROM local_files INDEXED BY local_files_cluster "
                 f"WHERE present=1 AND cluster_id IN ({_DUPLICATE_GROUPS}) "
-                "ORDER BY cluster_id, favorite DESC, filesize DESC, rel_path"):
+                "ORDER BY cluster_id, filesize DESC, rel_path"):
             groups.setdefault(int(row["cluster_id"]), []).append(row["rel_path"])
         return groups
 
@@ -787,7 +786,7 @@ class LocalFolderStore:
         return self._read(
             f"SELECT * FROM (SELECT g.* FROM ({ranked}) AS g WHERE g.rowid IN ({shown}) "
             "ORDER BY g.cluster_id, g.cluster_rank LIMIT 1000000) "
-            "WHERE file_hash<>'' AND hash_rank>1 AND favorite=0 ORDER BY cluster_id, cluster_rank", params,
+            "WHERE file_hash<>'' AND hash_rank>1 ORDER BY cluster_id, cluster_rank", params,
         )
 
     def duplicate_copy_rel_paths(self) -> list[str]:
@@ -839,15 +838,6 @@ class LocalFolderStore:
                 found[int(row["rowid"])] = row
         return found
 
-    def toggle_favorite(self, rowid) -> bool | None:
-        with self._write() as db:
-            row = db.execute("SELECT favorite FROM local_files WHERE rowid=?", (int(rowid),)).fetchone()
-            if row is None:
-                return None
-            value = 0 if row["favorite"] else 1
-            db.execute("UPDATE local_files SET favorite=? WHERE rowid=?", (value, int(rowid)))
-        return bool(value)
-
     # -- duplicates -------------------------------------------------------------------------
     def photos_to_hash(self, *, near=False) -> list[dict]:
         """Present local photos missing a hash needed by this scan."""
@@ -858,7 +848,7 @@ class LocalFolderStore:
 
             missing = f"({missing} OR file_signature GLOB ?)"
             parameters = ("*" + DEFERRED_DHASH_SUFFIX,)
-        return self._read("SELECT rowid AS rowid, rel_path, filesize, mtime_ns, file_hash, favorite FROM local_files "
+        return self._read("SELECT rowid AS rowid, rel_path, filesize, mtime_ns, file_hash FROM local_files "
                           f"WHERE present=1 AND cloud=0 AND media_type='photo' AND {missing}", parameters)
 
     def save_hashes(self, rows) -> int:
@@ -894,7 +884,7 @@ class LocalFolderStore:
         return len(plain) + len(sized)
 
     def hashed_photos(self) -> list[dict]:
-        return self._read("SELECT rowid AS rowid, rel_path, filesize, mtime_ns, file_hash, dhash, file_signature, favorite "
+        return self._read("SELECT rowid AS rowid, rel_path, filesize, mtime_ns, file_hash, dhash, file_signature "
                           "FROM local_files WHERE present=1 AND cloud=0 AND media_type='photo' AND file_hash!=''")
 
     def duplicate_rule(self) -> str:
@@ -983,8 +973,8 @@ class LocalFolderStore:
         return grouped
 
     def _group_members(self, number, db=None) -> list[str]:
-        sql = ("SELECT rel_path FROM local_files WHERE cluster_id=? AND present=1 "
-               "ORDER BY favorite DESC, filesize DESC, rel_path")
+        sql = ("SELECT rel_path FROM local_files INDEXED BY local_files_cluster WHERE cluster_id=? AND present=1 "
+               "ORDER BY filesize DESC, rel_path")
         rows = db.execute(sql, (number,)).fetchall() if db is not None else self._read(sql, (number,))
         return [row["rel_path"] for row in rows]
 
@@ -999,7 +989,7 @@ class LocalFolderStore:
         rows = db.execute(
             "SELECT rel_path, cluster_id FROM local_files INDEXED BY local_files_cluster "
             f"WHERE cluster_id IN ({marks}) AND present=1 "
-            "ORDER BY favorite DESC, filesize DESC, rel_path",
+            "ORDER BY filesize DESC, rel_path",
             pool,
         ).fetchall()
         members = [row["rel_path"] for row in rows]
@@ -1135,19 +1125,25 @@ class LocalFolderStore:
         return count
 
 
+def _remove_old_stars(db):
+    """Upgrade a 2.0 folder list inside the schema transaction, preserving row IDs and hashes."""
+    if any(row[1] == "favorite" for row in db.execute("PRAGMA table_info(local_files)")):
+        db.execute("DROP INDEX IF EXISTS local_files_present_fav")
+        db.execute("ALTER TABLE local_files DROP COLUMN favorite")
+
+
 # Raised whenever _SCHEMA changes, so lists made before get the new tables once.
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS local_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS local_files ("
     " rel_path TEXT PRIMARY KEY, filename TEXT NOT NULL, media_type TEXT NOT NULL, filesize INTEGER NOT NULL,"
     " mtime_ns INTEGER NOT NULL, file_signature TEXT NOT NULL DEFAULT '', file_hash TEXT NOT NULL DEFAULT '',"
-    " dhash TEXT NOT NULL DEFAULT '', cluster_id INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0,"
+    " dhash TEXT NOT NULL DEFAULT '', cluster_id INTEGER NOT NULL DEFAULT 0,"
     " present INTEGER NOT NULL DEFAULT 1, cloud INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS local_files_cluster ON local_files(cluster_id)",
     "CREATE INDEX IF NOT EXISTS local_files_present_mtime ON local_files(present, mtime_ns DESC, rel_path ASC)",
     "CREATE INDEX IF NOT EXISTS local_files_present_name ON local_files(present, filename COLLATE NOCASE ASC, rel_path ASC)",
     "CREATE INDEX IF NOT EXISTS local_files_present_size ON local_files(present, filesize DESC, rel_path ASC)",
-    "CREATE INDEX IF NOT EXISTS local_files_present_fav ON local_files(rel_path) WHERE present=1 AND favorite=1",
     "CREATE INDEX IF NOT EXISTS local_files_hash ON local_files(file_hash)",
 )

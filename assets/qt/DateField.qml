@@ -42,6 +42,7 @@ Rectangle {
         spacing: Theme.gapTiny
         ThemeCanvas {
             objectName: "dateCalendarIcon"
+            visible: field.width >= 136 || !field.text
             Layout.preferredWidth: 14
             Layout.preferredHeight: 14
             onPaint: {

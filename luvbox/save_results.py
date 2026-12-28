@@ -51,6 +51,8 @@ def _write():
                 db.execute("CREATE TABLE IF NOT EXISTS carried (account TEXT,folder TEXT,separate INTEGER,"
                            "id INTEGER,tweet TEXT,num INTEGER,kind TEXT,reason TEXT,author TEXT,size INTEGER,lim INTEGER,"
                            "PRIMARY KEY(account,folder,separate,tweet,num,kind))")
+                # 1.17–2.0 stored only photos. The existing key already includes the
+                # media type. Keep the table and read old receipts without guessing.
                 db.execute("CREATE TABLE IF NOT EXISTS saved_photos (id INTEGER,mode TEXT,tweet TEXT,num INTEGER,"
                            "kind TEXT,PRIMARY KEY(id,mode,tweet,num,kind))")
                 db.execute("CREATE TABLE IF NOT EXISTS details (id INTEGER PRIMARY KEY,incomplete INTEGER,recovered INTEGER)")
@@ -119,10 +121,11 @@ def begin(library, run_id, targets):
         return result_id, set(known)
 
 
-def finish(library, result_id, status, saved, skipped, entries, resolved, *, photos=()):
+def finish(library, result_id, status, saved, skipped, entries, resolved, *, media=()):
     with _write() as db:
-        if not db.execute("SELECT 1 FROM results WHERE id=? AND status='running' AND " + _WHERE,
-                          (result_id, *library)).fetchone():
+        current = db.execute("SELECT stamp FROM results WHERE id=? AND status='running' AND " + _WHERE,
+                             (result_id, *library)).fetchone()
+        if not current:
             return
         _take_over(db, library, set(entries) | resolved)
         db.execute("DELETE FROM outstanding WHERE id=?", (result_id,))
@@ -132,7 +135,9 @@ def finish(library, result_id, status, saved, skipped, entries, resolved, *, pho
                    (status, saved, skipped, *counts[:3], result_id))
         db.execute("INSERT OR REPLACE INTO details VALUES(?,?,0)", (result_id, sum(counts[3:])))
         db.executemany("INSERT OR IGNORE INTO saved_photos VALUES(?,?,?,?,?)",
-                       ((result_id, *key) for key in photos))
+                       ((result_id, *key) for key in media))
+        # The shortcut after a manual save must never open a different, newer run.
+        return {"id": result_id, "stamp": current[0]} if media else None
 
 
 def recover(library, store):
@@ -192,7 +197,7 @@ def resolve(library, identities):
         _take_over(db, library, identities)
 
 
-def photo_filter(db, library, receipt):
+def media_filter(db, library, receipt):
     """Join a result to a single read-only gallery connection, never to a writer."""
     try:
         path = _path()
@@ -220,16 +225,17 @@ def photo_filter(db, library, receipt):
             " OR (src.path='' AND src.last_path!='' AND src.missing_since!='' AND src.photo_stamp!='' "
             "AND m.path!='' AND m.photo_stamp=src.photo_stamp AND NOT EXISTS ("
             f"SELECT 1 FROM main.media other WHERE other.folder_mode IN {_MODE_LIST} "
-            "AND other.tweet_id=src.tweet_id AND other.num=src.num AND other.media_type='photo' "
+            "AND other.tweet_id=src.tweet_id AND other.num=src.num AND other.media_type=src.media_type "
             f"AND other.photo_stamp=src.photo_stamp AND other.path!='' AND other.path!=m.path{_SAME_TEXT}))"
         )
     # Start with this receipt even in a very large library. Enforce scope
     # on every page, including duplicate selection. Old catalogs stay read-only.
     return ("media.rowid IN (SELECT m.rowid FROM receipts.results r CROSS JOIN receipts.saved_photos p "
             "CROSS JOIN main.media src CROSS JOIN main.media m "
-            "WHERE r.id=? AND r.account=? AND r.folder=? AND r.separate=? AND p.id=r.id AND p.kind='photo' "
-            "AND src.folder_mode=p.mode AND src.tweet_id=p.tweet AND src.num=p.num AND src.media_type='photo' "
-            f"AND m.folder_mode IN {_MODE_LIST} AND m.tweet_id=p.tweet AND m.num=p.num AND m.media_type='photo' "
+            "WHERE r.id=? AND r.account=? AND r.folder=? AND r.separate=? AND p.id=r.id "
+            "AND p.kind IN ('photo','video','animated_gif') "
+            "AND src.folder_mode=p.mode AND src.tweet_id=p.tweet AND src.num=p.num AND src.media_type=p.kind "
+            f"AND m.folder_mode IN {_MODE_LIST} AND m.tweet_id=p.tweet AND m.num=p.num AND m.media_type=p.kind "
             f"AND ({match}))", (receipt, *library))
 
 
@@ -291,8 +297,11 @@ def read(library, result_id=0, run_id=0):
                        and (not run_id or r["run"] == run_id)), None)
         rows = unsaved._rows(db, "SELECT * FROM outstanding WHERE id=? ORDER BY rowid", (picked["id"],)) if picked else []
         if picked:
-            picked["photos"] = next((r["n"] for r in unsaved._rows(
-                db, "SELECT COUNT(*) AS n FROM saved_photos WHERE id=?", (picked["id"],))), 0)
+            counts = {r["kind"]: r["n"] for r in unsaved._rows(
+                db, "SELECT kind,COUNT(*) AS n FROM saved_photos WHERE id=? GROUP BY kind", (picked["id"],))
+                if r["kind"] in ("photo", "video", "animated_gif")}
+            picked["media_counts"] = counts
+            picked["media_count"] = sum(counts.values())
     return runs, picked, rows
 
 

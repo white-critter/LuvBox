@@ -2,7 +2,7 @@
 
 from collections import deque
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from datetime import date, timedelta
 import os
 from pathlib import Path
@@ -47,7 +47,6 @@ _HOLD_REASON = {
     "folder": "폴더를 다 읽은 뒤 휴지통 이동을 할 수 있습니다.",
 }
 _CATALOG_MOVED = "저장 폴더가 바뀌어 작업을 멈췄습니다. 이미 처리한 내용은 유지됩니다."
-_FAVORITE_ERROR = "즐겨찾기를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
 _DISTINCT_ERROR = "중복 아님 표시를 저장하지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요."
 _STATISTICS_ERROR = "통계를 불러오지 못했습니다. 저장 폴더를 확인해 주세요."
 
@@ -129,18 +128,18 @@ def _mark_copies(rows, identity_of, groups, copies, path_of, rule):
 
 
 class _ReadOnlyHistory(ReadOnlyHistory):
-    _photo_selection = None
+    _media_selection = None
 
-    def restrict_photos(self, request):
+    def restrict_media(self, request):
         """A private, read-only gallery connection for exactly one receipt."""
         from . import save_results
         library = save_results.scope(request.account, request.output_dir, request.separate_accounts)
-        self._photo_selection = save_results.photo_filter(self._db, library, request.receipt)
+        self._media_selection = save_results.media_filter(self._db, library, request.receipt)
 
     def _filter_clause(self, *args, **kwargs):
         where, params = super()._filter_clause(*args, **kwargs)
-        if self._photo_selection is not None:
-            clause, extra = self._photo_selection
+        if self._media_selection is not None:
+            clause, extra = self._media_selection
             where += (" AND " if where else " WHERE ") + clause
             params = (*params, *extra)
         return where, params
@@ -163,7 +162,7 @@ class _Request:
     date_field: str = "posted"
     date_from: str = ""
     date_to: str = ""
-    favorite_only: bool = False
+    _: KW_ONLY
     duplicate_only: bool = False
     receipt: int = 0
 
@@ -236,7 +235,7 @@ class LibraryRepository:
                 # and resolved path) before and after decoding it.
                 store._folder_cache = {}
                 if getattr(request, "receipt", 0):
-                    store.restrict_photos(request)
+                    store.restrict_media(request)
                 period = ((request.date_field, request.date_from, request.date_to)
                           if request.date_from or request.date_to else None)
                 # Continue from the last row this view already accepted. An
@@ -253,7 +252,6 @@ class LibraryRepository:
                     page = store.duplicate_page(0 if after is not None else offset // limit, limit,
                                                 media_type, request.query,
                                                 period=period, author=request.author, after=after,
-                                                favorite_only=request.favorite_only,
                                                 **dup_kwargs)
                 else:
                     page_kwargs = {"count_total": False} if (after is not None and type(store).record_page is HistoryStore.record_page) else {}
@@ -261,14 +259,8 @@ class LibraryRepository:
                                              media_type, request.query,
                                              order=request.order, author=request.author, include_deleted=False,
                                              period=period, after=after,
-                                             favorite_only=request.favorite_only,
                                              duplicate_only=request.duplicate_only,
                                              **page_kwargs)
-                idents = [
-                    (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-                    for row in page["rows"]
-                ]
-                favs = store.favorite_identities_among(idents) if idents else set()
                 rows = []
                 served = {}
                 last = None
@@ -299,8 +291,8 @@ class LibraryRepository:
                         caption += " · 클라우드에만 있음"
                     elif kind != "ready":
                         caption += " · 파일 없음"
-                    is_fav = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]) in favs
-                    entry = {"key": key, "caption": caption, "missing": kind != "ready", "favorite": is_fav}
+                    entry = {"key": key, "caption": caption, "missing": kind != "ready",
+                             "media_type": row["media_type"]}
                     if grouped:
                         size = stamp[2] if stamp is not None else row.get("filesize")
                         # copy: a photo before it in the group has its bytes. Others that are not
@@ -314,7 +306,7 @@ class LibraryRepository:
                     return page["total"], []
                 if after is not None and not rows:
                     # Nothing is left after the last shown row. Newer saves sit
-                    # in front of this cursor; "새 사진 보기" loads them.
+                    # in front of this cursor; "새 미디어 보기" loads them.
                     return offset, []
                 with self._condition:
                     if self._request is not request:
@@ -347,13 +339,6 @@ class LibraryRepository:
                 return store.authors(include_deleted=False)
         except Exception:
             return []
-
-    def favorite_count(self, generation):
-        request = self.current(generation)
-        if request is None:
-            return 0
-        with closing(_ReadOnlyHistory(request.location())) as store:
-            return store.favorite_count()
 
     def duplicate_counts(self, generation=None):
         request = self.current(generation)
@@ -498,7 +483,6 @@ class LibraryRepository:
                 note = absence_note(store.output_dir)
             else:
                 note = ""
-            is_fav = store.is_favorite(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
             return {"key": key, "author": row.get("author") or "",
                     "body": body_text,
                     "source": source, "path": str(path) if path is not None else "", "missing": path is None,
@@ -506,22 +490,7 @@ class LibraryRepository:
                     "preview": QUrl.fromLocalFile(str(path)).toString() if path is not None else "",
                     "media_type": row["media_type"], "public_info": info,
                     "pixel_width": width, "pixel_height": height,
-                    "source_width": raw_width, "source_height": raw_height,
-                    "favorite": is_fav}
-
-    def toggle_favorite(self, key, generation):
-        """Return the committed state, or None when no change could be saved."""
-        request = self.current(generation)
-        if request is None:
-            return None
-        match = _KEY.fullmatch(key) if isinstance(key, str) else None
-        if match is None or int(match[1]) != request.generation:
-            return None
-        try:
-            with closing(HistoryStore.for_storage(request.location(), create_media=False)) as store:
-                return store.toggle_favorite(match[2], match[3], int(match[4]), match[5])
-        except Exception:
-            return None
+                    "source_width": raw_width, "source_height": raw_height}
 
     def decode(self, path, size):
         # Only paths that read() checked against this request's catalog are
@@ -638,11 +607,10 @@ class LibraryRepository:
                     store.delete_image_hashes(stale_hashes)
                 if new_hashes:
                     store.save_image_hashes(new_hashes)
-                favs = store.favorite_identities()
                 items = [
                     {"key": f"g{generation}_{k[0]}_{k[1]}_{k[2]}_{k[3]}",
                      "ident": k, "filesize": v[0], "file_hash": v[1], "dhash": v[2],
-                     "favorite": k in favs, "path": active_paths.get(k)}
+                     "path": active_paths.get(k)}
                     for k, v in active_hashes.items()
                 ]
                 if progress_callback:
@@ -670,15 +638,14 @@ class LibraryRepository:
         if getattr(request, "receipt", 0):
             media_type = "photo"  # avoid the unfiltered, whole-gallery fast path
         filtered = (media_type != "all" or bool(request.query) or period is not None
-                    or bool(request.author) or request.favorite_only)
+                    or bool(request.author))
         try:
             with closing(_ReadOnlyHistory(request.location())) as store:
                 if getattr(request, "receipt", 0):
-                    store.restrict_photos(request)
+                    store.restrict_media(request)
                 if hasattr(store, "duplicate_copy_identities"):
                     stored = (store.duplicate_copy_identities(
-                                  media_type, request.query, period=period, author=request.author,
-                                  favorite_only=request.favorite_only)
+                                  media_type, request.query, period=period, author=request.author)
                               if filtered else store.duplicate_copy_identities())
                 else:
                     stored = None
@@ -686,20 +653,17 @@ class LibraryRepository:
                     return [f"g{generation}_{item[0]}_{item[1]}_{item[2]}_{item[3]}" for item in stored]
                 from .duplicates import cluster_images
                 hashes = store.get_image_hashes()
-                favs = store.favorite_identities()
                 allowed = None
                 if filtered:
                     allowed = {
                         (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
                         for row in store.records(
                             limit=10000, media_type=media_type, query=request.query,
-                            order="saved", period=period, author=request.author, include_deleted=False,
-                            favorite_only=request.favorite_only)
+                            order="saved", period=period, author=request.author, include_deleted=False)
                     }
                 items = [
                     {"key": f"g{generation}_{k[0]}_{k[1]}_{k[2]}_{k[3]}",
-                     "ident": k, "filesize": v[0], "file_hash": v[1], "dhash": v[2],
-                     "favorite": k in favs}
+                     "ident": k, "filesize": v[0], "file_hash": v[1], "dhash": v[2]}
                     for k, v in hashes.items()
                 ]
                 clusters = cluster_images(items)
@@ -709,8 +673,7 @@ class LibraryRepository:
                     seen = set()
                     for member in group:
                         digest = member["file_hash"]
-                        if (digest and digest in seen and not member["favorite"]
-                            and (allowed is None or member["ident"] in allowed)):
+                        if digest and digest in seen and (allowed is None or member["ident"] in allowed):
                             copy_keys.append(member["key"])
                         seen.add(digest)
                 return copy_keys
@@ -803,12 +766,12 @@ class LibraryRepository:
         """Capture displayed catalog identities without accepting paths from QML."""
         if (not isinstance(keys, (list, tuple)) or not 1 <= len(keys) <= MAX_SELECTION
                 or any(not isinstance(key, str) for key in keys)):
-            raise ManifestError("휴지통으로 보낼 사진을 1~2,000개 선택해 주세요.")
+            raise ManifestError("휴지통으로 보낼 파일을 1~2,000개 선택해 주세요.")
         keys = list(dict.fromkeys(keys))
         with self._condition:
             request = self._request
             if request is None or any(key not in self._served for key in keys):
-                raise ManifestError("목록이 바뀌었습니다. 사진을 다시 선택해 주세요.")
+                raise ManifestError("목록이 바뀌었습니다. 항목을 다시 선택해 주세요.")
             displayed = {key: self._served[key] for key in keys}
         rows = []
         kept = 0
@@ -823,12 +786,20 @@ class LibraryRepository:
                 signature = file_signature(path)
                 if signature != previous_signature:
                     raise ManifestError("선택한 뒤 파일이 바뀌었습니다. 목록을 새로고침해 주세요.")
-                rows.append(dict(row, _delete_signature=signature, _key=key))
+                # Only show the folders below a verified media root. Two copies
+                # in the flat and author layouts often have identical names.
+                relative = path.name
+                for number, root in enumerate(store.media_roots):
+                    if path.is_relative_to(root):
+                        tail = path.relative_to(root)
+                        relative = str(Path(f"이전 저장 위치 {number}") / tail if number else tail)
+                        break
+                rows.append(dict(row, filename=path.name, rel_path=relative, _delete_signature=signature, _key=key))
             if request.duplicate_only:
                 rows, kept = self._copies_only(store, rows)
         with self._condition:
             if self._request is not request:
-                raise ManifestError("목록이 바뀌었습니다. 사진을 다시 선택해 주세요.")
+                raise ManifestError("목록이 바뀌었습니다. 항목을 다시 선택해 주세요.")
         return {"location": request.location(), "rows": rows, "generation": request.generation, "kept": kept}
 
     @staticmethod
@@ -911,10 +882,8 @@ class LibraryRepository:
                                  "‘중복 아님’으로 표시하거나 갤러리에서 휴지통으로 보내세요.")
             if file_signature(path) != signature or file_signature(keeper) != keeper_signature:
                 raise ManifestError("비교하는 동안 파일이 바뀌었습니다. 목록을 새로고침해 주세요.")
-            favorites = store.favorite_identities_among([identity, members[0]["identity"]])
-            shown = {"alike": self._compared(path, row, signature, identity in favorites),
-                     "keeper": self._compared(keeper, keeper_row, keeper_signature,
-                                              members[0]["identity"] in favorites)}
+            shown = {"alike": self._compared(path, row, signature),
+                     "keeper": self._compared(keeper, keeper_row, keeper_signature)}
         with self._condition:
             if self._request is not request:
                 raise ManifestError("목록이 바뀌었습니다. 사진을 다시 골라 주세요.")
@@ -924,7 +893,7 @@ class LibraryRepository:
                 "kept": 0, "alike": shown}
 
     @staticmethod
-    def _compared(path, row, signature, favorite):
+    def _compared(path, row, signature):
         """What the comparison shows of one photo: the picture, its size in pixels and bytes, who and when."""
         from .preview import photo_info
 
@@ -938,8 +907,7 @@ class LibraryRepository:
         return {"url": QUrl.fromLocalFile(str(path)).toString(), "name": path.name,
                 "pixels": f"{width}×{height}" if width and height else "",
                 "bytes": _format_size(signature[2]),
-                "caption": " · ".join(part for part in (("@" + author) if author else "", posted) if part),
-                "favorite": bool(favorite)}
+                "caption": " · ".join(part for part in (("@" + author) if author else "", posted) if part)}
 
     def forget(self, keys, generation):
         """Rows the gallery dropped after their files went to the Recycle Bin.
@@ -979,14 +947,14 @@ class LibraryRepository:
     def action(self, key, generation, action):
         selection = self.selected(key, generation)
         if selection is None or self.current(generation) is None:
-            return "사진을 다시 선택해 주세요."
+            return "항목을 다시 선택해 주세요."
         if action == "source":
             return "" if webbrowser.open(selection["source"]) else "브라우저를 열지 못했습니다."
         if not selection["path"]:
             return "파일을 찾지 못했습니다. 저장 위치를 확인해 주세요."
         if action == "open":
             if Path(selection["path"]).suffix.lower() not in _MEDIA_SUFFIXES:
-                return "지원하는 사진·영상 파일만 열 수 있습니다. 폴더에서 파일을 확인해 주세요."
+                return "지원하는 사진·영상·GIF만 열 수 있습니다. 폴더에서 파일을 확인해 주세요."
             os.startfile(selection["path"])
         elif action == "reveal":
             # The comma is explorer's own separator. A folder such as
@@ -1097,7 +1065,6 @@ class LibraryController(QObject):
     reset_on_switch = True
     authorsChanged = Signal()
     authorFilterChanged = Signal()
-    favoriteFilterChanged = Signal()
     duplicateFilterChanged = Signal()
     duplicateCountChanged = Signal()
     duplicateGroupsChanged = Signal()
@@ -1127,7 +1094,7 @@ class LibraryController(QObject):
         return _Request(self._generation, self._account, self._output_dir, self._separate_accounts,
                         self._query, self._media_type, self._order, self._author,
                         self._date_field, self._date_from, self._date_to,
-                        self._favorite_only, self._duplicate_only, self._receipt)
+                        duplicate_only=self._duplicate_only, receipt=self._receipt)
 
     def _job_finished(self, action, selection, message):
         """A subclass's own job ended (see _accept); True when it was handled."""
@@ -1154,15 +1121,11 @@ class LibraryController(QObject):
         self._author = ""
         self._authors = []
         self._authors_loaded = False
-        self._favorite_only = False
         self._duplicate_only = False
-        self._favorite_count = 0
         self._duplicate_count = 0
         # Raised when a duplicate scan sets the count: a count read queued before that answers
         # later with what it read then, and is dropped (see _accept).
         self._duplicate_count_stamp = 0
-        self._favorite_count_stamp = 0
-        self._favorite_count_loaded = False
         self._dup_current = 0
         self._dup_total = 0
         self._preserve_status_serial = 0
@@ -1247,17 +1210,9 @@ class LibraryController(QObject):
     def authors(self):
         return self._authors.copy()
 
-    @Property(bool, notify=favoriteFilterChanged)
-    def filterFavoriteOnly(self):
-        return self._favorite_only
-
     @Property(bool, notify=duplicateFilterChanged)
     def filterDuplicateOnly(self):
         return self._duplicate_only
-
-    @Property(int, notify=changed)
-    def favoriteCount(self):
-        return self._favorite_count
 
     @Property(int, notify=duplicateCountChanged)
     def duplicateCount(self):
@@ -1271,13 +1226,10 @@ class LibraryController(QObject):
     @Property(str, notify=duplicateGroupsChanged)
     def duplicateSummary(self):
         """Report only available, loaded copies. Bytes moved to the bin are not freed yet."""
-        count = size = protected = 0
+        count = size = 0
         for group in self._duplicate_groups:
             for item in group["items"]:
                 if item["missing"] or not item["copy"]:
-                    continue
-                if item["favorite"]:
-                    protected += 1
                     continue
                 count += 1
                 size += item["byte_count"]
@@ -1286,8 +1238,6 @@ class LibraryController(QObject):
             parts.append(f"불러온 사본 {count:,}장")
             if size:
                 parts.append(_format_size(size))
-        if protected:
-            parts.append(f"즐겨찾기 {protected:,}장 제외")
         comparisons = self.alikeCount
         if comparisons:
             parts.append(f"비교 {comparisons:,}장")
@@ -1344,7 +1294,7 @@ class LibraryController(QObject):
                     "key": row["key"], "caption": row["caption"], "detail": row.get("detail", ""),
                     "thumbUrl": self.model.thumb_url(row["key"]), "keeper": bool(row.get("keeper", False)),
                     "copy": bool(row.get("copy", False)), "byte_count": row.get("byte_count", 0),
-                    "favorite": bool(row.get("favorite", False)), "missing": bool(row.get("missing", False))})
+                    "missing": bool(row.get("missing", False))})
             for index, group in enumerate(groups):
                 group["number"] = index + 1
         if groups != self._duplicate_groups:
@@ -1358,8 +1308,7 @@ class LibraryController(QObject):
         """The cards were read again with the same photos: open and pick them again under their new keys."""
         (opened, picked), self._duplicate_return = self._duplicate_return, None
         prefix = f"g{self._generation}_"
-        # A favorite edit may turn a copy into the keeper or a '비슷함'
-        # photo. Only explicit per-photo picks survive that change of role.
+        # A regroup can change which file is kept. Only explicit picks survive a change of role.
         automatic = {prefix + key for key, auto in picked if auto}
         released = (automatic & self.model._keys) - self._eligible_copies() if automatic else set()
         found = [prefix + key for key, _ in picked if prefix + key in self.model._keys and prefix + key not in released]
@@ -1371,7 +1320,7 @@ class LibraryController(QObject):
         if opened and prefix + opened in self.model._keys:
             self.selectItem(prefix + opened)
         elif opened:
-            # The photo left the list (a favorites filter): its preview closes instead of waiting.
+            # The photo left the list. Close the preview instead of waiting.
             self._selection_serial += 1
             self._selected = {}
             self._selection_key = ""
@@ -1384,7 +1333,7 @@ class LibraryController(QObject):
 
         The grid's highlight is the grid's own. Left alone, the library went on
         naming the photo, so the next page that loaded put the highlight and the
-        scroll position back on it, and F still starred a photo nothing marked.
+        scroll position back on it.
         Photos picked for a batch are another matter and stay picked.
         """
         if self._closed or not (self._selection_key or self._selected or self._navigation is not None):
@@ -1400,7 +1349,7 @@ class LibraryController(QObject):
 
     def _eligible_copies(self):
         return {item["key"] for group in self._duplicate_groups for item in group["items"]
-                if item["copy"] and not item["favorite"] and not item["missing"]}
+                if item["copy"] and not item["missing"]}
 
     @Slot("QVariantList", result=int)
     def addToSelection(self, keys):
@@ -1434,10 +1383,6 @@ class LibraryController(QObject):
     def duplicateProgressTotal(self):
         return self._dup_total
 
-    @Property(bool, notify=changed)
-    def selectedIsFavorite(self):
-        return bool(self._selected.get("favorite", False))
-
     @Property(str, notify=changed)
     def dateField(self):
         return self._date_field
@@ -1462,13 +1407,11 @@ class LibraryController(QObject):
     def filterSummary(self):
         parts = []
         if self._receipt:
-            parts.append("이번에 저장한 사진 · " + self._receipt_label)
+            parts.append("이번에 저장한 미디어 · " + self._receipt_label)
         if self._query:
             parts.append("검색: " + self._query)
         if self._author:
             parts.append("작성자 @" + self._author)
-        if self._favorite_only:
-            parts.append("★ 즐겨찾기")
         if self._duplicate_only:
             parts.append("중복 사진")
         if self._date_from or self._date_to:
@@ -1594,7 +1537,6 @@ class LibraryController(QObject):
         self._authors = []
         self._authors_loaded = False
         self.authorsChanged.emit()
-        self._favorite_count = 0
         self._duplicate_count = 0
         self.duplicateCountChanged.emit()
         self._distinct_count = 0
@@ -1604,27 +1546,13 @@ class LibraryController(QObject):
 
     @property
     def _counts_loaded(self):
-        return self._duplicate_counts_loaded and self._distinct_counts_loaded and self._favorite_count_loaded
+        return self._duplicate_counts_loaded and self._distinct_counts_loaded
 
     @_counts_loaded.setter
     def _counts_loaded(self, value):
         flag = bool(value)
         self._duplicate_counts_loaded = flag
         self._distinct_counts_loaded = flag
-        self._favorite_count_loaded = flag
-
-    def _request_favorite_count(self):
-        """Queue behind visible work. A star or a deletion invalidates an in-flight count."""
-        if not getattr(self._repository, "_has_tweet_facets", True):
-            self._favorite_count_loaded = True
-            return
-        self._favorite_count_loaded = False
-        self._favorite_count_stamp += 1
-        with self._condition:
-            self._interactive = deque(item for item in self._interactive if item[0] != "favorite_count")
-            self._interactive.append(("favorite_count", self._generation, self._selection_serial,
-                                      str(self._favorite_count_stamp)))
-            self._condition.notify_all()
 
     @Slot()
     def refresh(self):
@@ -1636,12 +1564,10 @@ class LibraryController(QObject):
     def _refresh(self, *, reload_authors=True, status="", keep_place=False, keep_opened=False):
         if self._closed:
             return
-        # keep_place: the listing is the same one, minus what was just put away (or, after a favorite,
-        # with another photo first in its group). In the duplicate view the cards then wait for the
-        # rows that were loaded before (see _rebuild_duplicate_groups).
+        # A removal or regroup redraws the same list. Wait for as many rows as were loaded before.
         holding = bool(keep_place and self._duplicate_only and self._duplicate_groups)
         self._hold_duplicates(max(self.model.count, self._duplicate_hold or 0) if holding else None)
-        # keep_opened: the same photos come back (a favorite changed only which one a group keeps).
+        # keep_opened restores the preview and any remaining picks after regrouping.
         # Once the cards have been read again, the opened photo opens again and the picked photos
         # are picked again (see _return_to_duplicates); until then the preview waits for its photo.
         # A return still waiting carries over to the next reading of the same cards.
@@ -1680,8 +1606,6 @@ class LibraryController(QObject):
             self._authors_loaded = False
             self.authorsChanged.emit()
         self._repository.configure(request)
-        if request is not None and (reload_authors or not self._favorite_count_loaded):
-            self._request_favorite_count()
         if request is not None and (reload_authors or not self._authors_loaded or not self._counts_loaded):
             with self._condition:
                 if reload_authors or not self._authors_loaded:
@@ -1776,7 +1700,7 @@ class LibraryController(QObject):
 
     def search_settings(self):
         return dict(query=self._query, author=self._author,
-                    favorites=self._favorite_only, duplicates=self._duplicate_only,
+                    duplicates=self._duplicate_only,
                     basis=self._date_field, first=self._date_from, last=self._date_to, days=self._recent_days,
                     kind=self._media_type, order=self._order)
 
@@ -1835,8 +1759,6 @@ class LibraryController(QObject):
         for field, prefix in (("query", "검색어 "), ("author", "작성자 @")):
             if saved[field]:
                 parts.append(prefix + saved[field])
-        if saved["favorites"]:
-            parts.append("즐겨찾기")
         basis = "게시일 " if saved["basis"] == "posted" else "저장일 "
         if saved["days"]:
             parts.append(f"{basis}최근 {saved['days']}일")
@@ -1853,11 +1775,10 @@ class LibraryController(QObject):
         days = saved["days"]
         self._receipt, self._receipt_label = 0, ""
         self._query, self._author = saved["query"], saved["author"]
-        self._favorite_only, self._duplicate_only = saved["favorites"], saved["duplicates"]
+        self._duplicate_only = saved["duplicates"]
         self._date_field, self._date_from, self._date_to, self._recent_days = saved["basis"], first, last, days
         self._media_type, self._order = saved["kind"], saved["order"]
         self.authorFilterChanged.emit()
-        self.favoriteFilterChanged.emit()
         self.duplicateFilterChanged.emit()
         self.filtersRestored.emit(self._query, self._media_type, self._order)
         self._refresh(reload_authors=False)
@@ -1876,19 +1797,22 @@ class LibraryController(QObject):
         self._clear_filters()
         self._refresh(reload_authors=False)
 
-    def _clear_filters(self):
-        self._receipt, self._receipt_label = 0, ""
+    @Slot()
+    def clearResultFilters(self):
+        """Clear the gallery controls without leaving the selected save result."""
+        self._clear_filters(keep_result=True)
+        self._refresh(reload_authors=False)
+
+    def _clear_filters(self, *, keep_result=False):
+        if not keep_result:
+            self._receipt, self._receipt_label = 0, ""
         self._recent_days = 0
         author_changed = self._author != ""
-        fav_changed = self._favorite_only
         dup_changed = self._duplicate_only
         self._query = self._author = self._date_from = self._date_to = ""
-        self._favorite_only = False
         self._duplicate_only = False
         if author_changed:
             self.authorFilterChanged.emit()
-        if fav_changed:
-            self.favoriteFilterChanged.emit()
         if dup_changed:
             self.duplicateFilterChanged.emit()
         self._date_field = "posted"
@@ -1924,27 +1848,13 @@ class LibraryController(QObject):
             self._interactive.append(("statistics", self._generation, self._selection_serial, ""))
             self._condition.notify_all()
 
-    @Slot(bool, bool)
-    def setCollections(self, favorites, duplicates):
-        favorites, duplicates = bool(favorites), bool(duplicates)
-        changed_fav = favorites != self._favorite_only
-        changed_dup = duplicates != self._duplicate_only
-        if self._closed or not (changed_fav or changed_dup):
-            return
-        self._favorite_only, self._duplicate_only = favorites, duplicates
-        if changed_fav:
-            self.favoriteFilterChanged.emit()
-        if changed_dup:
-            self.duplicateFilterChanged.emit()
-        self._refresh(reload_authors=False)
-
-    @Slot(bool)
-    def setFavoriteOnly(self, enabled):
-        self.setCollections(enabled, self._duplicate_only)
-
     @Slot(bool)
     def setDuplicateOnly(self, enabled):
-        self.setCollections(self._favorite_only, enabled)
+        if self._closed or bool(enabled) == self._duplicate_only:
+            return
+        self._duplicate_only = bool(enabled)
+        self.duplicateFilterChanged.emit()
+        self._refresh(reload_authors=False)
 
     @Slot(result=bool)
     @Slot(bool, result=bool)
@@ -1968,7 +1878,7 @@ class LibraryController(QObject):
         self.duplicateDistinctChanged.emit()
         self._duplicate_counts_loaded = False
         self._distinct_counts_loaded = False
-        # keep_opened: photos picked in other groups stay picked, as they do after a favorite.
+        # Keep the picks made in other groups.
         self._refresh(reload_authors=False, status=status, keep_place=True, keep_opened=True)
 
     @Slot(str, result=bool)
@@ -2067,10 +1977,6 @@ class LibraryController(QObject):
         similar = sum(1 for row in self.model._rows
                       if row.get("group") and not row.get("keeper") and not row.get("copy"))
         left = f" ‘비슷함’ {similar:,}장은 고르지 않았습니다." if similar else ""
-        protected = {row["key"] for row in self.model._rows if row.get("favorite") and row.get("copy")}
-        if protected:
-            copy_keys = [key for key in copy_keys if key not in protected]
-            left += f" 즐겨찾기에 있는 사본 {len(protected):,}장은 제외했습니다."
         if not copy_keys:
             self._status = "선택할 중복 사본이 없습니다." + left
             self.changed.emit()
@@ -2098,55 +2004,6 @@ class LibraryController(QObject):
         self._status += left
         self.changed.emit()
         return len(copy_keys)
-
-    @Slot(result=bool)
-    def toggleSelectedFavorite(self):
-        if self._closed or not self.selectedKey:
-            return False
-        return self.toggleFavorite(self.selectedKey)
-
-    @Slot(str, result=bool)
-    def toggleFavorite(self, key):
-        if self._closed or not isinstance(key, str) or not key:
-            return False
-        new_state = self._repository.toggle_favorite(key, self._generation)
-        if type(new_state) is not bool:
-            self._status = _FAVORITE_ERROR
-            self.changed.emit()
-            return False
-        if self._status == _FAVORITE_ERROR:
-            self._status = ""
-            self.changed.emit()
-        if key == self.selectedKey:
-            self._selected["favorite"] = new_state
-            self.changed.emit()
-        self.model.setFavorite(key, new_state)
-        self._request_favorite_count()
-        if self._duplicate_only:
-            if new_state and key in self._selection_keys:
-                self.removeFromSelection([key])
-            # A favorite is the photo its group keeps. The groups stay: their cards are redrawn in
-            # place, and the photo opened and the photos picked are found again under the new keys.
-            self._refresh(reload_authors=False, keep_place=True, keep_opened=True)
-        elif self._favorite_only and not new_state:
-            # The saved query no longer contains this photo. Leaving it in the
-            # model also makes its loaded-row count stop paging one photo early.
-            # Its tile is taken out where it is: reading the list again (1.10.5) sent a
-            # person tidying deep in the list back to its top and closed the preview.
-            if not self.removeDeleted([key]):
-                self._refresh(reload_authors=False)
-        return new_state
-
-    @Slot(str, result=str)
-    def favoriteNotice(self, key):
-        """Toggle a favorite and say what happened; a failed save is not a removal."""
-        if self._closed or not isinstance(key, str) or not key:
-            return ""
-        added = self.toggleFavorite(key)
-        # A successful toggle clears the error, so it is still set only after a failure.
-        if not added and self._status == _FAVORITE_ERROR:
-            return _FAVORITE_ERROR
-        return "즐겨찾기에 추가했습니다." if added else "즐겨찾기에서 제외했습니다."
 
     @Slot(bool)
     def setSelectionMode(self, enabled):
@@ -2289,23 +2146,10 @@ class LibraryController(QObject):
     def _select_loaded(self, *, invert):
         if self._closed:
             return
-        # The duplicate review also has a direct, deliberate per-photo pick.
-        # Keep stars out of broad shortcuts just like the group copy buttons.
-        protected = 0
-
-        def candidates():
-            nonlocal protected
-            for row in self.model._rows:
-                if invert and row["key"] in self._selection_keys:
-                    continue
-                if self._duplicate_only and row.get("favorite"):
-                    protected += 1
-                    continue
-                yield row["key"]
-
-        selectable, unavailable, overflow = self._repository.selectable_keys(candidates())
+        candidates = (row["key"] for row in self.model._rows if not invert or row["key"] not in self._selection_keys)
+        selectable, unavailable, overflow = self._repository.selectable_keys(candidates)
         if invert and overflow:
-            self._status = "선택을 반전하면 2,000개가 넘습니다. 필터로 사진을 줄여 주세요."
+            self._status = "선택을 반전하면 2,000개가 넘습니다. 필터로 항목을 줄여 주세요."
             self.changed.emit()
             return
         self._band_base = self._band_rect = None
@@ -2314,9 +2158,8 @@ class LibraryController(QObject):
         self._selection_keys = set(selectable)
         self._selection_mode = True
         self._batch_selection_changed()
-        if overflow or unavailable or protected:
+        if overflow or unavailable:
             self._status = (f"확인된 파일 {len(self._selection_keys):,}개를 선택했습니다. " +
-                            (f"즐겨찾기 {protected:,}개는 제외했습니다. " if protected else "") +
                             (f"파일 없음·확인 불가 {unavailable:,}개는 제외했습니다. " if unavailable else "") +
                             ("한 번에 최대 2,000개를 선택할 수 있습니다." if overflow else "")).strip()
         else:
@@ -2447,7 +2290,6 @@ class LibraryController(QObject):
             if self.model._rows:
                 self.selectItem(self.model._rows[min(successor, len(self.model._rows) - 1)]["key"])
         # Counts beside the filters include the files that just left.
-        self._request_favorite_count()
         facets = getattr(self._repository, "_has_tweet_facets", True)
         self._authors_loaded = not facets
         self._duplicate_counts_loaded = False
@@ -2514,7 +2356,7 @@ class LibraryController(QObject):
         # this photo visible while its asynchronous reader fetches the page.
         self._navigation = (self._generation, self._selection_serial, self.selectedKey, target)
         self._busy = True
-        self._status = "다음 사진을 불러오는 중…"
+        self._status = "다음 미디어를 불러오는 중…"
         if not self.model.busy:
             self.model.loadMore()
         self.changed.emit()
@@ -2534,7 +2376,7 @@ class LibraryController(QObject):
                 if target < self.model.count:
                     self.selectItem(self.model._rows[target]["key"])
                     return
-                self._status = self.model.error or "마지막 사진입니다."
+                self._status = self.model.error or "마지막 항목입니다."
         self.changed.emit()
 
     def _action(self, action):
@@ -2578,7 +2420,7 @@ class LibraryController(QObject):
             if action == "authors":
                 reader = getattr(self._repository, "authors", None)
                 selection = reader(generation) if callable(reader) else []
-            elif action in ("duplicate_counts", "favorite_count"):
+            elif action == "duplicate_counts":
                 reader = getattr(self._repository, action, None)
                 selection = (key, reader(generation) if callable(reader) else 0)
             elif action == "distinct_counts":
@@ -2623,7 +2465,7 @@ class LibraryController(QObject):
             elif action == "select":
                 selection = self._repository.selected(key, generation)
                 if selection is None:
-                    message = "사진을 다시 선택해 주세요."
+                    message = "항목을 다시 선택해 주세요."
             elif action == "reselect":
                 selection = self._repository.selected(key, generation)
             else:
@@ -2631,7 +2473,7 @@ class LibraryController(QObject):
         except Exception:
             if action == "authors":
                 selection = []
-            elif action in ("duplicate_counts", "favorite_count"):
+            elif action == "duplicate_counts":
                 selection = (key, 0)
             elif action == "distinct_counts":
                 selection = 0
@@ -2640,7 +2482,7 @@ class LibraryController(QObject):
             elif action == "reselect":
                 selection = None
             else:
-                message = "사진 정보를 읽지 못했습니다." if action == "select" else "열지 못했습니다. 파일과 기본 앱을 확인해 주세요."
+                message = "파일 정보를 읽지 못했습니다." if action == "select" else "열지 못했습니다. 파일과 기본 앱을 확인해 주세요."
         self._emit(generation, serial, action, selection, message, epoch)
 
     def _work(self):
@@ -2729,16 +2571,6 @@ class LibraryController(QObject):
             self._authors_loaded = True
             self.authorsChanged.emit()
             self.changed.emit()
-            return
-        if action == "favorite_count":
-            stamp, count = selection
-            if stamp != str(self._favorite_count_stamp):
-                return
-            self._favorite_count_loaded = True
-            count = count if type(count) is int and count >= 0 else 0
-            if count != self._favorite_count:
-                self._favorite_count = count
-                self.changed.emit()
             return
         if action == "duplicate_counts":
             stamp, count = selection if isinstance(selection, tuple) and len(selection) == 2 else ("", selection)

@@ -804,8 +804,9 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
     last_tweet_id = last_posted_at = ""
     # Media this run could not store, and earlier unsaved media it did store.
     # Both are written once at the end, as (tweet_id, num, media_type).
-    saved_photos = set()
+    saved_media = set()
     receipt_id = None
+    saved_result = None
     receipt_scope = None
     outstanding = {}
     previous_pending = set()
@@ -1515,8 +1516,8 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
                             history.record_media(normalized.folder_mode, kwdict, media_path, status=media_status)
                         except HistoryError as exc:
                             raise _catalog_unavailable(exc) from None
-                        if media_status == "saved" and media_type == "photo":
-                            saved_photos.add((normalized.folder_mode, *identity))
+                        if media_status == "saved":
+                            saved_media.add((normalized.folder_mode, *identity))
                         failed_media.discard(identity)
                         size_limited_media.discard(identity)
                         unsaved_items.pop(identity, None)
@@ -2323,8 +2324,8 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
             try:
                 for key in review_declined:
                     outstanding.pop(_key_identity(key), None)
-                save_results.finish(receipt_scope, receipt_id, status, saved, skipped, outstanding,
-                                    resolved_pending, photos=saved_photos)
+                saved_result = save_results.finish(receipt_scope, receipt_id, status, saved, skipped, outstanding,
+                                                   resolved_pending, media=saved_media)
             except OSError:
                 emit({"type": "log", "level": "warning", "message": "저장 결과를 갱신하지 못했습니다. 실행 기록을 확인해 주세요."})
         if history is not None:
@@ -2423,7 +2424,7 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
     if handler.auth_state:
         authentication_changed(handler.auth_state)
     emit({"type": "finished", "status": status, "saved": saved, "skipped": skipped,
-          "history_run_id": run_id,
+          "history_run_id": run_id, "media_result": saved_result,
           "size_skipped": size_skipped, "failed_media": failed, "failed_new_media": len(failed_media - unsaved_known),
           "review_skipped": review_skipped, "review_never": review_never,
           "metadata_failed": metadata_failed, "author_deferred": author_deferred,

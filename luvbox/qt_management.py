@@ -2,7 +2,7 @@
 
 from collections import deque
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import Condition, Event, Thread
 import time
 
@@ -24,6 +24,16 @@ _LIST_SLOW = "목록을 다시 읽는 데 시간이 걸려 비교를 멈췄습�
 def _moving_rows(rows):
     """Use the same file list for the count, confirmation and actual move."""
     return [row for row in rows if not row.get("_copy_near")]
+
+
+def _confirmation_name(row):
+    """Distinguish local files of the same name without exposing the absolute root."""
+    name = PureWindowsPath(row.get("filename") or row["path"]).name
+    relative = PureWindowsPath(row.get("rel_path") or "")
+    if (not relative.anchor and ".." not in relative.parts and len(relative.parts) > 1
+            and relative.name == name and all(part.isprintable() and ":" not in part for part in relative.parts)):
+        return "  ›  ".join(relative.parts)
+    return name
 
 
 def _recycled_keys(rows, paths):
@@ -105,7 +115,7 @@ class ManagementController(QObject):
             # One '비슷함' photo compared with the photo its group keeps: never more than this one.
             return "오른쪽 ‘비슷함’ 사진 한 장만 Windows 휴지통으로 이동합니다."
         rows = _moving_rows(self._delete["rows"])
-        names = [row.get("filename") or Path(row["path"]).name for row in rows[:5]]
+        names = [_confirmation_name(row) for row in rows[:5]]
         summary = f"선택한 파일 {len(rows):,}개를 Windows 휴지통으로 이동합니다.\n"
         if any("_copy_keepers" in row for row in self._delete["rows"]):
             # From the duplicate view: say what protects the last file of a group.

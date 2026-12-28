@@ -258,17 +258,16 @@ class RepositoryTests(DistinctCatalog):
             self.assertEqual(store.duplicate_rule(), "exact")
             self.assertEqual(self.groups(store), before)
 
-    def test_all_starred_copies_are_excluded_even_if_a_filter_hides_the_first_photo(self):
+    def test_filtering_the_group_does_not_change_which_member_is_kept(self):
+        expected = [*self.PAIR[:-1], *self.TRIO[:-1]]
         with self.store() as store:
-            for tweet in (*self.PAIR, *self.TRIO[:2]):
-                self.assertTrue(store.toggle_favorite("flat", tweet, 1, "photo"))
-            self.assertEqual([ident[1] for ident in store.duplicate_copy_identities()], [self.TRIO[-1]])
-            self.assertEqual(store.duplicate_copy_identities(favorite_only=True), [])
-            self.assertEqual(store.duplicate_copy_identities(query=self.PAIR[0]), [])
+            self.assertCountEqual([ident[1] for ident in store.duplicate_copy_identities()], expected)
+            self.assertEqual(store.duplicate_copy_identities(query=self.PAIR[-1]), [])
+            self.assertEqual([ident[1] for ident in store.duplicate_copy_identities(query=self.PAIR[0])],
+                             [self.PAIR[0]])
         self.configure(duplicate_only=True)
-        keys = self.repository.duplicate_copy_keys(1)
-        self.assertEqual([key.split("_")[2] for key in keys], [self.TRIO[-1]])
-        self.configure(duplicate_only=True, favorite_only=True)
+        self.assertCountEqual([key.split("_")[2] for key in self.repository.duplicate_copy_keys(1)], expected)
+        self.configure(duplicate_only=True, query=self.PAIR[-1])
         self.assertEqual(self.repository.duplicate_copy_keys(1), [])
 
     def test_the_duplicate_view_drops_the_group_and_gets_it_back(self):

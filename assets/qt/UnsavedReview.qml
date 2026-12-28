@@ -14,14 +14,15 @@ Item {
     property var app: null
     property int tileWidth: 168
     readonly property var hostWindow: Window.window
+    readonly property bool compact: height < 510 || width < 610
     signal backRequested()
 
     readonly property var records: app ? app.records : null
     readonly property string view: records ? records.unsavedView : "unsaved"
     readonly property int chosen: records ? records.unsavedSelectedCount : 0
     readonly property int eligible: records ? records.selectedRetryableCount : 0
-    // Acting on a whole list asks once more; it lapses after a few seconds.
-    property bool confirmAll: false
+    property Item popupParent: parent
+    readonly property bool confirmationOpen: confirmation.visible
     // The tile a click just picked or let go of, and how it was before (see the tile's double click).
     property string clickedToken: ""
     property bool clickedWasPicked: false
@@ -34,16 +35,15 @@ Item {
         : view === "missing" ? "갤러리에서 빼기" : "목록에서 지우기"
 
     function show(name) {
-        confirmAll = false
+        confirmation.close()
         if (records)
             records.setUnsavedView(name)
     }
 
     // Esc cancels whole-list confirmation first, then clears picked tiles, then leaves the page.
     function stepBack() {
-        if (confirmAll) {
-            confirmAll = false
-            confirmTimer.stop()
+        if (confirmationOpen) {
+            confirmation.close()
         } else if (chosen > 0) {
             records.clearUnsavedSelection()
         } else {
@@ -66,39 +66,67 @@ Item {
             records.loadMoreUnsaved()
     }
 
-    onViewChanged: confirmAll = false
-    onChosenChanged: confirmAll = false
+    onViewChanged: if (confirmationOpen) confirmation.close()
+    onChosenChanged: if (confirmationOpen) confirmation.close()
     Connections {
         target: review.records
-        function onUnsavedRowsChanged() { review.confirmAll = false }
+        function onUnsavedRowsChanged() {
+            if (review.confirmationOpen)
+                confirmation.close()
+        }
     }
-    onVisibleChanged: if (!visible) {
-        confirmAll = false
-        confirmTimer.stop()
-    }
+    onVisibleChanged: if (!visible && confirmationOpen) confirmation.close()
 
-    Timer {
-        id: confirmTimer
-        interval: 4000
-        onTriggered: review.confirmAll = false
+    ConfirmChange {
+        id: confirmation
+        parent: review.popupParent
+        title: review.view === "excluded" ? "제외를 모두 해제할까요?"
+            : review.view === "missing" ? "없어진 파일을 모두 뺄까요?" : "실패 기록을 지울까요?"
+        message: {
+            const count = review.chosen || (review.records ? review.records.unsavedTotal : 0)
+            const scope = (review.chosen ? "선택한 " : "목록의 ") + count.toLocaleString() + "개"
+            if (review.view === "excluded")
+                return scope + "를 다음 저장에 다시 포함합니다."
+            if (review.view === "missing")
+                return scope + "를 갤러리와 다음 저장에서 제외합니다. ‘직접 제외’에서 되돌릴 수 있습니다."
+            return scope + "의 실패·용량 제한 기록을 지웁니다. 파일은 그대로 남습니다."
+        }
+        destructive: review.view !== "excluded"
+        ready: !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
+               && review.records.unsavedTotal > 0
+        actionName: "confirmUnsavedChange"
+        cancelName: "cancelUnsavedChange"
+        actionText: review.settleWord
+        onAccepted: {
+            if (!ready)
+                return
+            if (review.chosen > 0)
+                review.records.settleSelected()
+            else if (review.view === "excluded")
+                review.records.releaseAll()
+            else if (review.view === "missing")
+                review.records.excludeAll()
+            else
+                review.records.dismissAll()
+        }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: Theme.gap
+        spacing: review.compact ? Theme.gapSmall : Theme.gap
 
         Card {
             objectName: "unsavedHeader"
             Layout.fillWidth: true
-            implicitHeight: header.implicitHeight + 2 * Theme.gap
+            implicitHeight: header.implicitHeight + 2 * (review.compact ? Theme.gapSmall : Theme.gap)
             ColumnLayout {
                 id: header
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Theme.gapLarge
+                anchors.leftMargin: review.compact ? Theme.gapSmall : Theme.gapLarge
                 anchors.rightMargin: Theme.gap
-                spacing: Theme.gapSmall
+                spacing: review.compact ? Theme.gapTiny : Theme.gapSmall
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -114,6 +142,7 @@ Item {
                     }
                     Label {
                         objectName: "unsavedTitle"
+                        visible: review.width >= 610
                         text: "저장 못 한 미디어"
                         font.bold: true
                         font.pixelSize: Theme.fontSection
@@ -129,12 +158,14 @@ Item {
                         tip: "파일과 목록을 다시 확인하고 선택을 해제합니다."
                         enabled: !!review.records && !review.records.unsavedBusy && !review.records.unsavedMutating
                         onClicked: {
-                            review.confirmAll = false
                             review.records.refreshUnsaved()
                         }
                     }
                     Label {
                         objectName: "unsavedLoadedCount"
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: Math.max(100, review.width - (review.width < 610 ? 210 : 390))
+                        elide: Text.ElideRight
                         visible: !!review.records && review.records.unsavedTotal > 0
                         text: review.records
                             ? (review.records.unsavedTotal > grid.count
@@ -148,9 +179,10 @@ Item {
                 // The three lists share the width, so they fit a narrow window too.
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.gapSmall
+                    spacing: review.compact ? Theme.gapTiny : Theme.gapSmall
                     FlatButton {
                         objectName: "unsavedViewFailed"
+                        compact: review.compact
                         Layout.fillWidth: true
                         tone: "nav"
                         checkable: true
@@ -163,6 +195,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "unsavedViewMissing"
+                        compact: review.compact
                         Layout.fillWidth: true
                         tone: "nav"
                         checkable: true
@@ -175,6 +208,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "unsavedViewExcluded"
+                        compact: review.compact
                         Layout.fillWidth: true
                         tone: "nav"
                         checkable: true
@@ -219,10 +253,11 @@ Item {
                 Flow {
                     objectName: "unsavedActions"
                     Layout.fillWidth: true
-                    spacing: Theme.gapSmall
+                    spacing: review.compact ? Theme.gapTiny : Theme.gapSmall
                     visible: grid.count > 0
                     FlatButton {
                         objectName: "unsavedRetry"
+                        compact: review.compact
                         tone: "primary"
                         text: review.chosen > 0 ? (review.eligible === review.chosen ? "선택한 " : "가능한 ")
                             + review.eligible.toLocaleString() + "개 " + review.retryWord
@@ -243,7 +278,6 @@ Item {
                                     ? "크기 제한 초과 등으로 다시 받을 수 있는 항목이 없습니다" : ""))
                         onDoubleClicked: {}
                         onClicked: {
-                            review.confirmAll = false
                             if (review.chosen > 0)
                                 review.records.retrySelected()
                             else
@@ -252,6 +286,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "unsavedRestart"
+                        compact: review.compact
                         focusPolicy: Qt.TabFocus
                         visible: review.remaining > 0 && review.chosen === 0
                         enabled: !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
@@ -259,43 +294,31 @@ Item {
                         text: "처음부터"
                         tip: "목록의 처음으로 순서만 되돌립니다. 저장은 시작하지 않습니다."
                         onClicked: {
-                            review.confirmAll = false
                             review.records.resetRetryRound()
                         }
                     }
                     FlatButton {
                         objectName: "unsavedSettle"
+                        compact: review.compact
                         enabled: !!review.records && !review.records.unsavedMutating && !review.records.unsavedBusy
                         text: review.chosen > 0 ? "선택한 " + review.chosen.toLocaleString() + "개 " + review.settleWord
-                            : review.confirmAll ? "한 번 더 누르면 모두 " + review.settleWord
                             : "모두 " + review.settleWord
                         tip: review.view === "missing"
                             ? "갤러리와 다음 저장에서 제외"
                             : review.view === "excluded" ? "다음 저장에 포함"
                             : "실패 기록만 삭제"
-                        // A double click counts once. Without this its second click confirmed what
-                        // its first had only asked about, and every item of the list was settled.
+                        // Reversible changes to a selection are immediate. Confirm bulk changes and erasing records.
                         onDoubleClicked: {}
                         onClicked: {
-                            if (review.chosen > 0) {
+                            if (review.chosen > 0 && review.view !== "unsaved")
                                 review.records.settleSelected()
-                            } else if (review.confirmAll) {
-                                review.confirmAll = false
-                                confirmTimer.stop()
-                                if (review.view === "excluded")
-                                    review.records.releaseAll()
-                                else if (review.view === "missing")
-                                    review.records.excludeAll()
-                                else
-                                    review.records.dismissAll()
-                            } else {
-                                review.confirmAll = true
-                                confirmTimer.restart()
-                            }
+                            else
+                                confirmation.open()
                         }
                     }
                     FlatButton {
                         objectName: "unsavedSelectPage"
+                        compact: review.compact
                         tone: "ghost"
                         text: review.chosen > 0 ? "선택 해제" : "불러온 것 모두 선택"
                         tip: review.chosen > 0 ? "선택 해제 (Esc)" : "모두 선택 (Ctrl+A) · 범위 선택 (Shift+클릭) · 사각형 선택 (끌기)"
@@ -303,6 +326,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "unsavedInvert"
+                        compact: review.compact
                         focusPolicy: Qt.TabFocus
                         tone: "ghost"
                         text: "선택 반전"
@@ -312,6 +336,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "locatePhoto"
+                        compact: review.compact
                         tone: "chip"
                         visible: !!review.records && review.records.canLocatePhoto
                         text: review.records && review.records.findingPhoto ? "찾기 중단" : "옮긴 사진 찾기"
@@ -321,6 +346,7 @@ Item {
                     }
                     FlatButton {
                         objectName: "unsavedOpenSource"
+                        compact: review.compact
                         tone: "ghost"
                         text: "원문 보기"
                         visible: review.chosen === 1
@@ -381,9 +407,11 @@ Item {
                 highlightMoveDuration: 0
                 currentIndex: -1
                 boundsBehavior: Flickable.StopAtBounds
-                readonly property int columns: Math.max(1, Math.floor(width / (review.tileWidth + 12)))
+                readonly property int tileSize: review.compact && review.tileWidth <= 240
+                    ? Math.min(review.tileWidth, Math.max(168, Math.floor(width / 2) - 12)) : review.tileWidth
+                readonly property int columns: Math.max(1, Math.floor(width / (tileSize + 12)))
                 cellWidth: Math.max(1, Math.floor(width / columns))
-                cellHeight: Math.round(review.tileWidth * 0.75) + 62
+                cellHeight: Math.max(148, Math.min(Math.round(tileSize * 0.75) + 62, height))
                 model: review.records ? review.records.unsavedModel : null
                 Keys.onPressed: event => {
                     unsavedWheel.reset()

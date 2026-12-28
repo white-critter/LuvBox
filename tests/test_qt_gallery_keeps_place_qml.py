@@ -1,9 +1,7 @@
-"""A favorite in the duplicate view and a theme change preserve the gallery position.
+"""A new duplicate ranking and a theme change preserve the gallery position.
 
-Favoriting a photo decides which photo of its group is kept, and the strip above the
-cards says so; the person does it from the preview, deep in a long list of groups. The
-cards are redrawn in place, the preview stays on the photo just favorited, and the photos
-picked in other groups stay picked.
+Cards deep in the list stay in place while regrouping. The current preview
+and the existing picks are restored until their group actually leaves.
 
 Changing the palette must keep selection, scroll and the highlighted file intact.
 """
@@ -122,7 +120,7 @@ def _identity(key):
     return key.split("_", 1)[1] if key else ""
 
 
-def favorite_scene():
+def regroup_scene():
     from contextlib import ExitStack, closing
     from datetime import datetime, timedelta, timezone
     from unittest.mock import patch
@@ -144,7 +142,7 @@ def favorite_scene():
     controller = engine = folder = None
     resources = ExitStack()
     try:
-        folder = resources.enter_context(tempfile.TemporaryDirectory(prefix="luvbox-favorite-place-"))
+        folder = resources.enter_context(tempfile.TemporaryDirectory(prefix="luvbox-regroup-place-"))
         resources.enter_context(patch.dict(os.environ, {"LOCALAPPDATA": folder}))
         resources.enter_context(patch("luvbox.qt_schedule.task_status", return_value={"registered": False}))
         resources.enter_context(patch(
@@ -262,7 +260,7 @@ def favorite_scene():
         picked = _identity(library.selectedKeys[0])
         group = opened_card.property("group")
         copy = members(group)[1]
-        assert not copy["keeper"] and not copy["favorite"], copy
+        assert not copy["keeper"] and copy["copy"], copy
         opened = _identity(copy["key"])
         library.selectItem(copy["key"])           # what a double-click on the tile does
         QMetaObject.invokeMethod(preview, "open")
@@ -272,50 +270,50 @@ def favorite_scene():
         assert offset > step, offset
         del events[:]
 
-        # The copy is favorited from the preview: it becomes the photo the group keeps.
-        click("previewFavoriteButton")
+        # Simulate a new ranking after a rescan. The same file is now the keeper.
+        tweet = copy["key"].split("_")[2]
+        def rerank(delta):
+            with closing(HistoryStore.for_storage(paths)) as store, store._db as db:
+                db.execute("UPDATE image_hashes SET filesize=filesize+? WHERE tweet_id=?", (delta, tweet))
+            library._duplicate_marks_changed("")
+        rerank(10)
         calm()
         result = {"preview": preview.property("visible"), "opened": _identity(library.selectedKey),
                   "picked": [_identity(key) for key in library.selectedKeys], "offset": scrolled(),
-                  "events": events[:], "favorite": library.selectedIsFavorite}
+                  "events": events[:]}
         assert library._generation > generation, "the duplicate list is read again for the new keeper"
         assert result["preview"], result
-        assert result["opened"] == opened and result["favorite"], result
+        assert result["opened"] == opened, result
         assert library.selectedKey.startswith(f"g{library._generation}_"), library.selectedKey
         assert result["picked"] == [picked], result
         assert "reset" not in result["events"], result
         assert abs(result["offset"] - offset) < 1, (result, offset)
         assert places() == before, (places(), before)
         first = members(group)[0]
-        assert _identity(first["key"]) == opened and first["keeper"] and first["favorite"], members(group)
-        wait(lambda: find("previewFavoriteButton").property("text").startswith("★"), "the button shows the favorite")
+        assert _identity(first["key"]) == opened and first["keeper"], members(group)
 
-        # And back: the larger file is kept again, the preview still on the same photo.
+        # Revert to the previous order, still showing the same file.
         del events[:]
-        click("previewFavoriteButton")
+        rerank(-10)
         calm()
         assert preview.property("visible") and _identity(library.selectedKey) == opened, (
             preview.property("visible"), library.selectedKey)
-        assert not library.selectedIsFavorite
         assert [_identity(key) for key in library.selectedKeys] == [picked], library.selectedKeys
         assert "reset" not in events and abs(scrolled() - offset) < 1, (events, scrolled(), offset)
-        assert not members(group)[1]["favorite"] and not members(group)[1]["keeper"], members(group)
+        assert members(group)[1]["copy"] and not members(group)[1]["keeper"], members(group)
 
-        # A photo that leaves the list when it is no longer a favorite closes its preview instead of loading forever.
-        library.favoriteNotice(library.selectedKey)
-        calm()
-        assert library.selectedIsFavorite and preview.property("visible")
+        # A photo that leaves the list must close its preview, even when no other group is visible.
         QMetaObject.invokeMethod(preview, "close")
         wait(lambda: not preview.property("visible"), "preview closed")
-        library.setFavoriteOnly(True)
-        wait(lambda: not model.busy and model.count == 1 and cards_model.rowCount() == 1, "favorites among duplicates")
+        library.search(tweet)
+        wait(lambda: not model.busy and model.count == 1 and cards_model.rowCount() == 1, "one duplicate")
         only = model._rows[0]["key"]
         assert _identity(only) == opened, only
         library.selectItem(only)
         QMetaObject.invokeMethod(preview, "open")
         wait(lambda: preview.property("visible") and library.selectedKey == only and not library.selectionBusy,
-             "preview open on the only favorite")
-        click("previewFavoriteButton")
+             "preview open on the only matching photo")
+        assert library.markGroupDistinct(only)
         wait(lambda: not library.duplicatesSettling and not model.busy, "the list read again")
         wait(lambda: not preview.property("visible"), "the preview of a photo that left the list closed")
         assert not library.selectionBusy and library.selectedKey == "" and model.count == 0, (
@@ -492,8 +490,8 @@ class GalleryKeepsPlaceSceneTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(json.loads(result.stdout.splitlines()[-1])["ok"])
 
-    def test_favoriting_in_the_duplicate_view_keeps_the_cards_the_preview_and_the_picks(self):
-        self.run_scene("favorite")
+    def test_reranking_duplicate_groups_preserves_preview_place_and_selection(self):
+        self.run_scene("regroup")
 
     def test_switching_the_theme_keeps_the_list_and_selection(self):
         self.run_scene("theme")
@@ -501,6 +499,6 @@ class GalleryKeepsPlaceSceneTests(unittest.TestCase):
 
 if __name__ == "__main__":
     if "--scene" in sys.argv:
-        {"favorite": favorite_scene, "theme": theme_scene}[sys.argv[sys.argv.index("--scene") + 1]]()
+        {"regroup": regroup_scene, "theme": theme_scene}[sys.argv[sys.argv.index("--scene") + 1]]()
     else:
         unittest.main()

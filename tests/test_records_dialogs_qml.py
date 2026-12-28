@@ -49,6 +49,9 @@ def scene():
     from PySide6.QtGui import QFont, QFontDatabase
     for filename in ("Pretendard-Regular.ttf", "Pretendard-Bold.ttf"):
         QFontDatabase.addApplicationFont(str(ROOT / "assets/fonts/Pretendard" / filename))
+    icons = Path(os.environ.get("WINDIR", "")) / "Fonts" / "segmdl2.ttf"
+    if icons.is_file():
+        QFontDatabase.addApplicationFont(str(icons))
     font = QFont("Pretendard")
     font.setPixelSize(14)
     app.setFont(font)
@@ -198,7 +201,7 @@ def scene():
             ("100", 1, "photo"): ("waiting", "", 0, 0),  # already saved
             ("300", 1, "photo"): ("failed", "carol", 0, 0),
             ("301", 2, "video"): ("size", "carol", 340 * 1048576, 200),
-            ("303", 1, "photo"): ("waiting", "", 0, 0)}, set(), photos={("flat", "101", 1, "photo")})
+            ("303", 1, "photo"): ("waiting", "", 0, 0)}, set(), media={("flat", "101", 1, "photo")})
         preview_cache = thumbcache.Cache("offline")
         try:
             preview_cache.put(("302", 1, "animated_gif"), Image.new("RGB", (48, 32), (20, 80, 200)))
@@ -227,7 +230,8 @@ def scene():
                             side_effect=lambda options: started.append(options) or True)
         resources.enter_context(retry_patch)
 
-        for width, height in ((680, 480), (1080, 760)):
+        sizes = [(464, 480), (512, 480), (680, 480), (1080, 760)]
+        for width, height in sizes:
             tag = f"{width}x{height}"
             window.setWidth(width)
             window.setHeight(height)
@@ -243,6 +247,8 @@ def scene():
             assert any("저장하지 못한 미디어 2개" in text for text in visible_texts())
             assert "이미 저장됨" in find("saveCounters").property("text")
             shot(f"{tag}-save")
+            start = find("saveStartButton")
+            assert start.mapToItem(find("saveScroll"), QPointF(0, start.height())).y() <= find("saveScroll").height()
             started.clear()
             reveal(find("saveResultsButton"))
             click("saveResultsButton")
@@ -251,7 +257,14 @@ def scene():
             report = controller.records.saveResult
             assert report.get("totals") == [3, 1, 1, 1, 0], report
             shot(f"{tag}-results")
-            click("showResultPhotos")
+            assert report["mediaCount"] == 1 and report["mediaLabel"] == "사진 1개"
+            assert not window.property("modalOpen")
+            click("deleteSaveResult")
+            wait(lambda: results.property("confirmationOpen") and window.property("modalOpen"), "delete confirmation")
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            wait(lambda: not window.property("modalOpen") and results.property("visible"), "cancel only confirmation")
+            assert controller.records.saveResult["id"] == report["id"]
+            click("showResultMedia")
             wait(lambda: window.property("currentScreen") == 1 and not results.property("visible")
                  and controller.library.showingResult and controller.library.model.total == 1
                  and controller.library.model.rowCount() == 1, "only newly saved photos")
@@ -295,7 +308,7 @@ def scene():
             wait(lambda: find("gallerySavedSearches").property("visible"), "search button")
             click("gallerySavedSearches")
             searches = find("savedSearchDialog")
-            wait(lambda: searches.property("opened"), "searches")
+            wait(lambda: searches.property("selected") and not window.property("modalOpen"), "search page")
             find("savedSearchName").setProperty("text", "내 사진 " + tag)
             click("saveCurrentSearch")
             wait(lambda: "내 사진 " + tag in controller.savedSearchNames and not controller.busy, "named search")
@@ -310,22 +323,23 @@ def scene():
             find("renameSearchField").setProperty("text", "다시 볼 사진 " + tag)
             click("renameSearchButton")
             wait(lambda: "다시 볼 사진 " + tag in controller.savedSearchNames and not controller.busy, "rename search")
-            controller.library.setFavoriteOnly(True)
+            controller.library.search("산책")
             manage("다시 볼 사진 " + tag)
             conditions = {item.objectName(): item.property("text") for item in inside(searches)
                           if item.objectName().endswith("SearchConditions")}
-            assert "즐겨찾기" in conditions["currentSearchConditions"]
-            assert "즐겨찾기" not in conditions["savedSearchConditions"]
+            assert "산책" in conditions["currentSearchConditions"]
+            assert "산책" not in conditions["savedSearchConditions"]
             click("replaceSearch")
             shot(f"{tag}-search-change")
             click("cancelSearchEdit")
-            assert "즐겨찾기" not in controller.searchSummary("다시 볼 사진 " + tag)
+            assert "산책" not in controller.searchSummary("다시 볼 사진 " + tag)
             click("replaceSearch")
             click("confirmSearchEdit")
             wait(lambda: not controller.busy and not searches.property("managing"), "replace search")
-            controller.library.setFavoriteOnly(False)
+            controller.library.search("")
             click_text("다시 볼 사진 " + tag)
-            wait(lambda: not searches.property("visible") and controller.library.filterFavoriteOnly, "search applied")
+            wait(lambda: window.property("currentScreen") == 1 and controller.library.searchText == "산책",
+                 "search opens gallery")
             controller.library.resetFilters()
             window.setProperty("currentScreen", 0)
             QTest.qWait(80)
@@ -394,7 +408,8 @@ def scene():
             reveal(find("preferencesRunHistoryButton"))
             click("preferencesRunHistoryButton")
             history = find("runHistoryDialog")
-            wait(lambda: history.property("visible") and controller.records.runTotal == 4, "run history")
+            wait(lambda: history.property("visible") and controller.records.runTotal == 4
+                 and not controller.records.runBusy, "run history")
             rows = controller.records.runRows
             assert [row["account"] for row in rows] == ["@offline", "@offline", "@someone_else", "@offline"], rows
             assert (rows[0]["status"], rows[0]["summary"], rows[0]["message"]) == (
@@ -561,6 +576,9 @@ def scene():
             wait(lambda: controller.records.unsavedSelectedCount == 1, "tile picked for dismiss")
             assert find("unsavedSettle").property("text") == "선택한 1개 목록에서 지우기"
             click("unsavedSettle")
+            wait(lambda: page.property("confirmationOpen") and window.property("modalOpen"), "dismiss confirmation")
+            assert controller.records.unsavedTotal == 2
+            click("confirmUnsavedChange")
             wait(lambda: controller.records.unsavedTotal == 1 and not controller.records.unsavedBusy, "row forgotten")
             assert {path: path.read_bytes() for path in files} == original
             unsaved.record(fixture_rows[:2], account="offline", output_dir=str(paths.output_dir))
@@ -683,7 +701,8 @@ def scene():
         click(next(item for item in inside(results) if item.objectName() == "pickResultRow"))
         click("removePending")
         shot("queue-remove")
-        click("removePending")
+        assert results.property("confirmationOpen") and window.property("modalOpen")
+        click("confirmResultChange")
         wait(lambda: not controller.records.resultBusy and len(save_results.remaining(scope)) == before - 1,
              "dismiss only the selected pending item")
         assert not find("resumeSaveResult").property("enabled")
@@ -693,6 +712,85 @@ def scene():
         assert not find("resumeSaveResult").property("enabled")
         assert not started and {path: path.read_bytes() for path in files} == original
 
+        # A real gallery opened from one mixed-media receipt, including a GIF stored as MP4.
+        from luvbox.media import ffmpeg_path
+        members = set()
+        with closing(HistoryStore.for_storage(paths)) as store:
+            for ident, kind, suffix in (("1601", "photo", "png"), ("1602", "video", "mp4"),
+                                        ("1603", "animated_gif", "gif"), ("1604", "animated_gif", "mp4")):
+                path = paths.media_dir / f"summer_{ident}_1.{suffix}"
+                if suffix == "mp4":
+                    subprocess.run([str(ffmpeg_path()), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                                    "testsrc2=size=96x64:rate=8", "-t", "1", "-an", "-c:v", "mpeg4", str(path)],
+                                   check=True, capture_output=True, timeout=30,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                else:
+                    with Image.new("RGB", (100, 80), "#427699") as image:
+                        if suffix == "gif":
+                            with Image.new("RGB", (100, 80), "#81a299") as second:
+                                image.save(path, save_all=True, append_images=[second], duration=200, loop=0)
+                        else:
+                            image.save(path)
+                store.record_media("flat", {"tweet_id": ident, "num": 1, "type": kind,
+                                            "author": {"name": "summer"}}, path)
+                members.add(("flat", ident, 1, kind))
+        mixed, _ = save_results.begin(scope, old_run + 105, ())
+        shortcut = save_results.finish(scope, mixed, "finished", 4, 3, {}, set(), media=members)
+        click("showRemaining")
+        wait(lambda: not controller.records.resultBusy and controller.records.saveResult.get("id") == mixed,
+             "mixed save result")
+        assert find("resultMediaBreakdown").property("text") == "사진 1개 · 영상 1개 · GIF 2개"
+        assert not find("resumeSaveResult").property("visible")
+        shot("mixed-result")
+        click("showResultMedia")
+        library = controller.library
+        wait(lambda: window.property("currentScreen") == 1 and library.showingResult
+             and not library.model.busy and library.model.count == 4, "just the four new items")
+        ordered = list(library.model._rows)
+        assert {row["media_type"] for row in ordered} == {"photo", "video", "animated_gif"}
+        assert {row["key"].split("_")[2] for row in ordered} == {item[1] for item in members}
+        wait(lambda: len({item.property("key") for item in items(window.contentItem())
+                           if item.objectName() == "galleryTile" and item.property("activeTile")
+                           and item.property("imageReady")}) == len(members), "mixed thumbnails")
+        shot("mixed-gallery")
+        library.selectItem(ordered[0]["key"])
+        preview_dialog.open()
+        for index, row in enumerate(ordered):
+            if index:
+                click("previewNextButton")
+            wait(lambda: library.selectedKey == row["key"] and not library.selectionBusy
+                 and find("selectedMedia").property("ready"), "decode " + row["key"])
+            assert library.selectedMediaType == row["media_type"]
+        assert not library.canNext and library.canPrevious
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait(lambda: not preview_dialog.property("visible"), "close final mixed preview")
+        assert library.showingResult and not started
+        click("galleryEndResult")
+        wait(lambda: not library.showingResult and library.model.total > 4, "return to full gallery")
+        # The shortcut on the save screen is tied to that run, even if another run finished later.
+        window.setProperty("currentScreen", 0)
+        window.resize(512, 480)
+        later, _ = save_results.begin(scope, old_run + 106, ())
+        save_results.finish(scope, later, "finished", 0, 4, {}, set())
+        download = controller.download
+        assert not find("viewNewMediaButton").property("visible")
+        for event in ({"type": "finished", "status": "finished", "saved": 4, "skipped": 3, "media_result": shortcut},
+                      {"type": "process_exit", "code": 0}):
+            download._handle(event)
+            download.eventReceived.emit(event)
+            download.changed.emit()
+        button = find("viewNewMediaButton")
+        wait(lambda: button.property("visible") and button.property("enabled"), "save screen shortcut")
+        shot("short-save")
+        assert not button.property("truncated") and not find("saveStartButton").property("truncated")
+        click(button)
+        wait(lambda: window.property("currentScreen") == 1 and library.showingResult
+             and library.model.count == 4 and not library.model.busy, "shortcut opened the exact run")
+        # Each gallery reload issues a new key prefix. Compare layout, post, position and type.
+        assert {r["key"].split("_", 1)[1] for r in library.model._rows} == {
+            r["key"].split("_", 1)[1] for r in ordered}
+        controller._begin_manual_outcome()
+        assert not controller.records.hasNewMedia and not controller.viewNewMedia()
         controller.requestClose()
         wait(lambda: controller.shutdownReady, "shutdown")
         window.close()
@@ -704,7 +802,7 @@ def scene():
         errors = [message for message in messages if any(term in message for term in (
             "ReferenceError", "TypeError", "Binding loop", "Cannot assign", "Cannot read", "is not a type"))]
         assert not errors, errors
-        print(json.dumps({"ok": True, "sizes": ["680x480", "1080x760"], "qml_errors": errors}))
+        print(json.dumps({"ok": True, "sizes": [f"{w}x{h}" for w, h in sizes], "qml_errors": errors}))
     finally:
         if controller is not None:
             controller.requestClose()

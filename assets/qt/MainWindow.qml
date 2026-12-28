@@ -13,7 +13,7 @@ ApplicationWindow {
     property var appController: null
     width: 1280
     height: 860
-    minimumWidth: 680
+    minimumWidth: 464
     minimumHeight: 480
     // Grown only while a saved-file detail card needs more room than the current window.
     property bool saveFitReady: false
@@ -28,16 +28,37 @@ ApplicationWindow {
     visible: true
     readonly property bool windowShown: visible && visibility !== Window.Minimized
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint
+    property bool systemCaption: false
+    property bool systemMaxHover: false
+    property bool systemArranged: false
+    onSystemArrangedChanged: {
+        if (systemArranged) {
+            saveHeightExpanded = false
+            fittedSaveNeed = 0
+        }
+    }
+    // Native hit testing uses the same rectangles as the controls at every scale.
+    function captionPart(x: real, y: real): int {
+        if (y >= titleBar.height)
+            return 0
+        for (const item of [maximizeButton, minimizeButton, closeButton, themeSwitch, search, pageBack]) {
+            if (!item.visible)
+                continue
+            const pos = item.mapFromItem(null, x, y)
+            if (item.contains(pos))
+                return item === maximizeButton ? 2 : 0
+        }
+        return 1
+    }
     readonly property var app: appController
     readonly property Item popupParent: popupHost
     readonly property bool otherModalOpen: previewDialog.visible || saveReviewDialog.visible
         || storageDialog.visible || repairDialog.visible || folderDialog.visible
-        || deleteConfirmation.visible || alikeConfirmation.visible || scheduleDialog.confirmationOpen
-        || datePickerPopup.visible || relinkDialog.visible || savedSearchDialog.visible || shortcutHelp.visible
+        || deleteConfirmation.visible || alikeConfirmation.visible || scheduleDialog.confirmationOpen || resultDialog.confirmationOpen
+        || datePickerPopup.visible || relinkDialog.visible || savedSearchDialog.confirmationOpen || unsavedReview.confirmationOpen
         || (!!localFolderLoader.item && localFolderLoader.item.modalOpen)
     readonly property bool modalOpen: otherModalOpen || updateNotice.visible
-    // A focused or open list takes letters for itself (jumping to "@bob" must not
-    // toggle the favorites filter), so the single-letter shortcuts wait.
+    // Leave letter keys to the focused list for type-ahead navigation.
     readonly property bool listEngaged: [thumbSizeChoice, mediaFilter, orderChoice, authorFilter, dateFieldChoice].some(
         function(combo) { return combo.activeFocus || combo.popup.visible })
     // An open menu is in the same position: a letter typed over it is not meant for the grid.
@@ -122,12 +143,16 @@ ApplicationWindow {
         Qt.callLater(focusPage)
     }
     function focusPage() {
-        if (activePage && !modalOpen && activePage !== connectionDialog)
+        if (activePage && !modalOpen && activePage !== connectionDialog && activePage !== savedSearchDialog)
             pageBack.forceActiveFocus()
     }
     function goBack() {
         if (!activePage || modalOpen)
             return
+        if (activePage === savedSearchDialog && savedSearchDialog.managing) {
+            savedSearchDialog.list()
+            return
+        }
         if (pageTrail.length > 1) {
             pageTrail = pageTrail.slice(0, -1)
             Qt.callLater(focusPage)
@@ -292,7 +317,7 @@ ApplicationWindow {
     }
 
     function fitSaveWindow() {
-        if (!saveFitReady || currentScreen !== 0 || applyingSaveHeight || saveScroll.contentHeight < 40)
+        if (!saveFitReady || currentScreen !== 0 || systemArranged || applyingSaveHeight || saveScroll.contentHeight < 40)
             return
         if (!savedDetailVisible) {
             fittedSaveNeed = 0
@@ -547,7 +572,6 @@ ApplicationWindow {
             search.text = query
             mediaFilter.currentIndex = ["all", "photo", "video", "animated_gif"].indexOf(kind)
             orderChoice.currentIndex = ["saved", "posted", "posted_oldest", "liked"].indexOf(order)
-            savedSearchDialog.close()
         }
         function onChanged() {
             const text = window.app.library.status
@@ -739,7 +763,9 @@ ApplicationWindow {
                 anchors.verticalCenter: parent.verticalCenter
                 text: window.activePage ? window.activePage.title
                     : (["저장", "", "저장 못 한 미디어", "폴더 정리"][window.currentScreen] || "")
-                font.pixelSize: Theme.fontTitle
+                width: Math.min(implicitWidth, themeSwitch.x - parent.x - x - Theme.gapSmall)
+                elide: Text.ElideRight
+                font.pixelSize: window.narrowScreen ? Theme.fontHeading : Theme.fontTitle
                 font.bold: true
                 color: Theme.text
             }
@@ -752,7 +778,8 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.leftMargin: window.sideWidth + window.pageInset
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(100, Math.min(580, themeSwitch.x - window.sideWidth - window.pageInset - Theme.gapLarge))
+            // A stretch of empty title bar is always available for moving a narrow window.
+            width: Math.max(110, Math.min(580, themeSwitch.x - window.sideWidth - window.pageInset - 64))
             leftPadding: 44
             maximumLength: 500
             background: Rectangle {
@@ -779,7 +806,7 @@ ApplicationWindow {
                 color: Theme.textMuted
                 font.pixelSize: Theme.fontCaption
             }
-            Accessible.name: "사진 검색"
+            Accessible.name: "미디어 검색"
             selectByMouse: true
             rightPadding: clearSearchButton.visible ? 36 : 14
             onTextEdited: {
@@ -879,8 +906,9 @@ ApplicationWindow {
         value: !!(window.app && window.app.preferences.dark_mode)
     }
     readonly property bool sideCompact: width < 1000
-    readonly property int sideWidth: sideCompact ? 64 : width >= 1240 ? 232 : 196
-    readonly property int pageInset: sideCompact ? Theme.gap : width >= 1240 ? Theme.pageMargin + 6 : Theme.gapLarge
+    readonly property bool narrowScreen: width < 512
+    readonly property int sideWidth: narrowScreen ? 52 : sideCompact ? 64 : width >= 1240 ? 232 : 196
+    readonly property int pageInset: narrowScreen ? Theme.gapSmall : sideCompact ? Theme.gap : width >= 1240 ? Theme.pageMargin + 6 : Theme.gapLarge
     readonly property bool smallScreen: height < 660
 
     function showLibrary() {
@@ -903,7 +931,7 @@ ApplicationWindow {
         color: Theme.sidebar
         ColumnLayout {
             anchors.fill: parent
-            anchors.leftMargin: window.sideCompact ? Theme.gapSmall : Theme.gapLarge
+            anchors.leftMargin: window.narrowScreen ? Theme.gapTiny : window.sideCompact ? Theme.gapSmall : Theme.gapLarge
             anchors.rightMargin: anchors.leftMargin
             anchors.topMargin: window.smallScreen ? Theme.gapTiny : Theme.gapSection
             anchors.bottomMargin: window.smallScreen ? Theme.gapTiny : Theme.gapSection
@@ -957,7 +985,7 @@ ApplicationWindow {
                 tip: checked ? "중복 사진 보기 끝내기 (D)" : "중복 사진 보기 및 정리 (D)"
                 onClicked: {
                     const here = window.currentScreen === 1
-                    window.app.library.setCollections(here && window.app.library.filterFavoriteOnly, !here || !window.duplicateMode)
+                    window.app.library.setDuplicateOnly(!here || !window.duplicateMode)
                     window.currentScreen = 1
                 }
             }
@@ -976,8 +1004,8 @@ ApplicationWindow {
                 text: "내 검색"
                 glyph: "\uE8A4"
                 tip: "현재 조건을 저장하거나 이전 검색을 다시 엽니다."
+                checked: window.activePage === savedSearchDialog
                 onClicked: {
-                    window.currentScreen = 1
                     searchDelay.stop()
                     window.app.library.search(search.displayText)
                     savedSearchDialog.open()
@@ -988,7 +1016,7 @@ ApplicationWindow {
                 objectName: "galleryStatisticsButton"
                 glyph: "\uE9D2"
                 text: "통계"
-                tip: "저장한 사진과 작성자 요약 (S)"
+                tip: "저장한 미디어와 작성자 요약 (S)"
                 checked: window.activePage === statisticsDialog
                 onClicked: statisticsDialog.open()
             }
@@ -997,6 +1025,7 @@ ApplicationWindow {
                 text: "단축키"
                 glyph: "\uE765"
                 tip: "단축키 보기 (F1)"
+                checked: window.activePage === shortcutHelp
                 onClicked: shortcutHelp.open()
             }
             Destination {
@@ -1014,29 +1043,37 @@ ApplicationWindow {
         objectName: "galleryPhotoMenu"
         library: window.app ? window.app.library : null
         onPreviewRequested: previewDialog.open()
-        onNotice: message => window.flashNotice(message)
     }
 
     // Caption controls remain above modal popups, just as native Windows buttons do.
     Row {
+        id: captionButtons
+        readonly property bool flush: window.visibility === Window.Maximized || window.visibility === Window.FullScreen
         parent: Overlay.overlay
         z: 1000002
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: (Theme.titleBarHeight - Theme.controlHeight) / 2
-        anchors.rightMargin: 6
+        anchors.topMargin: flush ? 0 : (Theme.titleBarHeight - Theme.controlHeight) / 2
+        anchors.rightMargin: flush ? 0 : 6
         WindowButton {
+            id: minimizeButton
             objectName: "windowMinimizeButton"
+            atEdge: captionButtons.flush
             windowAction: "minimize"
             onClicked: window.showMinimized()
         }
         WindowButton {
+            id: maximizeButton
             objectName: "windowMaximizeButton"
+            atEdge: captionButtons.flush
+            systemHover: window.systemMaxHover
             windowAction: window.visibility === Window.Maximized || window.visibility === Window.FullScreen ? "restore" : "maximize"
             onClicked: window.toggleMaximized()
         }
         WindowButton {
+            id: closeButton
             objectName: "windowCloseButton"
+            atEdge: captionButtons.flush
             windowAction: "close"
             onClicked: window.close()
         }
@@ -1053,6 +1090,7 @@ ApplicationWindow {
     }
     WindowResize {
         parent: Overlay.overlay
+        visible: !window.systemCaption && window.visibility === Window.Windowed
         z: 1000003
         anchors.fill: parent
         targetWindow: window
@@ -1110,37 +1148,60 @@ ApplicationWindow {
                 ColumnLayout {
                     id: saveForm
                     onImplicitHeightChanged: Qt.callLater(window.fitSaveWindow)
-                    width: Math.max(1, Math.min(saveScroll.availableWidth - 24, 640))
+                    // Expanding for saved details must not switch to taller controls and grow a second time.
+                    readonly property bool compact: (window.visibility === Window.Windowed
+                        ? window.ownHeight() : window.height) < 660
+                    readonly property int inner: compact ? Theme.gap : Theme.cardPadding
+                    width: Math.max(1, Math.min(saveScroll.availableWidth - (compact ? 16 : 24), 660))
                     height: implicitHeight
                     x: Math.max(0, (saveScroll.availableWidth - width) / 2)
                     y: 4
-                    spacing: Theme.gapLarge
-                    RowLayout {
+                    spacing: compact ? Theme.gap : Theme.gapLarge
+                    GridLayout {
+                        readonly property bool narrow: width < 520
+                        id: saveHeading
+                        columns: 3
+                        rowSpacing: Theme.gapTiny
                         Layout.fillWidth: true
-                        Layout.topMargin: Theme.gapSmall
-                        spacing: Theme.gap
-                        ColumnLayout {
+                        Layout.topMargin: saveForm.compact ? 0 : Theme.gapSmall
+                        columnSpacing: Theme.gapSmall
+                        Label {
+                            text: "미디어 저장"
+                            Layout.column: 0
+                            Layout.row: 0
                             Layout.fillWidth: true
-                            spacing: Theme.gapTiny
-                            Label { text: "사진 저장"; font.pixelSize: Theme.fontTitle; font.bold: true }
-                            Label {
-                                objectName: "savePlanSummary"
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: Theme.textMuted
-                                text: preferencesDialog.saveSummary
-                            }
+                            font.pixelSize: saveForm.compact ? Theme.fontHeading : Theme.fontTitle
+                            font.bold: true
+                        }
+                        Label {
+                            objectName: "savePlanSummary"
+                            Layout.column: 0
+                            Layout.row: 1
+                            Layout.columnSpan: saveHeading.narrow ? 3 : 1
+                            Layout.fillWidth: true
+                            font.pixelSize: Theme.fontSmall
+                            wrapMode: Text.WordWrap
+                            color: Theme.textMuted
+                            text: preferencesDialog.saveSummary
                         }
                         FlatButton {
                             objectName: "saveResultsButton"
+                            Layout.column: 1
+                            Layout.row: 0
+                            Layout.rowSpan: saveHeading.narrow ? 1 : 2
+                            compact: saveHeading.narrow
                             text: "저장 결과"
                             tone: "chip"
-                            tip: "최근 저장 결과를 보고 남은 사진을 이어서 받습니다."
+                            tip: "최근 저장 결과를 보고 남은 항목을 이어서 받습니다."
                             enabled: !!window.app && !window.app.closing
                             onClicked: window.app.records.openResults("")
                         }
                         FlatButton {
                             objectName: "saveOptionsButton"
+                            Layout.column: 2
+                            Layout.row: 0
+                            Layout.rowSpan: saveHeading.narrow ? 1 : 2
+                            compact: saveHeading.narrow
                             text: "저장 옵션"
                             tone: "chip"
                             tip: "저장할 종류와 폴더 구성, 확인 범위를 바꿉니다."
@@ -1149,41 +1210,81 @@ ApplicationWindow {
                     }
                     Frame {
                         Layout.fillWidth: true
-                        padding: Theme.cardPadding
+                        padding: saveForm.inner
                         visible: !!window.app
                         background: Card {}
                         ColumnLayout {
                             width: parent.width
                             spacing: Theme.gapSmall
-                            Label { text: "1. X 계정"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.gapSmall
-                                FlatCombo {
-                                    id: accountChoice
-                                    Layout.fillWidth: true
-                                    model: window.app ? window.app.accounts.accounts : []
-                                    textRole: "handle"
-                                    valueRole: "user_id"
-                                    currentIndex: window.accountIndex()
-                                    displayText: currentIndex >= 0 ? "@" + currentText : "연결 계정 선택"
-                                    visible: count > 0
-                                    enabled: window.app && !window.app.busy
-                                    onActivated: {
-                                        if (window.app)
-                                            window.app.accounts.selectAccount(currentValue)
-                                        currentIndex = Qt.binding(function() { return window.accountIndex() })
-                                    }
-                                    Accessible.name: "연결된 X 계정"
-                                }
                                 Label {
+                                    text: "X 계정"
+                                    font.bold: true
+                                    Layout.preferredWidth: 64
+                                }
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    visible: !window.app || window.app.accounts.accounts.length === 0
-                                    text: window.app && window.app.accounts.connected ? "연결 정보 저장됨" : "X 로그인을 연결해 주세요"
-                                    color: Theme.textMuted
+                                    spacing: Theme.gapSmall
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: !accountChoice.visible && !accountInput.visible
+                                        color: Theme.textMuted
+                                        wrapMode: Text.WordWrap
+                                        text: "연결된 계정이 없습니다"
+                                    }
+                                    FlatCombo {
+                                        id: accountChoice
+                                        Layout.fillWidth: true
+                                        model: window.app ? window.app.accounts.accounts : []
+                                        textRole: "handle"
+                                        valueRole: "user_id"
+                                        currentIndex: window.accountIndex()
+                                        displayText: currentIndex >= 0 ? "@" + currentText : "연결 계정 선택"
+                                        visible: count > 0
+                                        enabled: window.app && !window.app.busy
+                                        onActivated: {
+                                            if (window.app)
+                                                window.app.accounts.selectAccount(currentValue)
+                                            currentIndex = Qt.binding(function() { return window.accountIndex() })
+                                        }
+                                        Accessible.name: "연결된 X 계정"
+                                    }
+                                    FlatField {
+                                        id: accountInput
+                                        objectName: "saveAccountInput"
+                                        Layout.fillWidth: true
+                                        visible: !!window.app && !window.app.accounts.identity.handle
+                                            && (window.app.accounts.connected || window.app.account.length > 0)
+                                        enabled: window.app && !window.app.busy
+                                        text: window.app ? window.app.account : ""
+                                        placeholderText: "저장할 X 아이디 (@ 없이)"
+                                        maximumLength: 16
+                                        validator: RegularExpressionValidator { regularExpression: /@?[A-Za-z0-9_]{1,15}/ }
+                                        selectByMouse: true
+                                        Accessible.name: "저장할 X 아이디"
+                                        Keys.onEscapePressed: event => {
+                                            text = Qt.binding(function() { return window.app ? window.app.account : "" })
+                                            focus = false
+                                            event.accepted = true
+                                        }
+                                        onEditingFinished: {
+                                            if (window.app)
+                                                window.app.setAccount(text)
+                                            text = Qt.binding(function() { return window.app ? window.app.account : "" })
+                                        }
+                                        onAccepted: {
+                                            if (window.app)
+                                                window.app.setAccount(text)
+                                            text = Qt.binding(function() { return window.app ? window.app.account : "" })
+                                        }
+                                    }
                                 }
                                 FlatButton {
+                                    objectName: "saveConnectButton"
                                     text: window.app && window.app.accounts.authenticationState === "reconnect_required" ? "다시 연결" : "X 연결"
+                                    tone: window.app && !window.app.accounts.connected ? "primary" : "quiet"
                                     implicitHeight: Theme.inputHeight
                                     enabled: window.app && !window.app.busy
                                     onClicked: connectionDialog.open()
@@ -1199,45 +1300,21 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
                             }
-                            FlatField {
-                                id: accountInput
-                                objectName: "saveAccountInput"
-                                Layout.fillWidth: true
-                                visible: window.app && !window.app.accounts.identity.handle
-                                enabled: window.app && !window.app.busy
-                                text: window.app ? window.app.account : ""
-                                placeholderText: "저장할 X 아이디 (@ 없이)"
-                                maximumLength: 16
-                                validator: RegularExpressionValidator { regularExpression: /@?[A-Za-z0-9_]{1,15}/ }
-                                selectByMouse: true
-                                Accessible.name: "저장할 X 아이디"
-                                Keys.onEscapePressed: event => {
-                                    text = Qt.binding(function() { return window.app ? window.app.account : "" })
-                                    focus = false
-                                    event.accepted = true
-                                }
-                                onEditingFinished: {
-                                    if (window.app)
-                                        window.app.setAccount(text)
-                                    text = Qt.binding(function() { return window.app ? window.app.account : "" })
-                                }
-                                onAccepted: {
-                                    if (window.app)
-                                        window.app.setAccount(text)
-                                    text = Qt.binding(function() { return window.app ? window.app.account : "" })
-                                }
-                            }
                             Rectangle {
                                 Layout.fillWidth: true
-                                Layout.topMargin: Theme.gapSmall
+                                Layout.topMargin: saveForm.compact ? 0 : Theme.gapSmall
                                 Layout.bottomMargin: Theme.gapTiny
                                 implicitHeight: 1
                                 color: Theme.line
                             }
-                            Label { text: "2. 저장 위치"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.gapSmall
+                                Label {
+                                    text: "저장 위치"
+                                    font.bold: true
+                                    Layout.preferredWidth: 64
+                                }
                                 Label {
                                     id: outputFolderLabel
                                     Layout.fillWidth: true
@@ -1252,7 +1329,14 @@ ApplicationWindow {
                                     ToolTip.delay: 500
                                     ToolTip.visible: outputFolderHover.hovered && outputFolderLabel.truncated
                                 }
-                                FlatButton { text: "폴더 선택"; enabled: window.app && !window.app.busy; onClicked: window.chooseSaveFolder() }
+                                FlatButton {
+                                    objectName: "saveChooseFolderButton"
+                                    text: "폴더 선택"
+                                    tone: window.app && window.app.accounts.connected && !window.app.outputFolder.length
+                                        ? "primary" : "quiet"
+                                    enabled: window.app && !window.app.busy
+                                    onClicked: window.chooseSaveFolder()
+                                }
                                 FlatButton {
                                     text: "열기"
                                     tone: "ghost"
@@ -1265,20 +1349,37 @@ ApplicationWindow {
                     Frame {
                         Layout.fillWidth: true
                         visible: !!window.app
-                        padding: Theme.cardPadding
+                        padding: saveForm.inner
                         background: Card {}
                         ColumnLayout {
                             width: parent.width
-                            spacing: Theme.gap
-                            Label {
-                                id: saveStatus
-                                text: window.app ? window.app.status : ""
-                                textFormat: Text.PlainText
-                                font.pixelSize: Theme.fontHeading
-                                wrapMode: Text.WordWrap
+                            spacing: saveForm.compact ? Theme.gapSmall : Theme.gap
+                            RowLayout {
                                 Layout.fillWidth: true
-                                color: window.app && window.app.error.length > 0 && text === window.app.error
-                                    ? Theme.error : Theme.text
+                                spacing: Theme.gap
+                                Label {
+                                    id: saveStatus
+                                    text: window.app ? window.app.status : ""
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: Theme.fontHeading
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                    color: window.app && window.app.error.length > 0 && text === window.app.error
+                                        ? Theme.error : Theme.text
+                                }
+                                FlatSwitch {
+                                    objectName: "savedDetailsToggle"
+                                    text: "자세히 보기"
+                                    checked: window.app ? window.app.preferences.detailed_progress : false
+                                    enabled: window.app && !window.app.closing
+                                    onToggled: {
+                                        if (window.app)
+                                            window.app.setPreference("detailed_progress", checked)
+                                        checked = Qt.binding(function() {
+                                            return window.app ? window.app.preferences.detailed_progress : false
+                                        })
+                                    }
+                                }
                             }
                             Label {
                                 text: window.app ? window.app.error : ""
@@ -1330,32 +1431,15 @@ ApplicationWindow {
                                     easing.type: Easing.InOutQuad
                                 }
                             }
-                            RowLayout {
+                            Label {
+                                objectName: "saveCounters"
                                 Layout.fillWidth: true
-                                spacing: Theme.gap
-                                Label {
-                                    objectName: "saveCounters"
-                                    Layout.fillWidth: true
-                                    text: window.app ? "저장 " + window.app.download.savedCount.toLocaleString() +
-                                        "개 · 이미 저장됨 " + window.app.download.skippedCount.toLocaleString() + "개" +
-                                        (window.app.download.unsavedCount > 0
-                                            ? " · 저장 못 함 " + window.app.download.unsavedCount.toLocaleString() + "개" : "") : ""
-                                    color: Theme.textMuted
-                                    wrapMode: Text.WordWrap
-                                }
-                                FlatSwitch {
-                                    objectName: "savedDetailsToggle"
-                                    text: "자세히 보기"
-                                    checked: window.app ? window.app.preferences.detailed_progress : false
-                                    enabled: window.app && !window.app.closing
-                                    onToggled: {
-                                        if (window.app)
-                                            window.app.setPreference("detailed_progress", checked)
-                                        checked = Qt.binding(function() {
-                                            return window.app ? window.app.preferences.detailed_progress : false
-                                        })
-                                    }
-                                }
+                                text: window.app ? "저장 " + window.app.download.savedCount.toLocaleString() +
+                                    "개 · 이미 저장됨 " + window.app.download.skippedCount.toLocaleString() + "개" +
+                                    (window.app.download.unsavedCount > 0
+                                        ? " · 저장 못 함 " + window.app.download.unsavedCount.toLocaleString() + "개" : "") : ""
+                                color: Theme.textMuted
+                                wrapMode: Text.WordWrap
                             }
                             Label {
                                 text: window.app ? window.app.download.notice : ""
@@ -1394,7 +1478,8 @@ ApplicationWindow {
                                     objectName: "saveStartButton"
                                     text: window.app && window.app.accounts.authenticationState === "reconnect_required"
                                         ? "X 계정 다시 연결" : "저장 시작"
-                                    tone: "primary"
+                                    tone: window.app && window.app.accounts.connected && window.app.outputFolder.length
+                                        ? "primary" : "quiet"
                                     large: true
                                     Layout.fillWidth: true
                                     enabled: window.app && !window.app.busy && window.app.accounts.connected &&
@@ -1404,6 +1489,16 @@ ApplicationWindow {
                                         window.app.setAccount(accountInput.text)
                                         window.app.startSave()
                                     }
+                                }
+                                FlatButton {
+                                    objectName: "viewNewMediaButton"
+                                    text: "이번에 저장한 미디어 보기"
+                                    glyph: "\uEB9F"
+                                    visible: !!window.app && window.app.records.hasNewMedia && !window.app.download.running
+                                    enabled: !!window.app && !window.app.operationBusy && !window.app.closing
+                                    tone: "soft"
+                                    large: true
+                                    onClicked: if (window.app.viewNewMedia()) window.currentScreen = 1
                                 }
                                 FlatButton {
                                     text: window.app && window.app.download.stopping ? "중단하는 중" : "중단"
@@ -1480,12 +1575,12 @@ ApplicationWindow {
                     RowLayout {
                         id: galleryHeading
                         objectName: "gallerySearchRow"
-                        spacing: Theme.gapSmall
+                        readonly property bool tight: window.width < 640
+                        spacing: tight ? Theme.gapTiny : Theme.gapSmall
                         Layout.fillWidth: true
                         Layout.bottomMargin: window.smallScreen ? 0 : Theme.gapSmall
                         Label {
-                            text: window.duplicateMode ? "중복 사진"
-                                : (window.app && window.app.library.filterFavoriteOnly ? "즐겨찾기" : "갤러리")
+                            text: window.duplicateMode ? "중복 사진" : "갤러리"
                             color: Theme.text
                             font.bold: true
                             font.pixelSize: galleryHeading.width < 690 ? Theme.fontHeading : Theme.fontPage
@@ -1493,7 +1588,8 @@ ApplicationWindow {
                         Label {
                             objectName: "galleryCount"
                             text: window.galleryModel.total.toLocaleString(Qt.locale(), "f", 0) + "개"
-                            Layout.maximumWidth: window.width < 750 ? 96 : 170
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: Math.min(Math.ceil(implicitWidth) + 1, window.width < 750 ? 96 : 170)
                             ToolTip.visible: truncated && countHover.hovered
                             ToolTip.text: text
                             HoverHandler { id: countHover }
@@ -1524,10 +1620,11 @@ ApplicationWindow {
                             model: ["최근 저장", "최신 게시물", "오래된 게시물", "좋아요순"]
                             enabled: !window.duplicateMode
                             chip: true
-                            implicitWidth: galleryHeading.width < 700 ? 118 : 146
+                            leftPadding: galleryHeading.tight ? 8 : 14
+                            implicitWidth: galleryHeading.tight ? 108 : galleryHeading.width < 700 ? 118 : 146
                             focusPolicy: Qt.TabFocus
                             escapeFocus: gallery
-                            Accessible.name: "사진 정렬"
+                            Accessible.name: "미디어 정렬"
                             onActivated: window.app.library.setFilters(
                                 ["all", "photo", "video", "animated_gif"][mediaFilter.currentIndex],
                                 ["saved", "posted", "posted_oldest", "liked"][currentIndex], window.app.library.filterAuthor)
@@ -1542,10 +1639,11 @@ ApplicationWindow {
                             minimumPopupWidth: 132
                             model: ["작게", "보통", "크게"]
                             currentIndex: window.densityChoice
-                            implicitWidth: glyph ? 96 : 84
+                            leftPadding: galleryHeading.tight ? 8 : 14
+                            implicitWidth: galleryHeading.tight ? 68 : glyph ? 96 : 84
                             focusPolicy: Qt.TabFocus
                             escapeFocus: window.duplicateMode ? duplicateReview : gallery
-                            Accessible.name: "사진 크기"
+                            Accessible.name: "목록의 미디어 크기"
                             onActivated: {
                                 window.setDensity(currentIndex)
                                 if (window.app)
@@ -1560,8 +1658,8 @@ ApplicationWindow {
                             readonly property bool lit: fresh
                             visible: !!window.app
                             glyph: "\uE72C"
-                            text: fresh ? "새 사진 보기" : "새로고침"
-                            tip: fresh ? "저장된 새 사진을 목록에 넣기 (F5)" : "목록 다시 읽기 (F5)"
+                            text: fresh ? "새 미디어 보기" : "새로고침"
+                            tip: fresh ? "새로 저장한 미디어를 목록에 넣기 (F5)" : "목록 다시 읽기 (F5)"
                             onClicked: window.app.refreshGallery()
                             Rectangle {
                                 width: 8
@@ -1578,8 +1676,8 @@ ApplicationWindow {
                             glyph: window.width >= 840 ? "\uE762" : ""
                             objectName: "gallerySelectionToggle"
                             focusPolicy: Qt.TabFocus
-                            leftPadding: 12
-                            rightPadding: 12
+                            leftPadding: galleryHeading.tight ? 8 : 12
+                            rightPadding: leftPadding
                             readonly property bool choosing: !!window.app && window.app.library.selectionMode
                             tone: choosing ? "chip" : "quiet"
                             chosen: choosing
@@ -1587,20 +1685,21 @@ ApplicationWindow {
                                 : choosing ? "선택 끝내기" : "여러 개 선택"
                             Accessible.name: choosing ? "선택 끝내기" : "여러 개 선택"
                             enabled: !!window.app
-                            tip: choosing ? "여러 개 선택 끝내기 (Esc)" : "여러 장을 골라 한 번에 정리하기"
+                            tip: choosing ? "여러 개 선택 끝내기 (Esc)" : "여러 항목을 골라 한 번에 정리하기"
                             onClicked: window.app.library.setSelectionMode(!window.app.library.selectionMode)
                         }
                     }
 
-                    RowLayout {
+                    Item {
                         objectName: "galleryFilterRow"
                         Layout.fillWidth: true
                         visible: !!window.app
-                        spacing: Theme.gapSmall
+                        implicitHeight: Math.max(filterBar.height, previewButton.visible ? previewButton.height : 0)
                         WrapRow {
+                            id: filterBar
                             objectName: "galleryFilterBar"
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignTop
+                            width: parent.width
+                            firstRowInset: previewButton.visible ? previewButton.width + spacing : 0
                             FlatCombo {
                                 id: mediaFilter
                                 objectName: "galleryMediaFilter"
@@ -1648,27 +1747,11 @@ ApplicationWindow {
                                 color: Theme.line
                                 visible: !window.duplicateMode
                             }
-                            FlatButton {
-                                id: favoriteFilterButton
-                                objectName: "galleryFavoriteFilter"
-                                tone: "chip"
-                                focusPolicy: Qt.TabFocus
-                                enabled: !!window.app && !window.app.closing
-                                glyph: chosen ? "\uE735" : "\uE734"
-                                text: "즐겨찾기"
-                                chosen: !!window.app && window.app.library.filterFavoriteOnly
-                                readonly property int count: window.app ? window.app.library.favoriteCount : 0
-                                tip: (chosen ? "즐겨찾기 필터 해제" : "즐겨찾기만 보기") + " (B) · " + count.toLocaleString() + "개"
-                                Accessible.name: tip
-                                Accessible.checkable: true
-                                Accessible.checked: chosen
-                                onClicked: window.app.library.setFavoriteOnly(!chosen)
-                            }
                             FilterChipCombo {
                                 id: authorFilter
                                 objectName: "galleryAuthorFilter"
                                 chosen: applied.length > 0
-                                maxChipWidth: 220
+                                maxChipWidth: Math.max(96, Math.min(220, filterBar.width - filterBar.firstRowInset - 220))
                                 minimumPopupWidth: 280
                                 // The closed chip names the author; the count belongs to the list.
                                 displayText: currentIndex > 0 && model[currentIndex] ? "@" + model[currentIndex].value : "작성자"
@@ -1738,18 +1821,20 @@ ApplicationWindow {
                             // together even when they need a second row.
                             Row {
                                 id: dateActions
-                                spacing: Theme.gapSmall
+                                readonly property bool tight: filterBar.width < 520
+                                spacing: tight ? Theme.gapTiny : Theme.gapSmall
                                 Row {
                                     objectName: "galleryDateRange"
                                     visible: filterToggle.checked
-                                    spacing: 6
+                                    spacing: dateActions.tight ? Theme.gapTiny : 6
                                     FlatCombo {
                                         id: dateFieldChoice
                                         objectName: "galleryDateField"
                                         model: ["게시일", "저장일"]
                                         currentIndex: window.app && window.app.library.dateField === "saved" ? 1 : 0
                                         implicitHeight: Theme.controlHeight
-                                        implicitWidth: 96
+                                        implicitWidth: dateActions.tight ? 84 : 96
+                                        leftPadding: dateActions.tight ? 8 : 14
                                         focusPolicy: Qt.TabFocus
                                         escapeFocus: window.duplicateMode ? duplicateReview : gallery
                                         Accessible.name: "날짜 필터 기준"
@@ -1767,7 +1852,7 @@ ApplicationWindow {
                                         placeholder: "시작 날짜"
                                         accessibleLabel: "시작 날짜"
                                         pickerOpen: datePickerPopup.visible && datePickerPopup.targetField === dateFromFilter
-                                        width: 136
+                                        width: dateActions.tight ? 118 : 136
                                         height: Theme.controlHeight
                                         onPickRequested: datePickerPopup.openFor(dateFromFilter)
                                         onCleared: {
@@ -1778,7 +1863,7 @@ ApplicationWindow {
                                     }
                                     Label {
                                         objectName: "galleryDateSeparator"
-                                        width: 16
+                                        width: dateActions.tight ? 12 : 16
                                         height: Theme.controlHeight
                                         verticalAlignment: Text.AlignVCenter
                                         horizontalAlignment: Text.AlignHCenter
@@ -1792,7 +1877,7 @@ ApplicationWindow {
                                         placeholder: "종료 날짜"
                                         accessibleLabel: "종료 날짜"
                                         pickerOpen: datePickerPopup.visible && datePickerPopup.targetField === dateToFilter
-                                        width: 136
+                                        width: dateFromFilter.width
                                         height: Theme.controlHeight
                                         onPickRequested: datePickerPopup.openFor(dateToFilter)
                                         onCleared: {
@@ -1809,30 +1894,33 @@ ApplicationWindow {
                                     focusPolicy: Qt.TabFocus
                                     tone: "ghost"
                                     width: implicitWidth
-                                    leftPadding: 10
-                                    rightPadding: 10
-                                    text: "× 필터 지우기"
+                                    leftPadding: dateActions.tight ? 4 : 10
+                                    rightPadding: leftPadding
+                                    text: dateActions.tight ? "초기화" : "× 필터 지우기"
+                                    tip: dateActions.tight ? "필터 지우기" : ""
                                     Accessible.name: "필터 초기화"
-                                    visible: !!window.app && (window.app.library.filterSummary.length > 0 || search.displayText.length > 0
-                                        || mediaFilter.currentIndex > 0 || orderChoice.currentIndex > 0 || window.app.library.filterFavoriteOnly || window.app.library.filterDuplicateOnly)
+                                    visible: !!window.app && (search.displayText.length > 0 || mediaFilter.currentIndex > 0
+                                        || orderChoice.currentIndex > 0 || window.app.library.filterDuplicateOnly
+                                        || !!window.app.library.filterAuthor || !!window.app.library.dateFrom || !!window.app.library.dateTo)
                                     onClicked: {
                                         searchDelay.stop()
                                         datePickerPopup.close()
                                         search.clearText()
                                         mediaFilter.currentIndex = orderChoice.currentIndex = 0
-                                        window.app.library.resetFilters()
+                                        window.app.library.clearResultFilters()
                                     }
                                 }
                             }
                         }
                         FlatButton {
+                            id: previewButton
                             objectName: "galleryOpenPreview"
                             leftPadding: window.sideCompact ? Theme.gapSmall : Theme.gapLarge
                             focusPolicy: Qt.TabFocus
-                            Layout.alignment: Qt.AlignTop
+                            anchors.right: parent.right
                             text: "미리보기"
                             visible: gallery.currentIndex >= 0 && !window.duplicateMode
-                            tip: "고른 사진을 크게 보기 (Enter)"
+                            tip: "선택한 미디어 크게 보기 (Enter)"
                             onClicked: previewDialog.open()
                         }
                     }
@@ -1875,7 +1963,7 @@ ApplicationWindow {
                             Layout.minimumWidth: 0
                             text: {
                                 const summary = window.app ? window.app.library.filterSummary : ""
-                                return summary === "중복 사진" || summary === "★ 즐겨찾기" ? "" : summary
+                                return summary === "중복 사진" ? "" : summary
                             }
                             visible: text.length > 0
                             elide: Text.ElideRight
@@ -1985,7 +2073,7 @@ ApplicationWindow {
                                 ? window.app.library.duplicateSummary : "같은 사진을 묶어 한 장씩 남깁니다"
                             ToolTip.visible: guideHover.hovered
                             ToolTip.delay: 450
-                            ToolTip.text: text + "\n즐겨찾기를 뺀 사본의 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
+                            ToolTip.text: text + "\n사본을 모두 정리했을 때 줄어드는 용량입니다. 휴지통을 비우면 공간이 늘어납니다."
                             HoverHandler { id: guideHover }
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
@@ -2004,7 +2092,7 @@ ApplicationWindow {
                                         },
                                         DuplicateHelpRow {
                                             badge: "사본"; badgeColor: Theme.accent
-                                            text: "완전히 같은 파일입니다. 즐겨찾기는 일괄 선택에서 제외합니다."
+                                            text: "완전히 같은 파일입니다. 한 장씩 남기고 사본만 선택할 수 있어요."
                                         },
                                         DuplicateHelpRow {
                                             badge: "비슷함"; badgeColor: Theme.alikeFill
@@ -2079,7 +2167,7 @@ ApplicationWindow {
                                     enabled: !!window.app && !window.app.library.copiesLocked && window.galleryModel.count > 0
                                     tip: window.app && window.app.library.copiesLocked
                                         ? window.app.library.holdReason
-                                        : "불러온 사본 중 즐겨찾기를 빼고 선택"
+                                        : "각 묶음에서 남길 사진 한 장을 빼고 사본만 선택"
                                     text: "사본 일괄 선택"
                                     onClicked: {
                                         // The status says how many copies were picked and how many similar photos were left.
@@ -2156,7 +2244,9 @@ ApplicationWindow {
                     clip: true
                     model: window.galleryModel
                     currentIndex: -1
-                    cellWidth: Math.max(1, Math.floor(width / Math.max(1, Math.floor(width / window.tileWidth))))
+                    readonly property int nominalSize: window.densityChoice === 1 && width >= 380
+                        ? Math.min(window.tileWidth, Math.floor(width / 2)) : window.tileWidth
+                    cellWidth: Math.max(1, Math.floor(width / Math.max(1, Math.floor(width / nominalSize))))
                     cellHeight: Math.round(Math.min(cellWidth - 16, window.tileWidth * 1.16) * 0.65) + 52
                     onCellHeightChanged: {
                         window.stopWheel()
@@ -2335,7 +2425,7 @@ ApplicationWindow {
                             window.app.library.setSelectionMode(false)
                         currentIndex = -1
                         // The library forgets the photo too. Otherwise the next page that loads
-                        // puts the highlight and the scroll position back on it, and F stars it.
+                        // restores the highlight and scroll position on it.
                         if (window.app)
                             window.app.library.forgetOpened()
                     }
@@ -2349,7 +2439,7 @@ ApplicationWindow {
                         required property string thumbUrl
                         required property bool thumbReady
                         required property bool thumbMissing
-                        required property bool favorite
+                        required property string mediaKind
                         property bool activeTile: true
                         readonly property bool batchSelected: {
                             const revision = window.app ? window.app.library.selectionRevision : -1
@@ -2406,11 +2496,20 @@ ApplicationWindow {
                                 missingFile: tile.thumbMissing
                                 captionText: tile.caption
                             }
+                            MediaBadge {
+                                id: tileKind
+                                objectName: "galleryMediaKind"
+                                kind: tile.mediaKind
+                                anchors.right: photo.right
+                                anchors.top: photo.bottom
+                                anchors.topMargin: Theme.gapTiny
+                            }
                             RowLayout {
                                 anchors.left: photo.left
                                 anchors.leftMargin: tileCheck.visible ? tileCheck.width : 0
-                                anchors.right: favBadge.left
-                                anchors.verticalCenter: favBadge.verticalCenter
+                                anchors.right: tileKind.left
+                                anchors.rightMargin: tileKind.visible ? Theme.gapSmall : 0
+                                anchors.verticalCenter: tileKind.verticalCenter
                                 spacing: Theme.gapSmall
                                 readonly property int divider: tile.caption.startsWith("@") ? tile.caption.indexOf(" · ") : -1
                                 Label {
@@ -2471,22 +2570,11 @@ ApplicationWindow {
                                         previewDialog.open()
                                 }
                             }
-                            TileFavorite {
-                                id: favBadge
-                                objectName: "galleryItemFavorite"
-                                anchors.right: photo.right
-                                anchors.top: photo.bottom
-                                anchors.topMargin: Theme.gapTiny
-                                favorite: tile.favorite
-                                highlighted: tileMouse.containsMouse || gallery.currentIndex === tile.index
-                                enabled: !!window.app && !window.app.library.filesLocked
-                                onClicked: window.app.library.toggleFavorite(tile.key)
-                            }
                             TileSelectionCheck {
                                 id: tileCheck
                                 objectName: "galleryItemSelection"
                                 anchors.left: parent.left
-                                anchors.verticalCenter: favBadge.verticalCenter
+                                anchors.verticalCenter: tileKind.verticalCenter
                                 z: 2
                                 visible: !!window.app && window.app.library.selectionMode
                                 enabled: visible && !tile.thumbMissing && !!window.app && window.app.library.canSelect(tile.key)
@@ -2512,19 +2600,12 @@ ApplicationWindow {
                         text: {
                             if (window.app && window.app.library.showingResult && !search.displayText.length
                                     && mediaFilter.currentIndex === 0 && !window.app.library.filterAuthor
-                                    && !window.app.library.filterFavoriteOnly && !window.app.library.filterDuplicateOnly
+                                    && !window.app.library.filterDuplicateOnly
                                     && !window.app.library.dateFrom && !window.app.library.dateTo)
-                                return "이때 저장한 사진을 찾지 못했어요. 사진을 옮겼다면 ‘전체 보기’에서 찾아보세요."
-                            // Only when nothing else narrows the list: otherwise there may well be
-                            // favorites, just none that meet the other conditions too.
-                            if (window.app && window.app.library.filterFavoriteOnly && !search.displayText.length
-                                    && mediaFilter.currentIndex === 0 && !window.app.library.filterAuthor
-                                    && !window.app.library.dateFrom
-                                    && !window.app.library.dateTo)
-                                return "아직 즐겨찾기가 없어요 · 사진의 ★이나 F 키로 담아 보세요"
+                                return "이때 저장한 미디어를 찾지 못했어요. ‘전체 보기’에서 찾아보세요."
                             return search.displayText.length || (window.app && (window.app.library.filterSummary.length > 0
-                                || mediaFilter.currentIndex > 0)) ? "조건에 맞는 사진이 없어요"
-                                : "아직 사진이 없어요 · 저장 화면에서 좋아요를 담아 보세요"
+                                || mediaFilter.currentIndex > 0)) ? "조건에 맞는 미디어가 없어요"
+                                : "아직 저장한 미디어가 없어요 · 저장 화면에서 좋아요를 담아 보세요"
                         }
                         width: Math.max(0, parent.width - 32)
                         horizontalAlignment: Text.AlignHCenter
@@ -2534,95 +2615,13 @@ ApplicationWindow {
                 }
                 // While files are being chosen, what can be done with them stays at the
                 // bottom edge, where it does not push the pictures down.
-                Card {
-                    id: selectionBar
-                    objectName: "gallerySelectionBar"
-                    Layout.fillWidth: true
-                    visible: !!window.app && window.app.library.selectionMode
-                    border.color: Theme.accentLine
-                    implicitHeight: selectionLayout.implicitHeight + 2 * Theme.gapSmall
-                    GridLayout {
-                        id: selectionLayout
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.leftMargin: Theme.gapLarge
-                        anchors.rightMargin: Theme.gapSmall
-                        columns: width >= selectionControls.implicitWidth + selectionActions.implicitWidth + columnSpacing ? 2 : 1
-                        columnSpacing: Theme.gap
-                        rowSpacing: Theme.gapTiny
-                        RowLayout {
-                            id: selectionControls
-                            Layout.fillWidth: true
-                            spacing: Theme.gapTiny
-                            Label {
-                                id: selectionCount
-                                objectName: "gallerySelectionCount"
-                                readonly property string countText: window.app
-                                    ? window.app.library.selectedCount.toLocaleString() + "개 선택" : ""
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: Math.ceil(selectionCountMetrics.advanceWidth)
-                                Layout.minimumWidth: Layout.preferredWidth
-                                text: countText + (window.app && window.app.operationBusy && window.app.library.selectedCount > 0
-                                    ? " · 작업이 끝나면 휴지통으로 이동할 수 있습니다" : "")
-                                font.bold: true
-                                elide: Text.ElideRight
-                                TextMetrics {
-                                    id: selectionCountMetrics
-                                    font: selectionCount.font
-                                    text: selectionCount.countText
-                                }
-                                HoverHandler { id: selectionCountHover }
-                                ToolTip.delay: 500
-                                ToolTip.visible: selectionCountHover.hovered && truncated
-                                ToolTip.text: text
-                            }
-                            FlatButton {
-                                objectName: "gallerySelectLoaded"
-                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                                focusPolicy: Qt.TabFocus
-                                tone: "ghost"
-                                text: "불러온 항목 선택"
-                                enabled: !!window.app
-                                tip: window.duplicateMode ? "즐겨찾기를 뺀 항목 선택 (Ctrl+A)"
-                                     : "지금 불러온 사진을 모두 선택 (Ctrl+A)"
-                                onClicked: window.app.library.selectLoaded()
-                            }
-                            FlatButton {
-                                objectName: "galleryInvertSelection"
-                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                                focusPolicy: Qt.TabFocus
-                                tone: "ghost"
-                                text: "선택 반전"
-                                tip: window.duplicateMode ? "즐겨찾기를 뺀 항목의 선택 반전 (Ctrl+I)"
-                                     : "불러온 항목 중 고르지 않은 것만 선택 (Ctrl+I)"
-                                onClicked: window.app.library.invertSelection()
-                            }
-                            FlatButton {
-                                objectName: "gallerySelectionClear"
-                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                                focusPolicy: Qt.TabFocus
-                                tone: "ghost"
-                                text: "선택 해제"
-                                onClicked: window.app.library.clearSelection()
-                            }
-                        }
-                        RowLayout {
-                            id: selectionActions
-                            Layout.alignment: Qt.AlignRight
-                            spacing: Theme.gapSmall
-                            FlatButton {
-                                objectName: "galleryRecycleSelected"
-                                leftPadding: selectionLayout.width < 720 ? Theme.gapSmall : Theme.gapLarge
-                                focusPolicy: Qt.TabFocus
-                                tone: "danger"
-                                text: "휴지통으로"
-                                enabled: window.app && !window.app.busy && !window.app.library.filesLocked && window.app.library.selectedCount > 0
-                                tip: window.app && window.app.library.filesLocked ? (window.app ? window.app.library.holdReason : "") : ""
-                                onClicked: window.app.management.prepareDelete(window.app.library.selectedKeys)
-                            }
-                        }
-                    }
+                MediaSelectionBar {
+                    prefix: "gallery"
+                    library: window.app ? window.app.library : null
+                    waiting: !!window.app && window.app.operationBusy
+                    canRecycle: !!window.app && !window.app.busy && !window.app.library.filesLocked
+                    lockReason: library && library.filesLocked ? library.holdReason : ""
+                    onRecycleRequested: window.app.management.prepareDelete(library.selectedKeys)
                 }
             }
 
@@ -2632,6 +2631,7 @@ ApplicationWindow {
                 objectName: "unsavedReview"
                 app: window.app
                 tileWidth: window.tileWidth
+                popupParent: window.popupParent
                 onBackRequested: window.currentScreen = 1
             }
 
@@ -2735,13 +2735,6 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: "B"
-        enabled: window.letterKeysFree
-        onActivated: {
-            window.app.library.setFavoriteOnly(!window.app.library.filterFavoriteOnly)
-        }
-    }
-    Shortcut {
         sequence: "S"
         enabled: window.letterKeysFree && !statisticsDialog.visible
         onActivated: {
@@ -2783,19 +2776,9 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: "F"
-        enabled: window.letterKeysFree && !window.duplicateMode
-            && (!!window.app.library.selectedKey || gallery.currentIndex >= 0)
-        onActivated: {
-            const key = window.app.library.selectedKey || (gallery.currentItem ? gallery.currentItem.key : "")
-            if (!key)
-                return
-            window.flashNotice(window.app.library.favoriteNotice(key))
-        }
-    }
-    Shortcut {
         sequence: "F1"
-        enabled: (window.currentScreen === 1 || window.currentScreen === 3) && !window.modalOpen && !!window.app && !window.app.closing
+        enabled: window.currentScreen !== 4 && !window.modalOpen && !window.menuOpen && !window.listOpen
+            && !!window.app && !window.app.closing
         onActivated: shortcutHelp.open()
     }
     Shortcut {
@@ -2847,19 +2830,6 @@ ApplicationWindow {
         // went on to another photo stays in the status line.
         property string noticeKey: ""
         readonly property string openedKey: window.app ? window.app.library.selectedKey : ""
-        function toggleFavorite() {
-            if (!window.app || !window.app.library.selectedKey)
-                return
-            const note = window.app.library.favoriteNotice(window.app.library.selectedKey)
-            window.flashNotice(note)
-            if (note && window.app.library.status === note) {
-                notice = note
-                noticeKey = openedKey
-            } else {
-                notice = ""
-                noticeKey = ""
-            }
-        }
         function resetScroll() {
             if (previewMetaScroll.contentItem)
                 previewMetaScroll.contentItem.contentY = 0
@@ -2897,11 +2867,6 @@ ApplicationWindow {
             onActivated: {
                 window.app.library.nextItem()
             }
-        }
-        Shortcut {
-            sequence: "F"
-            enabled: previewDialog.shortcutActive && !!window.app && !!window.app.library.selectedKey
-            onActivated: previewDialog.toggleFavorite()
         }
         PreviewShortcuts {
             preview: selectedMedia
@@ -3011,16 +2976,6 @@ ApplicationWindow {
                     onClicked: window.recycleOpened()
                 }
                 FlatButton { text: "원문 보기"; enabled: window.app && window.app.library.selectedSource.length > 0; onClicked: window.app.library.openSource() }
-                FlatButton {
-                    objectName: "previewFavoriteButton"
-                    text: window.app && window.app.library.selectedIsFavorite ? "★ 즐겨찾기 해제" : "☆ 즐겨찾기"
-                    // A state that is on, like a filter: lit, not the dialog's main action.
-                    tone: "chip"
-                    chosen: !!window.app && window.app.library.selectedIsFavorite
-                    enabled: !!window.app && !!window.app.library.selectedKey
-                    tip: window.app && window.app.library.selectedIsFavorite ? "즐겨찾기 해제 (F)" : "즐겨찾기 추가 (F)"
-                    onClicked: previewDialog.toggleFavorite()
-                }
             }
             DialogButtons {
                 Layout.fillWidth: true
@@ -3559,7 +3514,7 @@ ApplicationWindow {
     FolderDialog {
         id: folderDialog
         objectName: "saveFolderDialog"
-        title: "사진을 저장할 폴더"
+        title: "미디어를 저장할 폴더"
         // Qt's own folder dialog stays on the drive it opened on, so a folder
         // on D: made C: unreachable. The Windows dialog lists every drive.
         onAccepted: if (window.app) window.app.setOutputFolder(selectedFolder.toString())
@@ -3652,7 +3607,8 @@ ApplicationWindow {
 
     ShortcutHelp {
         id: shortcutHelp
-        parent: popupHost
+        parent: pageHost
+        navigator: window
     }
 
     StatisticsDialog {
@@ -3691,7 +3647,9 @@ ApplicationWindow {
 
     SavedSearchDialog {
         id: savedSearchDialog
-        parent: popupHost
+        parent: pageHost
+        navigator: window
+        onSearchApplied: window.currentScreen = 1
         app: window.app
     }
 
@@ -3756,7 +3714,7 @@ ApplicationWindow {
         onAccepted: if (window.app) window.app.repairRecords()
         Label {
             width: parent.width
-            text: "손상된 기록을 백업한 뒤 복구합니다. 사진·영상은 유지됩니다."
+            text: "손상된 기록을 백업한 뒤 복구합니다. 저장한 파일은 그대로 남습니다."
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
         }
@@ -3784,7 +3742,6 @@ ApplicationWindow {
                 if (window.activePage)
                     window.currentScreen = 0
                 updateNotice.close()
-                shortcutHelp.close()
                 storageDialog.close()
                 repairDialog.close()
                 folderDialog.close()

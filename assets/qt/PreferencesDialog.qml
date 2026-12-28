@@ -158,7 +158,7 @@ WorkspacePage {
                 FlatSwitch {
                     Layout.fillWidth: true
                     trailing: true
-                    text: "저장 전 사진 확인"
+                    text: "직접 저장할 때 사진마다 확인"
                     checked: dialog.pref("confirm_each", false) === true
                     onToggled: {
                         dialog.app.setPreference("confirm_each", checked)

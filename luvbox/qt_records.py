@@ -220,6 +220,7 @@ class RecordsController(QObject):
     changed = Signal()
     # Count refreshes also emit changed. The open page, including its preview
     # images, is replaced only when that page itself changes.
+    runRowsChanged = Signal()
     unsavedRowsChanged = Signal()
     # Which tiles of the open page are chosen; cleared when the page changes.
     unsavedSelectionChanged = Signal()
@@ -240,6 +241,7 @@ class RecordsController(QObject):
         self._closing = False
         self._active = set()
         self._report = {}
+        self.last_media = None
         self._report_busy = False
         self._report_serial = 0
         self._report_retry = {}
@@ -288,7 +290,7 @@ class RecordsController(QObject):
         self._shutdown_timer.setInterval(50)
         self._shutdown_timer.timeout.connect(self._poll_shutdown)
 
-    @Property("QVariantList", notify=changed)
+    @Property("QVariantList", notify=runRowsChanged)
     def runRows(self): return self._run_rows
     @Property(int, notify=changed)
     def runTotal(self): return self._run_total
@@ -390,6 +392,7 @@ class RecordsController(QObject):
         self._retry_serial += 1
         self._retry_rounds.clear()
         self._undo_link = None
+        self.last_media = None
         self.closeResults()
         self.clearCandidates()
         self._retry_undo = None
@@ -400,6 +403,7 @@ class RecordsController(QObject):
         self._unsaved_total = self._unsaved_pages = self._unsaved_page = 0
         self._run_rows, self._run_tokens = [], {}
         self._run_total = self._run_page = self._run_pages = 0
+        self.runRowsChanged.emit()
         self._run_busy = self._unsaved_busy = self._unsaved_mutating = self._retry_busy = False
         self._unsaved_status = self._unsaved_error = self._run_error = self._run_note = ""
         self._retryable_total = None
@@ -474,6 +478,18 @@ class RecordsController(QObject):
         if "unsaved" in self._active:
             self._load_unsaved(self._unsaved_page, "through")
 
+    @Property(bool, notify=changed)
+    def hasNewMedia(self):
+        return self.last_media is not None
+
+    def remember_media(self, result):
+        self.last_media = None
+        if isinstance(result, dict):
+            key, stamp = result.get("id"), result.get("stamp")
+            if type(key) is int and 0 < key < 2**63 and isinstance(stamp, str):
+                self.last_media = (key, display_time(stamp))
+        self.changed.emit()
+
     @Property("QVariantMap", notify=resultChanged)
     def saveResult(self):
         return self._report
@@ -513,6 +529,8 @@ class RecordsController(QObject):
     @Slot()
     def eraseResult(self):
         if not self._report_busy and self._report.get("id", 0) > 0 and not self._report.get("running"):
+            if self.last_media and self.last_media[0] == self._report["id"]:
+                self.remember_media(None)
             self._read_report(self._report["id"], "all", 0, forget=True)
 
     @Slot("QVariantList", result="QVariantList")
@@ -635,14 +653,18 @@ class RecordsController(QObject):
                 else "선택한 항목의 상태가 바뀌었습니다. 목록을 다시 확인해 주세요." if resume and not selected
                 else "선택한 항목의 상태가 바뀌었습니다. 목록을 다시 확인해 주세요." if remove and not removed
                 else f"{removed:,}개를 대기 목록에서 뺐습니다. 파일과 다음 저장에는 영향이 없습니다." if removed
-                else "크기 제한을 올리면 더 받을 수 있습니다." if len(filtered) > len(retry)
+                else "이 조건에 해당하는 항목이 없습니다. 남은 항목 전체를 확인해 보세요." if not filtered and pending
+                else "설정에서 동영상·GIF 크기 제한을 올리면 더 받을 수 있습니다." if len(filtered) > len(retry)
                 else "직접 제외한 항목은 직접 제외 목록에서 다시 받으세요." if excluded
                 else "남은 항목이 없습니다." if not filtered
                 else "중단 전에 확인하지 못한 항목은 미완료로 표시합니다." if not aggregate and picked["recovered"]
                 else "한 번에 2,000개씩 받습니다. 나머지는 남은 항목 모아보기에서 이어받으세요." if len(retry) > RETRY_LIMIT
                 else "")
+        counts = {} if aggregate else picked["media_counts"]
+        media_label = " · ".join(f"{label} {counts[kind]:,}개" for kind, label in _MEDIA.items() if counts.get(kind))
         return dict(id=-1 if aggregate else picked["id"], choices=choices, filter=reason, page=page, pages=pages,
-                    rows=items, summary=summary, running=running, photos=0 if aggregate else picked["photos"],
+                    rows=items, summary=summary, running=running, mediaCount=0 if aggregate else picked["media_count"],
+                    mediaLabel=media_label,
                     date="" if aggregate else display_time(picked["stamp"]),
                     totals=[len(pending)] + [sum(r["group"] == k for r in pending)
                                              for k in ("failed", "size", "waiting", "incomplete")],
@@ -1111,12 +1133,17 @@ class RecordsController(QObject):
                 kind == "unsaved" and payload[4] == "append")
             if prioritized:
                 # Run history, user actions, and cached appends run before background full-library counts.
-                front = [entry for entry in self._pending if entry[0] != "counts"]
-                back = [entry for entry in self._pending if entry[0] == "counts"]
+                front = [entry for entry in self._pending if entry[0] not in {"counts", "retire"}]
+                back = [entry for entry in self._pending if entry[0] in {"counts", "retire"}]
                 self._pending = deque([*front, item, *back])
             else:
                 self._pending.append(item)
             self._condition.notify()
+
+    def retire_old_marks(self):
+        from .retired_favorites import upgrade_private_records
+
+        self._enqueue("retire", upgrade_private_records(), replace=True)
 
     def _work(self):
         paired_serial = None
@@ -1127,6 +1154,10 @@ class RecordsController(QObject):
                     return
                 kind, generation, payload = self._pending.popleft()
                 context = self._context
+            if kind == "retire":
+                if next(payload, None):
+                    self._enqueue(kind, payload)
+                continue
             if generation != self._generation and kind != "tail":
                 continue
             account, output_dir, separate = context
@@ -1536,6 +1567,7 @@ class RecordsController(QObject):
                     result.get("total", 0), result.get("page", 0), result.get("pages", 0))
                 self._run_note = ("이전 버전에서 저장한 기록은 읽지 못해 표시하지 않았습니다."
                                   if result.get("legacy_unreadable") else "")
+                self.runRowsChanged.emit()
         elif kind == "unsaved":
             if result.get("serial", self._unsaved_serial) != self._unsaved_serial:
                 return

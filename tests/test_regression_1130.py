@@ -58,7 +58,7 @@ class LocalStoreAuditTests(unittest.TestCase):
                     with LocalFolderStore(self.folder, path=catalog) as store:
                         self.add_rows(store, rows)
                         with store._write() as db:
-                            db.execute("UPDATE local_files SET favorite=1 WHERE rel_path='photo-120.jpg'")
+                            db.execute("UPDATE local_files SET filesize=120 WHERE rel_path='photo-120.jpg'")
                             db.execute("UPDATE local_files SET filesize=110, mtime_ns=2 WHERE rel_path='photo-121.jpg'")
                         grouped = order == "duplicates"
                         read = store.duplicate_cursor if grouped else lambda **kw: store.record_cursor(order=order, **kw)

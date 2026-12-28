@@ -28,7 +28,6 @@ class GalleryFilterEditTests(unittest.TestCase):
                 path.write_bytes(b"fixture")
                 store.record_media("flat", {"tweet_id": str(number), "num": 1,
                                            "type": "photo", "author": "offline"}, path)
-                store.toggle_favorite("flat", str(number), 1, "photo")
         self.library = LibraryController()
         self.library.model._batch_size = 3
         self.addCleanup(self.close)
@@ -65,17 +64,23 @@ class GalleryFilterEditTests(unittest.TestCase):
         self.assertEqual(self.library.model.total, total)
         self.assertEqual(len(list(self.output.glob("*.jpg"))), 7)
 
-    def test_unfavorite_updates_the_filtered_list_and_preserves_the_last_page(self):
-        self.library.setFavoriteOnly(True)
+    def remove_from_catalog(self):
+        key = self.library.selectedKey
+        with closing(HistoryStore.for_storage(self.paths)) as store, store._db as db:
+            db.execute("DELETE FROM media WHERE tweet_id=?", (key.split("_")[2],))
+        self.assertTrue(self.library.removeDeleted([key]))
+
+    def test_removal_updates_the_filtered_list_and_preserves_the_last_page(self):
+        self.library.search("offline")
         removed = self.open_first()
-        self.assertFalse(self.library.toggleSelectedFavorite())
+        self.remove_from_catalog()
         self.assert_remaining(removed)
 
     def test_an_edit_that_takes_a_photo_out_of_the_filter_keeps_the_place_in_the_list(self):
         """1.10.5 read the list again: back to the top, the preview closed. Now only that tile goes."""
         resets = []
         self.library.model.modelReset.connect(lambda: resets.append(1))
-        self.library.setFavoriteOnly(True)
+        self.library.search("offline")
         self.wait(lambda: not self.library.model.busy and self.library.model.count == 3)
         self.library.model.loadMore()                      # the person has scrolled on: six tiles
         self.wait(lambda: not self.library.model.busy and self.library.model.count == 6)
@@ -83,7 +88,7 @@ class GalleryFilterEditTests(unittest.TestCase):
         self.library.selectItem(rows[4])                    # the fifth photo is open
         self.wait(lambda: not self.library.selectionBusy and self.library.selectedKey == rows[4])
         before = len(resets)
-        self.library.toggleSelectedFavorite()
+        self.remove_from_catalog()
         self.wait(lambda: not self.library.selectionBusy and self.library.selectedKey == rows[5])
         self.assertEqual(len(resets), before)               # the list was not read again
         self.assertEqual([row["key"] for row in self.library.model._rows],
@@ -94,8 +99,6 @@ class GalleryFilterEditTests(unittest.TestCase):
         import hashlib
         keys = [("flat", str(n), 1, "photo") for n in range(101, 104)]
         with closing(HistoryStore.for_storage(self.paths)) as store:
-            for key in keys:
-                store.toggle_favorite(*key)
             store.save_image_hashes([(*key, 7, hashlib.sha256(b"fixture").hexdigest(), "0" * 16)
                                      for key in keys])
             store.save_clusters([keys])
@@ -107,22 +110,24 @@ class GalleryFilterEditTests(unittest.TestCase):
                       and library.model.count == 3 and bool(library.duplicateGroups))
             return library.duplicateGroups[0]["items"]
 
-        self.assertTrue(library.toggleFavorite(items()[1]["key"]))
-        self.assertTrue(items()[0]["favorite"])
+        self.assertTrue(items()[0]["keeper"])
         self.assertEqual(library.selectDuplicateCopies(), 2)
-        self.assertFalse(library.toggleFavorite(items()[0]["key"]))
+        with closing(HistoryStore.for_storage(self.paths)) as store, store._db as db:
+            db.execute("UPDATE image_hashes SET filesize=10 WHERE tweet_id='102'")
+        library._duplicate_marks_changed("")
         current = items()
         self.assertTrue(current[0]["keeper"])
         self.assertFalse(library.isSelected(current[0]["key"]))
         self.assertEqual(library.selectedKeys, [current[2]["key"]])
         self.assertIn("선택을 해제했습니다", library.status)
-        # Repeating a favorite edit must not turn a restored automatic pick
-        # into an explicit selection.
-        self.assertTrue(library.toggleFavorite(current[1]["key"]))
-        self.assertEqual(library.addToSelection([item["key"] for item in items()]), 1)
-        self.assertFalse(library.toggleFavorite(items()[0]["key"]))
-        current = items()
-        self.assertEqual(library.selectedKeys, [current[2]["key"]])
+        # A repeated refresh must not turn an automatic pick into an explicit selection.
+        library._duplicate_marks_changed("")
+        self.assertTrue(items()[0]["keeper"])
+        with closing(HistoryStore.for_storage(self.paths)) as store, store._db as db:
+            db.execute("UPDATE image_hashes SET filesize=20 WHERE tweet_id='101'")
+        library._duplicate_marks_changed("")
+        self.assertTrue(items()[0]["keeper"])
+        self.assertEqual(library.selectedKeys, [])
 
     def test_near_duplicate_copies_only_allows_subcopy_deletion_with_near_keeper(self):
         with closing(HistoryStore.for_storage(self.paths)) as store:

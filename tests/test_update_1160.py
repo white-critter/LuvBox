@@ -76,7 +76,6 @@ class LibraryTests(unittest.TestCase):
         self.source = self.paths.media_dir / "writer_10_1.png"
         Image.new("RGB", (32, 32), "blue").save(self.source)
         store.record_media("flat", dict(tweet_id="10", num=1, type="photo", author={"name": "writer"}), self.source)
-        store.toggle_favorite("flat", *self.key)
         folder = self.paths.media_dir / "옮긴 사진"
         folder.mkdir()
         self.moved_path = self.source.rename(folder / "여름.png")
@@ -98,7 +97,7 @@ class LibraryTests(unittest.TestCase):
             relink.connect(store, found[1][0])
         with closing(HistoryStore.for_storage(self.paths)) as store:
             self.assertFalse(store._lost_targets([self.key]))
-            self.assertTrue(store.is_favorite("flat", *self.key))
+            self.assertEqual(store.record_page(query="10", include_deleted=False)["total"], 1)
             self.assertNotIn(self.key, store.ignored_media())
             self.assertEqual(store._lost_locations(self.key)[0]["path"], str(self.moved_path))
             self.assertFalse(self.source.exists())

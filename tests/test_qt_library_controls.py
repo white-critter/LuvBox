@@ -200,30 +200,17 @@ class LibraryControlsTests(unittest.TestCase):
         self.wait(lambda: len(calls) >= 2 and self.library._counts_loaded)
         self.assertEqual(self.library.duplicateCount, 3)
 
-    def test_a_late_favorite_count_cannot_replace_a_newer_total_in_the_same_gallery(self):
-        from threading import Event
-
-        held, calls, seen = Event(), [], []
-        self.wait(lambda: self.library._favorite_count_loaded)
-        app_data_isolation.connect_for_test(self, self.library.changed, lambda: seen.append(self.library.favoriteCount))
-
-        def counts(generation):
-            calls.append(generation)
-            if len(calls) == 1:
-                held.wait(5)
-                return 999
-            return 2
-
-        self.repository.favorite_count = counts
-        self.library._request_favorite_count()
-        try:
-            self.wait(lambda: len(calls) == 1)
-            self.library._request_favorite_count()
-        finally:
-            held.set()
-        self.wait(lambda: len(calls) == 2 and self.library._favorite_count_loaded)
-        self.assertEqual(calls[0], calls[1])
-        self.assertEqual(self.library.favoriteCount, 2)
+    def test_late_duplicate_count_cannot_replace_a_newer_scan_in_the_same_gallery(self):
+        self.wait(lambda: self.library._counts_loaded)
+        seen = []
+        app_data_isolation.connect_for_test(self, self.library.changed,
+                                            lambda: seen.append(self.library.duplicateCount))
+        generation = self.library._generation
+        stamp = self.library._duplicate_count_stamp
+        self.library._duplicate_count_stamp += 1
+        self.library._accept((generation, 0, "duplicate_counts", (str(stamp + 1), 2), ""))
+        self.library._accept((generation, 0, "duplicate_counts", (str(stamp), 999), ""))
+        self.assertEqual(self.library.duplicateCount, 2)
         self.assertNotIn(999, seen)
 
     def test_a_drag_adds_to_the_selection_only_while_selecting_was_switched_on(self):
@@ -277,8 +264,6 @@ class LibraryControlsTests(unittest.TestCase):
         self.library.forgetOpened()
         self.assertEqual((self.library.selectedKey, self.library._selection_key, self.library.busy), ("", "", False))
         self.assertEqual(self.library.selectedKeys, [second])
-        # With nothing opened, the favourite key has no photo to act on.
-        self.assertFalse(self.library.toggleSelectedFavorite())
         # Forgetting while a photo is still loading drops that request too.
         self.library.selectItem(first)
         self.library.forgetOpened()
@@ -286,23 +271,19 @@ class LibraryControlsTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.library.selectedKey, "")
 
-    def test_failed_favorite_write_preserves_displayed_state(self):
-        key = self.library.model._rows[0]["key"]
-        self.library.selectItem(key)
-        self.wait(lambda: not self.library.busy)
-        self.library._selected["favorite"] = True
-        self.library.model.setFavorite(key, True)
-        self.repository.toggle_favorite = lambda key, generation: None
-        self.assertFalse(self.library.toggleSelectedFavorite())
-        self.assertTrue(self.library._selected["favorite"])
-        self.assertTrue(self.library.model._rows[0]["favorite"])
-        self.assertIn("저장하지 못했습니다", self.library.status)
-        self.repository.toggle_favorite = lambda key, generation: False
-        self.assertFalse(self.library.toggleSelectedFavorite())
-        self.assertFalse(self.library._selected["favorite"])
-        self.assertFalse(self.library.model._rows[0]["favorite"])
-        self.assertNotIn("저장하지 못했습니다", self.library.status)
-
+    def test_clear_filters_preserves_receipt_until_explicitly_leaving_results(self):
+        self.assertTrue(self.library.show_result(17, "어제"))
+        self.library.setFilters("video", "posted", "test")
+        self.library.search("music")
+        self.library.recentDays(7)
+        self.library.clearResultFilters()
+        self.assertTrue(self.library.showingResult)
+        self.assertEqual(self.library.filterSummary, "이번에 저장한 미디어 · 어제")
+        self.assertEqual(self.library.search_settings()["kind"], "all")
+        self.assertEqual(self.library.search_settings()["order"], "saved")
+        self.library.resetFilters()
+        self.assertFalse(self.library.showingResult)
+        self.assertEqual(self.library.filterSummary, "")
 
     def test_thumbnail_decoders_follow_the_cores_within_two_to_four(self):
         from luvbox.qt_library import _thumbnail_workers
@@ -311,18 +292,14 @@ class LibraryControlsTests(unittest.TestCase):
                 self.assertEqual(_thumbnail_workers(), expected)
         self.assertIn(self.library.provider._worker_count, (2, 3, 4))
 
-    def test_favorite_notice_reports_a_failed_save_instead_of_a_removal(self):
-        key = self.library.model._rows[0]["key"]
-        self.repository.toggle_favorite = lambda key, generation: True
-        self.assertEqual(self.library.favoriteNotice(key), "즐겨찾기에 추가했습니다.")
-        self.assertTrue(self.library.model._rows[0]["favorite"])
-        self.repository.toggle_favorite = lambda key, generation: None
-        self.assertIn("저장하지 못했습니다", self.library.favoriteNotice(key))
-        self.assertTrue(self.library.model._rows[0]["favorite"])
-        self.repository.toggle_favorite = lambda key, generation: False
-        self.assertEqual(self.library.favoriteNotice(key), "즐겨찾기에서 제외했습니다.")
-        self.assertFalse(self.library.model._rows[0]["favorite"])
-        self.assertEqual(self.library.favoriteNotice(""), "")
+    def test_conditions_that_depend_on_a_retired_filter_never_open_unfiltered(self):
+        self.library.search("기존")
+        saved = dict(self.library.search_settings(), favorites=True, query="바뀜")
+        self.assertFalse(self.library.restore_search(saved))
+        self.assertEqual(self.library.searchText, "기존")
+        self.assertTrue(self.library.restore_search(dict(saved, favorites=False)))
+        self.assertEqual(self.library.searchText, "바뀜")
+        self.assertNotIn("favorites", self.library.search_settings())
 
     def test_clear_selection_resets_selected_keys_and_status(self):
         keys = [row["key"] for row in self.library.model._rows]
@@ -339,12 +316,12 @@ class LibraryControlsTests(unittest.TestCase):
         self.assertTrue(self.repository._duplicate_cancel.is_set())
         self.assertIn("중단", self.library.status)
 
-    def test_toggle_favorite_filter(self):
-        self.assertFalse(self.library.filterFavoriteOnly)
-        self.library.setFavoriteOnly(True)
-        self.assertTrue(self.library.filterFavoriteOnly)
-        self.library.setFavoriteOnly(False)
-        self.assertFalse(self.library.filterFavoriteOnly)
+    def test_media_kinds_replace_the_retired_model_role_and_commands(self):
+        roles = self.library.model.roleNames().values()
+        self.assertIn(b"mediaKind", roles)
+        self.assertNotIn(b"favorite", roles)
+        for command in ("setFavoriteOnly", "toggleFavorite", "toggleSelectedFavorite", "favoriteNotice"):
+            self.assertFalse(hasattr(self.library, command), command)
 
 
 if __name__ == "__main__":

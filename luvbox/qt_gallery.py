@@ -18,7 +18,7 @@ from .thumbcache import cloud_only
 
 
 _KEY = re.compile(r"[A-Za-z0-9_-]{1,96}\Z")
-_READ_ERROR = "사진 목록을 불러오지 못했습니다."
+_READ_ERROR = "미디어 목록을 불러오지 못했습니다."
 _LOOKAHEAD_CAP = 48
 _TIMING_CAP = 8192
 _READ_RETRY_DELAYS = (0.1, 0.2, 0.4)
@@ -502,7 +502,7 @@ class GalleryModel(QAbstractListModel):
     ThumbUrlRole = KeyRole + 2
     ThumbReadyRole = KeyRole + 3
     ThumbMissingRole = KeyRole + 4
-    FavoriteRole = KeyRole + 5
+    MediaTypeRole = KeyRole + 5
     GroupRole = KeyRole + 6
     KeeperRole = KeyRole + 7
     DetailRole = KeyRole + 8
@@ -583,7 +583,7 @@ class GalleryModel(QAbstractListModel):
     def roleNames(self):
         return {self.KeyRole: b"key", self.CaptionRole: b"caption",
                 self.ThumbUrlRole: b"thumbUrl", self.ThumbReadyRole: b"thumbReady",
-                self.ThumbMissingRole: b"thumbMissing", self.FavoriteRole: b"favorite",
+                self.ThumbMissingRole: b"thumbMissing", self.MediaTypeRole: b"mediaKind",
                 self.GroupRole: b"group", self.KeeperRole: b"keeper", self.DetailRole: b"detail",
                 self.CopyRole: b"copy"}
 
@@ -604,8 +604,8 @@ class GalleryModel(QAbstractListModel):
             return row["key"] in self._ready
         if role == self.ThumbMissingRole:
             return row["key"] in self._missing
-        if role == self.FavoriteRole:
-            return bool(row.get("favorite", False))
+        if role == self.MediaTypeRole:
+            return row.get("media_type", "")
         if role == self.GroupRole:
             return row.get("group", 0)
         if role == self.KeeperRole:
@@ -618,13 +618,6 @@ class GalleryModel(QAbstractListModel):
 
     def thumb_url(self, key):
         return f"image://{self._image_provider}/{quote(key, safe='')}?generation={self._generation}"
-
-    def setFavorite(self, key, favorite):
-        pos = self._positions.get(key)
-        if pos is not None and 0 <= pos < len(self._rows):
-            self._rows[pos]["favorite"] = bool(favorite)
-            index = self.index(pos, 0)
-            self.dataChanged.emit(index, index, [self.FavoriteRole])
 
     def removeKeys(self, keys):
         """Drop rows that left the library, keeping the others and the scroll position.
@@ -730,8 +723,7 @@ class GalleryModel(QAbstractListModel):
                     if not isinstance(key, str) or not _KEY.fullmatch(key) or not isinstance(caption, str):
                         raise ValueError("invalid gallery row")
                     entry = {"key": key, "caption": caption[:500],
-                             "missing": bool(row.get("missing", False)),
-                             "favorite": bool(row.get("favorite", False))}
+                             "missing": bool(row.get("missing", False))}
                     # Duplicate view only: which group a row belongs to, whether it is the one to
                     # keep, and whether it is a copy (a photo before it has its bytes).
                     group = row.get("group", 0)

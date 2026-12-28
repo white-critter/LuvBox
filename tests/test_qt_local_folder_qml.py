@@ -252,21 +252,22 @@ def scene():
         QTest.keyClick(window, Qt.Key.Key_Escape)
         wait(lambda: not preview.property("visible"), "preview closed")
         assert preview_media.property("_released"), "preview released handle on close"
-        # The tab's keys: F stars the opened photo; Ctrl+F focuses search without toggling favorite; F1 lists the keys.
+        # Retired shortcuts do nothing. Ctrl+F and F1 retain the current item.
         opened = local.selectedKey
         QTest.keyClick(window, Qt.Key.Key_F)
-        wait(lambda: local.selectedIsFavorite, "starred with F")
+        QTest.keyClick(window, Qt.Key.Key_B)
+        assert local.selectedKey == opened and not local.filterSummary
         QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
         wait(lambda: find("localFolderSearch").property("activeFocus"), "Ctrl+F focuses search")
-        assert local.selectedIsFavorite, "Ctrl+F must not toggle favorite"
+        assert local.selectedKey == opened
         QTest.keyClick(window, Qt.Key.Key_Escape)
         wait(lambda: find("localFolderGrid").property("activeFocus"), "Esc returns focus to grid")
         QTest.keyClick(window, Qt.Key.Key_F1)
         help_dialog = find("shortcutHelp")
-        wait(lambda: help_dialog.property("visible"), "key list")
+        wait(lambda: help_dialog.property("selected") and not window.property("modalOpen"), "key list")
         assert any(section["title"] == "폴더 정리" for section in help_dialog.property("sections").toVariant())
         QTest.keyClick(window, Qt.Key.Key_Escape)
-        wait(lambda: not help_dialog.property("visible"), "key list closed")
+        wait(lambda: window.property("currentScreen") == 3 and not help_dialog.property("visible"), "key list closed")
         assert local.selectedKey == opened
         # Dragging across tiles draws a rectangle and picks what it touches.
         tiles = sorted(shown("localFolderTile"), key=lambda item: (item.mapToScene(QPointF(0, 0)).y(),
@@ -291,11 +292,16 @@ def scene():
         assert current.property("key") not in local.selectedKeys
         assert accessible.evaluate()[0] is False, "focused tile was still reported as selected after deselection"
         local.toggleSelection(current.property("key"))
-        window.resize(680, 480)
-        settle(120)
         first, last = find("localFolderSelectLoaded"), find("localFolderRecycleSelected")
-        assert abs(point_of(first).y() - point_of(last).y()) <= 1, (point_of(first), point_of(last))
         bar = find("localFolderSelectionBar")
+        for width in (680, 512, 464):
+            window.resize(width, 480)
+            settle(120)
+            assert abs(point_of(first).y() - point_of(last).y()) <= 1, (point_of(first), point_of(last))
+            assert not find("localFolderSelectionCount").property("truncated")
+            for name in ("localFolderChange", "localFolderDensity", "localFolderSelectionToggle"):
+                control = find(name)
+                assert control.mapToScene(QPointF(control.width(), 0)).x() <= window.width(), name
         picked = list(local.selectedKeys)
         click(find("localFolderInvertSelection"))
         assert not set(picked).intersection(local.selectedKeys)
@@ -475,7 +481,7 @@ def scene():
             (scrolled_folder / f"scrolled-{index:02}.jpg").write_bytes(sample)
         assert local.openFolder(str(scrolled_folder))
         wait(lambda: not local.model.busy and local.model.count == 32, "scrollable folder loaded")
-        window.resize(680, 480)
+        window.resize(464, 480)
         settle(120)
         grid = find("localFolderGrid")
         grid.setProperty("contentY", grid.property("originY") + 2 * grid.property("cellHeight"))

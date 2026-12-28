@@ -18,14 +18,16 @@ WorkspacePage {
     readonly property int retryCount: selectionLost || !records ? 0
         : picks.length ? records.countResultPicks(picks) : Math.min(report.eligible || 0, records.retryLimit)
     property bool selectionLost: false
-    property bool dropping: false
+    readonly property bool confirmationOpen: confirmation.visible
     property var picks: []
     property string selectionScope: ""
-    property bool removing: false
-    title: "저장 결과"
-    subtitle: aggregate ? "여러 저장에서 남은 항목을 한 번씩 보여 줍니다. 받으려면 직접 시작하세요."
-                        : "이 보관함의 최근 20회입니다. 이미 받은 사진은 다시 요청하지 않습니다."
+    property bool dropping: false
+    readonly property bool narrow: availableWidth < 550
+    readonly property bool canEdit: !busy && !!app && !app.operationBusy && hasResult && !report.running
+    readonly property bool hasPending: !!(report.totals && report.totals[0])
+    title: aggregate ? "남은 항목 모아보기" : "저장 결과"
     preferredWidth: 980
+    formHeight: hasPending ? 0 : resultContent.implicitHeight
     onReportChanged: {
         const scope = report.id ? String(report.id) + "/" + report.filter : ""
         if (scope && selectionScope === scope) {
@@ -36,29 +38,59 @@ WorkspacePage {
         } else {
             clearPicks()
         }
-        dropping = false
+        if (confirmation && confirmation.visible)
+            confirmation.close()
         selectionScope = scope
-        removing = false
         if (visible && !busy && !report.choices && !report.note)
             close()
     }
-    onClosed: if (records) records.closeResults()
+    onClosed: {
+        confirmation.close()
+        if (records)
+            records.closeResults()
+    }
     Connections {
         target: dialog.records
         function onResultsRequested() { dialog.open() }
     }
     function clearPicks() {
         picks = []
-        dropping = false
         selectionLost = false
     }
     function step(index) {
         if (index >= 0 && index < choices.length)
             records.showResult(choices[index].key, "all", 0)
     }
+    ConfirmChange {
+        id: confirmation
+        parent: dialog.navigator ? dialog.navigator.popupParent : dialog.parent
+        title: dialog.dropping ? "선택한 " + dialog.picks.length + "개를 목록에서 뺄까요?" : "저장 결과를 삭제할까요?"
+        message: dialog.dropping ? "대기 목록에서만 뺍니다. 다음 저장에서 제외하지 않습니다."
+            : (dialog.report.date || "") + "의 결과와 이어받기 목록을 지웁니다. 파일과 실행 기록은 그대로 남습니다."
+        ready: dialog.canEdit && (dialog.dropping ? dialog.aggregate && dialog.picks.length > 0 : !dialog.aggregate)
+        actionText: dialog.dropping ? "목록에서 빼기" : "결과 삭제"
+        actionName: "confirmResultChange"
+        cancelName: "cancelResultChange"
+        onAccepted: {
+            if (!ready)
+                return
+            if (dialog.dropping)
+                dialog.records.dismissResultPicks(dialog.picks)
+            else
+                dialog.records.eraseResult()
+        }
+    }
     footer: DialogButtons {
+        visible: dialog.hasResult && (dialog.retryCount > 0 || dialog.picks.length > 0 || dialog.selectionLost)
+        implicitHeight: visible ? contentHeight + topPadding + bottomPadding : 0
+        leftPadding: dialog.leftPadding
+        rightPadding: dialog.rightPadding
+        topPadding: Theme.gapSmall
+        bottomPadding: dialog.bottomPadding
+        spacing: dialog.narrow ? Theme.gapTiny : Theme.gapSmall
         FlatButton {
             objectName: "clearResultPicks"
+            compact: dialog.narrow
             implicitWidth: visible ? implicitContentWidth + leftPadding + rightPadding : 0
             visible: dialog.picks.length > 0 || dialog.selectionLost
             enabled: !dialog.busy
@@ -67,23 +99,23 @@ WorkspacePage {
         }
         FlatButton {
             objectName: "removePending"
+            compact: dialog.narrow
             implicitWidth: visible ? implicitContentWidth + leftPadding + rightPadding : 0
             visible: dialog.aggregate && dialog.picks.length > 0
-            enabled: !dialog.busy && !!dialog.app && !dialog.app.operationBusy
-            text: dialog.dropping ? "빼기 확인" : "목록에서 빼기"
-            tip: "선택한 항목을 대기 목록에서만 뺍니다. 다음 저장에서 제외하지 않습니다."
+            enabled: dialog.canEdit
+            text: "목록에서 빼기"
+            tip: "대기 목록에서만 뺍니다. 다음 저장에서 제외하지 않습니다."
             onClicked: {
-                if (dialog.dropping)
-                    dialog.records.dismissResultPicks(dialog.picks)
-                else
-                    dialog.dropping = true
+                dialog.dropping = true
+                confirmation.open()
             }
         }
         FlatButton {
             objectName: "resumeSaveResult"
+            compact: dialog.narrow
             implicitWidth: visible ? implicitContentWidth + leftPadding + rightPadding : 0
             visible: dialog.hasResult && dialog.retryCount > 0
-            enabled: !dialog.busy && !dialog.selectionLost && !dialog.dropping && dialog.retryCount > 0
+            enabled: !dialog.busy && !dialog.selectionLost && dialog.retryCount > 0
                      && !!dialog.app && dialog.app.canStart
                      && dialog.app.accounts.authenticationState !== "reconnect_required"
             tone: "primary"
@@ -94,96 +126,126 @@ WorkspacePage {
         }
     }
     contentItem: ColumnLayout {
-        spacing: Theme.gapTiny
+        id: resultContent
+        spacing: dialog.narrow || dialog.height < 500 ? Theme.gapTiny : Theme.gap
         RowLayout {
             Layout.fillWidth: true
-            FlatButton {
-                objectName: "showRemaining"
-                tone: "chip"
-                compact: true
-                chosen: dialog.aggregate
-                text: dialog.aggregate ? "최근 저장 결과" : "남은 항목 모아보기"
-                enabled: !dialog.busy
-                onClicked: dialog.records.showResult(dialog.aggregate ? 0 : -1, "all", 0)
-            }
+            spacing: Theme.gapTiny
             Label {
+                id: titleText
+                objectName: "resultDate"
                 Layout.fillWidth: true
-                text: dialog.aggregate ? "남은 항목 모아보기"
-                      : dialog.current >= 0 ? dialog.choices[dialog.current].title : "다른 결과 보기"
+                text: dialog.aggregate ? "여러 회차에서 남은 항목을 모았습니다."
+                    : dialog.current >= 0 ? dialog.choices[dialog.current].title : "최근 20회"
+                textFormat: Text.PlainText
                 font.bold: true
+                font.pixelSize: dialog.narrow ? Theme.fontBody : Theme.fontSection
                 elide: Text.ElideRight
+                HoverHandler { id: titleHover }
+                ToolTip.visible: titleHover.hovered && truncated
+                ToolTip.text: text
             }
-            FlatButton {
-                objectName: "refreshSaveResult"
-                compact: true
-                text: "새로고침"
-                enabled: !dialog.busy && !!dialog.records
-                onClicked: dialog.records.showResult(dialog.report.id || 0, dialog.report.filter || "all", dialog.report.page || 0)
-            }
-            FlatButton {
-                compact: true
-                visible: !dialog.aggregate && dialog.choices.length > 0
+            IconAction {
+                objectName: "previousSaveResult"
+                visible: !dialog.aggregate && dialog.choices.length > 1
                 text: "이전 결과"
+                glyph: "\uE76B"
                 enabled: !dialog.busy && dialog.current + 1 < dialog.choices.length
                 onClicked: dialog.step(dialog.current + 1)
             }
-            FlatButton {
-                compact: true
-                visible: !dialog.aggregate && dialog.choices.length > 0
+            IconAction {
+                objectName: "nextSaveResult"
+                visible: !dialog.aggregate && dialog.choices.length > 1
                 text: "다음 결과"
+                glyph: "\uE76C"
                 enabled: !dialog.busy && dialog.current > 0
                 onClicked: dialog.step(dialog.current - 1)
             }
-            FlatButton {
-                compact: true
+            IconAction {
+                objectName: "refreshSaveResult"
+                text: "새로고침"
+                glyph: "\uE72C"
+                enabled: !dialog.busy && !!dialog.records
+                onClicked: dialog.records.showResult(dialog.report.id || 0, dialog.report.filter || "all", dialog.report.page || 0)
+            }
+            IconAction {
+                objectName: "deleteSaveResult"
                 visible: !dialog.aggregate && dialog.hasResult
-                text: dialog.removing ? "삭제 확인" : "결과 삭제"
-                tip: "이번 결과와 이어받기 목록만 지웁니다. 사진과 실행 기록은 그대로 남습니다."
-                enabled: dialog.hasResult && !dialog.report.running && !dialog.busy && !!dialog.app && !dialog.app.operationBusy
+                text: "결과 삭제"
+                glyph: "\uE74D"
+                enabled: dialog.canEdit
                 onClicked: {
-                    if (dialog.removing)
-                        dialog.records.eraseResult()
-                    else
-                        dialog.removing = true
+                    dialog.dropping = false
+                    confirmation.open()
                 }
             }
         }
-        Label {
+        RowLayout {
             Layout.fillWidth: true
-            visible: dialog.hasResult
-            text: dialog.report.summary || ""
-            font.pixelSize: Theme.fontSmall
-            color: Theme.textMuted
-            wrapMode: Text.WordWrap
+            spacing: Theme.gapSmall
+            Label {
+                Layout.fillWidth: true
+                text: dialog.report.summary || ""
+                font.pixelSize: Theme.fontSmall
+                color: Theme.textMuted
+                wrapMode: Text.Wrap
+            }
+            FlatButton {
+                objectName: "showRemaining"
+                compact: true
+                text: dialog.aggregate ? "최근 저장 결과" : "남은 항목 모아보기"
+                enabled: !dialog.busy && !!dialog.records
+                tip: dialog.aggregate ? "가장 최근의 저장 결과를 봅니다."
+                     : "여러 회차에서 남은 항목을 중복 없이 모아 봅니다."
+                onClicked: dialog.records.showResult(dialog.aggregate ? 0 : -1, "all", 0)
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: dialog.report.mediaCount > 0 && !dialog.report.running && !dialog.aggregate
+            spacing: Theme.gap
+            FlatButton {
+                objectName: "showResultMedia"
+                enabled: dialog.canEdit
+                text: "이번에 저장한 미디어 보기"
+                tip: "이번에 새로 받은 미디어만 갤러리에서 봅니다."
+                compact: dialog.narrow
+                tone: dialog.retryCount ? "soft" : "primary"
+                glyph: "\uEB9F"
+                onClicked: if (dialog.app.viewResultMedia()) dialog.galleryRequested()
+            }
+            Label {
+                objectName: "resultMediaBreakdown"
+                Layout.fillWidth: true
+                text: dialog.report.mediaLabel || ""
+                font.pixelSize: Theme.fontSmall
+                color: Theme.textMuted
+                wrapMode: Text.Wrap
+            }
+        }
+        Rectangle {
+            visible: dialog.hasPending
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.gapTiny
+            Layout.bottomMargin: Theme.gapTiny
+            implicitHeight: 1
+            color: Theme.line
         }
         Flow {
             Layout.fillWidth: true
-            visible: dialog.hasResult && !dialog.report.running
+            visible: dialog.hasPending && !dialog.report.running
             spacing: Theme.gapTiny
-            FlatButton {
-                objectName: "showResultPhotos"
-                visible: dialog.report.photos > 0
-                enabled: !dialog.busy && !!dialog.app && !dialog.app.operationBusy
-                text: "이번에 저장한 사진 보기"
-                tip: "이때 새로 저장한 사진 " + (dialog.report.photos || 0).toLocaleString() + "장을 갤러리에서 봅니다."
-                compact: true
-                tone: "chip"
-                onClicked: {
-                    if (dialog.app.viewResultPhotos()) {
-                        dialog.galleryRequested()
-                    }
-                }
-            }
             Repeater {
                 model: ["남은 항목", "저장 실패", "용량 제한", "미시도", "미완료"]
                 FlatButton {
                     required property string modelData
                     required property int index
                     readonly property string reason: ["all", "failed", "size", "waiting", "incomplete"][index]
-                    visible: index < 4 || !!(dialog.report.totals && dialog.report.totals[index]) || chosen
+                    visible: index === 0 || !!(dialog.report.totals && dialog.report.totals[index]) || chosen
                     objectName: "saveResultFilter" + index
                     tone: "chip"
                     compact: true
+                    leftPadding: dialog.narrow ? 8 : 12
                     chosen: dialog.report.filter === reason
                     enabled: !dialog.busy
                     text: modelData + " " + (dialog.report.totals ? dialog.report.totals[index].toLocaleString() : "0")
@@ -192,16 +254,16 @@ WorkspacePage {
             }
         }
         Label {
+            objectName: "resultNote"
             Layout.fillWidth: true
             visible: text.length > 0
             text: dialog.busy ? "저장 결과를 확인하는 중…"
-                  : dialog.dropping ? "선택한 " + dialog.picks.length + "개를 목록에서 뺄까요? 다음 저장에서 제외하지 않습니다."
                   : dialog.selectionLost && dialog.report.removed ? dialog.report.note
                   : dialog.selectionLost ? "선택한 항목이 더 이상 없습니다. 새로 선택하거나 전체로 전환하세요."
                   : dialog.retryCount && (!dialog.app.canStart || dialog.app.accounts.authenticationState === "reconnect_required")
                     ? "계정을 연결하고 다른 작업을 마치면 다시 받을 수 있습니다."
                     : dialog.report.note || ""
-            color: Theme.textMuted
+            color: dialog.selectionLost ? Theme.notice : Theme.textMuted
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
         }
@@ -210,41 +272,59 @@ WorkspacePage {
             objectName: "saveResultRows"
             Layout.fillWidth: true
             Layout.fillHeight: true
+            visible: dialog.hasPending
             Layout.minimumHeight: 32
             clip: true
             model: dialog.report.rows || []
             enabled: !dialog.busy
             ScrollBar.vertical: ScrollBar {}
-            delegate: RowLayout {
+            delegate: TileSelectionCheck {
                 id: card
                 required property var modelData
+                objectName: "pickResultRow"
                 width: list.width - 14
-                height: 42
-                CheckBox {
-                    objectName: "pickResultRow"
-                    enabled: (dialog.aggregate || card.modelData.eligible) && (checked || !dialog.records || dialog.picks.length < dialog.records.retryLimit)
-                    Accessible.name: card.modelData.caption
-                    checked: dialog.picks.includes(card.modelData.pick)
-                    onClicked: {
-                        const key = card.modelData.pick
-                        dialog.dropping = false
-                        dialog.selectionLost = false
-                        dialog.picks = dialog.picks.includes(key)
-                            ? dialog.picks.filter(k => k !== key) : dialog.picks.concat([key])
-                        checked = Qt.binding(function() { return dialog.picks.includes(key) })
+                height: dialog.height < 500 ? 36 : 44
+                focusPolicy: Qt.StrongFocus
+                topPadding: dialog.height < 500 ? 7 : 11
+                bottomPadding: topPadding
+                enabled: (dialog.aggregate || modelData.eligible) && (checked || !dialog.records || dialog.picks.length < dialog.records.retryLimit)
+                Accessible.name: modelData.label + " " + modelData.caption
+                checkedState: dialog.picks.includes(modelData.pick)
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: card.checked ? Theme.accentSoft : card.hovered ? Theme.hover : "transparent"
+                    border.width: card.visualFocus ? 2 : 0
+                    border.color: Theme.focus
+                }
+                contentItem: RowLayout {
+                    spacing: Theme.gapSmall
+                    Item { implicitWidth: card.indicator.width }
+                    Label {
+                        text: card.modelData.label
+                        Layout.preferredWidth: 64
+                        font.pixelSize: Theme.fontSmall
+                        color: card.modelData.eligible ? Theme.text : Theme.notice
+                    }
+                    Label {
+                        id: caption
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: card.modelData.caption
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        font.pixelSize: Theme.fontSmall
+                        color: Theme.textMuted
                     }
                 }
-                Label {
-                    text: card.modelData.label
-                    font.pixelSize: Theme.fontSmall
-                    color: card.modelData.eligible ? Theme.text : Theme.notice
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: card.modelData.caption
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    color: Theme.textMuted
+                ToolTip.visible: hovered && caption.truncated
+                ToolTip.text: caption.text
+                ToolTip.delay: 450
+                onSelectionToggled: {
+                    const key = modelData.pick
+                    dialog.selectionLost = false
+                    dialog.picks = dialog.picks.includes(key)
+                        ? dialog.picks.filter(k => k !== key) : dialog.picks.concat([key])
                 }
             }
         }

@@ -220,7 +220,7 @@ class SaveTests(unittest.TestCase):
 
         def members(receipt):
             with closing(_ReadOnlyHistory(paths)) as store:
-                store.restrict_photos(_Request(1, "myaccount", str(self.output), True, receipt=receipt))
+                store.restrict_media(_Request(1, "myaccount", str(self.output), True, receipt=receipt))
                 return sorted((row["tweet_id"], row["folder_mode"]) for row in store.records(include_deleted=False))
 
         self.assertEqual(members(first), [("201", "flat"), ("202", "author")])
@@ -751,20 +751,17 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.rows("101")["author"]["path"], "")
         self.assertEqual(self.rows("100")["flat"]["path"], str(present))
 
-    def test_a_moved_file_carries_the_persons_star(self):
+    def test_a_moved_file_keeps_its_identity_in_the_flat_layout(self):
         self.moved()
-        self.store.toggle_favorite("author", "300", 1, "photo")
         new = self.paths.media_dir / "writer_300_1.jpg"
 
         self.store.record_media("flat", details("300", "writer"), new, status="existing")
 
         [tile] = self.store.records(include_deleted=False)
         self.assertEqual((tile["folder_mode"], tile["path"]), ("flat", str(new)))
-        self.assertTrue(self.store.is_favorite("flat", "300", 1, "photo"))
-        self.assertEqual(self.store.record_page(favorite_only=True, include_deleted=False)["total"], 1)
-        # The old record keeps what it had; nothing is deleted.
-        self.assertTrue(self.store._db.execute(
-            "SELECT 1 FROM favorites WHERE folder_mode='author' AND tweet_id='300'").fetchone())
+        self.assertEqual(tile["tweet_id"], "300")
+        self.assertNotIn("favorite", tile)
+        self.assertEqual(self.store.record_page(query="300", include_deleted=False)["total"], 1)
 
     def test_two_real_copies_stay_two_files(self):
         author = self.file("writer/writer_300_1.jpg", b"author copy")
@@ -809,7 +806,6 @@ class StoreTests(unittest.TestCase):
         old, new = self.moved()
         self.store.record_media("flat", details("300", "writer"), new, status="existing")
         self.store.import_legacy()
-        self.store.toggle_favorite("flat", "300", 1, "photo")     # starred while it was in the main folder
         new.rename(old)                                  # the move undone
         # A save changed the record meanwhile: the reconnect does not apply, and nothing else changes.
         real = self.store._write_batches
@@ -834,9 +830,7 @@ class StoreTests(unittest.TestCase):
         [tile] = self.store.records(include_deleted=False)
         self.assertEqual((tile["folder_mode"], tile["path"]), ("author", str(old)))
         self.assertEqual((self.store.summary(verify_files=False)["files"], self.store.lost_count()), (1, 0))
-        # The star belongs to the file and goes with it.
-        self.assertTrue(self.store.is_favorite("author", "300", 1, "photo"))
-        self.assertEqual(self.store.record_page(favorite_only=True, include_deleted=False)["total"], 1)
+        self.assertEqual(self.store.record_page(query="300", include_deleted=False)["total"], 1)
 
     def test_release_reaches_the_next_quick_save_only_for_media_without_a_file(self):
         present = self.file("writer_400_1.jpg")

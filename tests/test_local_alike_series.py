@@ -29,7 +29,9 @@ class RoundCase(FolderControllerCase):
         for name, color in self.COLORS.items():
             original = picture(self.folder / f"{name}.jpg", color, size=(64, 48))
             with Image.open(original) as image:
-                image.resize((256, 192)).save(self.folder / f"{name}-again.png")
+                alternate = self.folder / f"{name}-again.png"
+                image.resize((32, 24)).save(alternate)
+                self.assertGreater(original.stat().st_size, alternate.stat().st_size)
         self.bin = self.base / "bin"
         self.bin.mkdir()
 
@@ -46,18 +48,15 @@ class RoundCase(FolderControllerCase):
     def begin(self, copy_of=""):
         """``copy_of`` names a photo that also has a copy with the same bytes in its group."""
         if copy_of:
-            shutil.copyfile(self.folder / f"{copy_of}.jpg", self.folder / f"{copy_of}-copy.jpg")
+            shutil.copyfile(self.folder / f"{copy_of}.jpg", self.folder / f"{copy_of}_copy.jpg")
         self.open()
         with closing(LocalFolderStore(self.folder)) as store:
             store.save_hashes([(f"{name}{suffix}", f"h-{name}{suffix}", "0" * 16, "")
                                for name in self.COLORS for suffix in (".jpg", "-again.png")])
             if copy_of:
-                store.save_hashes([(f"{copy_of}-copy.jpg", f"h-{copy_of}.jpg", "0" * 16, "")])
-            store.save_clusters([[f"{name}.jpg", f"{name}-again.png"] + ([f"{name}-copy.jpg"] if name == copy_of else [])
+                store.save_hashes([(f"{copy_of}_copy.jpg", f"h-{copy_of}.jpg", "0" * 16, "")])
+            store.save_clusters([[f"{name}.jpg", f"{name}-again.png"] + ([f"{name}_copy.jpg"] if name == copy_of else [])
                                  for name in self.COLORS], "near")
-            for name in self.COLORS:
-                # The starred photo is the one its group keeps.
-                store.toggle_favorite(store.row_by_rel(f"{name}.jpg")["rowid"])
         self.controller.setDuplicateOnly(True)
         self.settle()
         self.management = LocalManagementController(self.controller)
@@ -91,7 +90,7 @@ class LocalAlikeRoundTests(RoundCase):
     def test_the_cards_say_how_many_similar_photos_there_are(self):
         # A copy with the same bytes is no '비슷함' photo: it goes with the other copies, uncompared.
         self.begin(copy_of="b")
-        self.assertEqual([row["caption"] for row in self.controller.model._rows if row.get("copy")], ["b-copy.jpg"])
+        self.assertEqual([row["caption"] for row in self.controller.model._rows if row.get("copy")], ["b_copy.jpg"])
         self.assertEqual(self.controller.alikeCount, 3)
         shown = [row["caption"] for row in self.controller.model._rows]
         alike = [row["caption"] for row in self.controller.model._rows

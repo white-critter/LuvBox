@@ -386,38 +386,6 @@ def _fileless_elsewhere(alias: str) -> str:
     )
 
 
-def _on_file(mark: str, media: str = "media") -> str:
-    """SQL: a row of a mark table (aliased ``mark``) set on any record of the file ``media`` points at.
-
-    A favorite belongs to the file, whichever of
-    its records was shown when the person set it.
-    """
-    return (
-        f"{mark}.folder_mode IN {_MODE_LIST} AND {mark}.tweet_id={media}.tweet_id AND ("
-        f"({mark}.folder_mode={media}.folder_mode AND {mark}.num={media}.num AND {mark}.media_type={media}.media_type) "
-        f"OR ({media}.path!='' AND EXISTS (SELECT 1 FROM media AS marked WHERE marked.folder_mode={mark}.folder_mode "
-        f"AND marked.tweet_id={mark}.tweet_id AND marked.num={mark}.num AND marked.media_type={mark}.media_type "
-        f"AND marked.path={media}.path{_SAME_TEXT})))"
-    )
-
-
-def _on_file_rowids(table: str, alias: str, extra: str = "") -> str:
-    """SQL subquery yielding ``media.rowid`` values matching mark rows in ``table``."""
-    return (
-        f"SELECT m.rowid FROM {table} AS {alias} CROSS JOIN media AS m "
-        f"ON m.folder_mode={alias}.folder_mode AND m.tweet_id={alias}.tweet_id "
-        f"AND m.num={alias}.num AND m.media_type={alias}.media_type "
-        f"WHERE +{alias}.folder_mode IN {_MODE_LIST}{extra} "
-        "UNION "
-        f"SELECT m.rowid FROM {table} AS {alias} CROSS JOIN media AS marked "
-        f"ON marked.folder_mode={alias}.folder_mode AND marked.tweet_id={alias}.tweet_id "
-        f"AND marked.num={alias}.num AND marked.media_type={alias}.media_type "
-        f"CROSS JOIN media AS m ON m.folder_mode IN {_MODE_LIST} "
-        f"AND m.tweet_id={alias}.tweet_id AND m.path=marked.path{_SAME_TEXT} "
-        f"WHERE +{alias}.folder_mode IN {_MODE_LIST}{extra} AND marked.path!=''"
-    )
-
-
 def _other_file(alias: str, media: str) -> str:
     """SQL fragment after the join of ``h2``/``m2``: a listed record of a different file than ``media``."""
     return (
@@ -583,11 +551,7 @@ class HistoryStore:
                 CREATE INDEX IF NOT EXISTS deletion_created ON deletion_items(created_at);
                 -- The library filter looks up each record's deletion receipt.
                 CREATE INDEX IF NOT EXISTS deletion_identity ON deletion_items(tweet_id,num,media_type);
-                CREATE TABLE IF NOT EXISTS favorites (
-                    folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
-                    media_type TEXT NOT NULL, created_at TEXT NOT NULL,
-                    PRIMARY KEY(folder_mode, tweet_id, num, media_type)
-                );
+                DROP TABLE IF EXISTS favorites;
                 CREATE TABLE IF NOT EXISTS image_hashes (
                     folder_mode TEXT NOT NULL, tweet_id TEXT NOT NULL, num INTEGER NOT NULL,
                     media_type TEXT NOT NULL, filesize INTEGER NOT NULL,
@@ -1083,8 +1047,7 @@ class HistoryStore:
                "author": author, "author_id": author_id, "filename": filename, "posted_at": posted,
                "posted_source": "metadata" if posted else "", "saved_at": _now() if status == "saved" else None,
                "path": actual_path, "filesize": filesize, "status": status, "record_source": status}
-        if media_type == "photo":
-            row["photo_stamp"] = _photo_stamp(info)
+        row["photo_stamp"] = _photo_stamp(info)
         metadata_status = metadata.get("_luvbox_metadata_status", "pending")
         if metadata_status not in {"embedded", "failed", "unsupported", "pending"}:
             raise HistoryError(_HISTORY_HELP)
@@ -1109,8 +1072,7 @@ class HistoryStore:
         Only a path in the current media folder that is verifiably gone is
         cleared: a former folder or a drive that is not connected keeps its
         place. The record keeps its last location, so a file that comes back
-        is connected again. The favorite follows the file and the old
-        record keeps its copy.
+        is connected again.
         """
         others = sorted(_MODES - {row["folder_mode"]})
         identity = (row["tweet_id"], row["num"], row["media_type"])
@@ -1130,10 +1092,6 @@ class HistoryStore:
             self._db.execute(
                 "UPDATE media SET last_path=path,missing_since=?,path='',filesize=NULL,updated_at=? "
                 + where + " AND path=?", (stamp, stamp, *record, old["path"]))
-            self._db.execute(
-                "INSERT INTO favorites(folder_mode,tweet_id,num,media_type,created_at) "
-                "SELECT ?,tweet_id,num,media_type,created_at FROM favorites " + where + " ON CONFLICT DO NOTHING",
-                (row["folder_mode"], *record))
 
     @_safe
     def record_declined(self, folder_mode: str, metadata: dict, path: Path | str) -> None:
@@ -1215,7 +1173,7 @@ class HistoryStore:
         raw_path = row.get("path") or ""
         actual, info, _ = self._file_details(raw_path)
         size = info.st_size if info is not None else None
-        version = _photo_stamp(info) if info is not None and row["media_type"] == "photo" else None
+        version = _photo_stamp(info) if info is not None else None
         actual = self._preserve_missing_location(raw_path, actual)
         if actual and size is None and (self.is_download_path(raw_path) or self._drive_disconnected(raw_path)):
             size = row.get("filesize")
@@ -1463,7 +1421,7 @@ class HistoryStore:
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                restored.append((str(candidate), info.st_size, _photo_stamp(info) if row["media_type"] == "photo" else "",
+                restored.append((str(candidate), info.st_size, _photo_stamp(info),
                                  _now(), row["folder_mode"],
                                  row["tweet_id"], row["num"], row["media_type"],
                                  row["last_path"], row["updated_at"], row["missing_since"]))
@@ -1606,7 +1564,7 @@ class HistoryStore:
             # would have returned, without one round trip per file.
             previous_identity = known.get((mode, match[1], number, media_type))
             old_path = previous_identity.get("path", "") if previous_identity else ""
-            if media_type == "photo" and old_path != actual and (match[1], number, media_type) in known_media:
+            if old_path != actual and (match[1], number, media_type) in known_media:
                 row["photo_stamp"] = _photo_stamp(regular_file_stat(Path(actual)))
             keep_old = (old_path and not self.is_download_path(old_path) and
                         self.is_media_path(old_path) and Path(old_path).is_file())
@@ -2617,8 +2575,8 @@ class HistoryStore:
 
     @staticmethod
     def _record_filter(media_type, query, period=None, author="", include_deleted=True,
-                       favorite_only=False, duplicate_only=False, *,
-                       has_favorites=True, has_image_hashes=True,
+                       duplicate_only=False, *,
+                       has_image_hashes=True,
                        has_cluster_id=True, selective_filters=()):
         """WHERE clause on media; ``period`` is (field, first day, last day).
 
@@ -2667,13 +2625,6 @@ class HistoryStore:
                 "media.author", "media.tweet_id", "media.filename", content)
             clauses.append("(" + " OR ".join(field + " LIKE ? ESCAPE '\\'" for field in fields) + ")")
             params.extend(["%" + escaped_q + "%"] * len(fields))
-        if favorite_only:
-            if not has_favorites:
-                clauses.append("0")
-            elif "favorite_only" in selective_filters:
-                clauses.append("media.rowid IN (" + _on_file_rowids("favorites", "mark") + ")")
-            else:
-                clauses.append("EXISTS (SELECT 1 FROM favorites AS mark WHERE " + _on_file("mark") + ")")
         if duplicate_only:
             if not has_image_hashes:
                 clauses.append("0")
@@ -2727,14 +2678,10 @@ class HistoryStore:
         return " WHERE " + " AND ".join(clauses) if clauses else "", params
 
     def _filter_clause(self, media_type, query, period=None, author="", include_deleted=True,
-                       favorite_only=False, duplicate_only=False):
-        has_favorites = self._has_table("favorites")
+                       duplicate_only=False):
         has_image_hashes = self._has_table("image_hashes")
         has_cluster_id = self._has_column("image_hashes", "cluster_id")
         selective = set()
-        if favorite_only and has_favorites:
-            if self._db.execute("SELECT COUNT(*) FROM (SELECT 1 FROM favorites LIMIT 1001)").fetchone()[0] <= 1000:
-                selective.add("favorite_only")
         if duplicate_only and has_image_hashes:
             if has_cluster_id:
                 clustered = self._db.execute(
@@ -2752,8 +2699,7 @@ class HistoryStore:
                     selective.add("duplicate_only")
         return self._record_filter(
             media_type, query, period, author, include_deleted,
-            favorite_only=favorite_only, duplicate_only=duplicate_only,
-            has_favorites=has_favorites,
+            duplicate_only=duplicate_only,
             has_image_hashes=has_image_hashes,
             has_cluster_id=has_cluster_id,
             selective_filters=frozenset(selective),
@@ -2788,14 +2734,14 @@ class HistoryStore:
 
     @_safe
     def records(self, limit=100, offset=0, media_type="all", query="", *, order="saved", period=None,
-                author="", include_deleted=True, after=None, favorite_only=False, duplicate_only=False) -> list[dict]:
+                author="", include_deleted=True, after=None, duplicate_only=False) -> list[dict]:
         if (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10000 or
                 isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or
                 media_type not in _TYPES | {"all"} or not isinstance(query, str) or order not in _ORDERS or
-                type(favorite_only) is not bool or type(duplicate_only) is not bool):
+                type(duplicate_only) is not bool):
             raise HistoryError(_HISTORY_HELP)
         where, params = self._filter_clause(media_type, query, period, author, include_deleted,
-                                            favorite_only=favorite_only, duplicate_only=duplicate_only)
+                                            duplicate_only=duplicate_only)
         return self._records_filtered(limit, offset, where, params, order=order, after=after)
 
     @_safe
@@ -2816,31 +2762,30 @@ class HistoryStore:
 
     @_safe
     def record_page(self, page=0, page_size=100, media_type="all", query="", *, order="saved", period=None,
-                    author="", include_deleted=True, after=None, favorite_only=False,
+                    author="", include_deleted=True, after=None,
                     duplicate_only=False, count_total: bool = True) -> dict:
         if after is not None and page != 0:
             raise HistoryError(_HISTORY_HELP)
         if type(count_total) is not bool:
             raise HistoryError(_HISTORY_HELP)
         if (media_type not in _TYPES | {"all"} or not isinstance(query, str) or order not in _ORDERS or
-                type(favorite_only) is not bool or type(duplicate_only) is not bool):
+                type(duplicate_only) is not bool):
             raise HistoryError(_HISTORY_HELP)
         if not count_total:
             return self._page("media", (), page, page_size,
                               lambda limit, offset: self.records(limit, offset, media_type, query,
                                                                  order=order, period=period, author=author,
                                                                  include_deleted=include_deleted, after=after,
-                                                                 favorite_only=favorite_only,
                                                                  duplicate_only=duplicate_only),
                               count_total=False)
         where, params = self._filter_clause(media_type, query, period, author, include_deleted,
-                                            favorite_only=favorite_only, duplicate_only=duplicate_only)
+                                            duplicate_only=duplicate_only)
         records_patched = "records" in self.__dict__ or type(self).records is not HistoryStore.records
         reader = (
             (lambda limit, offset: self.records(limit, offset, media_type, query,
                                                 order=order, period=period, author=author,
                                                 include_deleted=include_deleted, after=after,
-                                                favorite_only=favorite_only, duplicate_only=duplicate_only))
+                                                duplicate_only=duplicate_only))
             if records_patched else
             (lambda limit, offset: self._records_filtered(limit, offset, where, params, order=order, after=after))
         )
@@ -2861,103 +2806,6 @@ class HistoryStore:
         )
         return [{"author": row["author"], "count": row["count"]}
                 for row in rows if re.fullmatch(r"[A-Za-z0-9_]{1,15}", row["author"] or "")]
-
-
-    @_safe
-    def toggle_favorite(self, folder_mode: str, tweet_id: str, num: int, media_type: str) -> bool:
-        if not (isinstance(folder_mode, str) and isinstance(tweet_id, str) and isinstance(num, int)
-                and isinstance(media_type, str)):
-            raise HistoryError(_HISTORY_HELP)
-        with self._db:
-            # The star belongs to the file: any of its records may carry it.
-            records = self._file_records(folder_mode, tweet_id, num, media_type)
-            starred = [record for record in records if self._db.execute(
-                "SELECT 1 FROM favorites WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
-                record).fetchone()]
-            if starred:
-                self._db.executemany(
-                    "DELETE FROM favorites WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?", starred)
-                return False
-            self._db.execute(
-                "INSERT INTO favorites(folder_mode, tweet_id, num, media_type, created_at) VALUES (?,?,?,?,?)",
-                (folder_mode, tweet_id, num, media_type, _now())
-            )
-            return True
-
-    def _file_records(self, folder_mode: str, tweet_id: str, num: int, media_type: str) -> list[tuple]:
-        """Every record of the file this record points at, itself first.
-
-        One file can be recorded once per folder layout. What a person sets
-        on a photo (a star) belongs to the file.
-        """
-        own = (folder_mode, tweet_id, num, media_type)
-        stored = self._db.execute(
-            "SELECT path FROM media WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?", own).fetchone()
-        if stored is None or not stored["path"]:
-            return [own]
-        key = self._file_key(stored["path"])
-        modes = sorted(_MODES)
-        records = [own]
-        for row in self._db.execute(
-                "SELECT folder_mode,tweet_id,num,media_type,path FROM media WHERE folder_mode IN ("
-                + ",".join("?" for _ in modes) + ") AND tweet_id=? AND path!=''", (*modes, tweet_id)).fetchall():
-            record = (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])
-            if record != own and self._file_key(row["path"]) == key:
-                records.append(record)
-        return records
-
-    @_safe
-    def is_favorite(self, folder_mode: str, tweet_id: str, num: int, media_type: str) -> bool:
-        if not self._has_table("favorites"):
-            return False
-        return any(self._db.execute(
-            "SELECT 1 FROM favorites WHERE folder_mode=? AND tweet_id=? AND num=? AND media_type=?",
-            record).fetchone() for record in self._file_records(folder_mode, tweet_id, num, media_type))
-
-    @_safe
-    def favorite_count(self) -> int:
-        """Count the same visible files as an unfiltered favorites page, without reading any photos."""
-        where, params = self._filter_clause("all", "", include_deleted=False, favorite_only=True)
-        return self._db.execute("SELECT COUNT(*) FROM media" + where, params).fetchone()[0]
-
-    @_safe
-    def favorite_identities(self) -> set[tuple]:
-        """Every record whose file carries a star, whichever of its records was starred."""
-        if not self._has_table("favorites"):
-            return set()
-        rows = self._read_rows(
-            "SELECT m.folder_mode, m.tweet_id, m.num, m.media_type FROM favorites AS mark "
-            "CROSS JOIN media AS m ON m.folder_mode=mark.folder_mode AND m.tweet_id=mark.tweet_id "
-            "AND m.num=mark.num AND m.media_type=mark.media_type "
-            "UNION "
-            "SELECT m.folder_mode, m.tweet_id, m.num, m.media_type FROM favorites AS mark "
-            "CROSS JOIN media AS marked ON marked.folder_mode=mark.folder_mode AND marked.tweet_id=mark.tweet_id "
-            "AND marked.num=mark.num AND marked.media_type=mark.media_type "
-            f"CROSS JOIN media AS m ON m.folder_mode IN {_MODE_LIST} AND m.tweet_id=mark.tweet_id "
-            f"AND m.path=marked.path{_SAME_TEXT} WHERE marked.path!='' "
-            "UNION "
-            "SELECT folder_mode, tweet_id, num, media_type FROM favorites"
-        )
-        return {(row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]) for row in rows}
-
-    @_safe
-    def favorite_identities_among(self, identities) -> set[tuple]:
-        """Favorites among one page, instead of every starred item in the catalog."""
-        if not identities or not self._has_table("favorites"):
-            return set()
-        found = set()
-        for clause, params in _identity_chunks(identities):
-            # A star set on the record itself, or on another record of the same file.
-            rows = self._read_rows(
-                "SELECT folder_mode, tweet_id, num, media_type FROM favorites "
-                f"WHERE (folder_mode, tweet_id, num, media_type) IN (VALUES {clause}) "
-                "UNION SELECT media.folder_mode, media.tweet_id, media.num, media.media_type FROM media "
-                f"WHERE (media.folder_mode, media.tweet_id, media.num, media.media_type) IN (VALUES {clause}) "
-                "AND EXISTS (SELECT 1 FROM favorites AS mark WHERE " + _on_file("mark") + ")",
-                (*params, *params),
-            )
-            found.update((row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]) for row in rows)
-        return found
 
     @_safe
     def save_image_hashes(self, hashes: list[tuple]) -> int:
@@ -3420,7 +3268,7 @@ class HistoryStore:
     def _ranked_duplicates(self, extra_base_where: str = "") -> str:
         """``WITH ranked AS (...)``: every present file of a stored group, as the duplicate view orders it.
 
-        ``cluster_rank`` 1 is the photo to keep: a favorite, then the larger
+        ``cluster_rank`` 1 is the photo to keep: the largest
         file. ``cluster_copy`` is 1 for a copy, a file whose bytes (SHA-256) a
         file ranked before it in its group also has. A photo grouped as the
         same picture at another size or quality has bytes of its own, so it is
@@ -3428,14 +3276,12 @@ class HistoryStore:
         (``deletion.kept_copy``). In a group of identical files every photo
         but the first is a copy.
         """
-        favorite = ("EXISTS (SELECT 1 FROM favorites AS mark WHERE " + _on_file("mark", "m") + ")"
-                    if self._has_table("favorites") else "0")
-        order = ("base.is_fav DESC, base.filesize DESC, base.tweet_id DESC, base.num DESC, "
+        order = ("base.filesize DESC, base.tweet_id DESC, base.num DESC, "
                  "base.folder_mode ASC, base.media_type ASC")
         return (
             "WITH base AS (SELECT h.folder_mode, h.tweet_id, h.num, h.media_type, h.cluster_id, "
-            f"h.filesize, h.file_hash, {favorite} AS is_fav " + _LISTED_DUPLICATE_MEMBERS + extra_base_where + "), "
-            "ranked AS (SELECT base.folder_mode, base.tweet_id, base.num, base.media_type, base.cluster_id, base.is_fav, "
+            "h.filesize, h.file_hash " + _LISTED_DUPLICATE_MEMBERS + extra_base_where + "), "
+            "ranked AS (SELECT base.folder_mode, base.tweet_id, base.num, base.media_type, base.cluster_id, "
             f"ROW_NUMBER() OVER (PARTITION BY base.cluster_id ORDER BY {order}) AS cluster_rank, "
             f"(base.file_hash!='' AND ROW_NUMBER() OVER (PARTITION BY base.cluster_id, base.file_hash ORDER BY {order})>1) "
             "AS cluster_copy, "
@@ -3444,12 +3290,11 @@ class HistoryStore:
 
     @_safe
     def duplicate_page(self, page=0, page_size=100, media_type="all", query="", *, period=None, author="",
-                       favorite_only=False,
                        after=None, count_total: bool = True) -> dict:
         """Duplicates in group order: each group together, the photo to keep first.
 
         Every row carries ``cluster_id``, ``cluster_rank`` (1 is the photo to
-        keep: a favorite, then the larger file), ``cluster_copy`` (1 when a
+        keep: the largest file), ``cluster_copy`` (1 when a
         photo before it in the group has the same bytes, see
         ``_ranked_duplicates``) and ``cluster_size``. The ranking counts every
         present member, so a filter that hides part of a group does not
@@ -3467,7 +3312,7 @@ class HistoryStore:
         empty = {"rows": [], "total": 0, "page": 0, "pages": 0, "page_size": page_size}
         if not self._has_table("image_hashes") or not self._has_column("image_hashes", "cluster_id"):
             return empty
-        where, params = self._filter_clause(media_type, query, period, author, False, favorite_only=favorite_only)
+        where, params = self._filter_clause(media_type, query, period, author, False)
         ranked = self._ranked_duplicates()
         source = ("FROM ranked JOIN media ON media.folder_mode=ranked.folder_mode AND media.tweet_id=ranked.tweet_id "
                   "AND media.num=ranked.num AND media.media_type=ranked.media_type "
@@ -3527,11 +3372,10 @@ class HistoryStore:
             " GROUP BY h.cluster_id HAVING COUNT(*)>=2)").fetchone()[0]
 
     @_safe
-    def duplicate_copy_identities(self, media_type="all", query="", *, period=None, author="",
-                                  favorite_only=False) -> list[tuple] | None:
+    def duplicate_copy_identities(self, media_type="all", query="", *, period=None, author="") -> list[tuple] | None:
         """Copies from the last scan: what the duplicate view calls '사본', group by group.
 
-        All favorites and the first file of each group stay, and so does every
+        The first file of each group stays, and so does every
         photo whose bytes no photo before it in the group has (one grouped as
         the same picture at another size or quality); see ``_ranked_duplicates``.
         Returns an empty list when the last scan stored no clusters. Returns None
@@ -3539,17 +3383,17 @@ class HistoryStore:
         """
         if not self._has_table("image_hashes") or not self._has_column("image_hashes", "cluster_id"):
             return None
-        if media_type == "all" and not query and period is None and not author and not favorite_only:
+        if media_type == "all" and not query and period is None and not author:
             rows = self._read_rows(
                 self._ranked_duplicates() + "SELECT folder_mode, tweet_id, num, media_type FROM ranked "
-                "WHERE cluster_copy AND NOT is_fav ORDER BY cluster_id, cluster_rank")
+                "WHERE cluster_copy ORDER BY cluster_id, cluster_rank")
         else:
-            where, params = self._filter_clause(media_type, query, period, author, False, favorite_only=favorite_only)
+            where, params = self._filter_clause(media_type, query, period, author, False)
             source = ("FROM ranked JOIN media ON media.folder_mode=ranked.folder_mode AND media.tweet_id=ranked.tweet_id "
                       "AND media.num=ranked.num AND media.media_type=ranked.media_type "
                       "LEFT JOIN likes ON likes.tweet_id=media.tweet_id "
                       "LEFT JOIN tweets ON tweets.tweet_id=media.tweet_id")
-            condition = (where + " AND " if where else " WHERE ") + "ranked.cluster_size>=2 AND ranked.cluster_copy AND NOT ranked.is_fav"
+            condition = (where + " AND " if where else " WHERE ") + "ranked.cluster_size>=2 AND ranked.cluster_copy"
             rows = self._read_rows(
                 self._ranked_duplicates() + "SELECT ranked.folder_mode, ranked.tweet_id, ranked.num, ranked.media_type "
                 + source + condition + " ORDER BY ranked.cluster_id, ranked.cluster_rank", params)
@@ -3565,13 +3409,11 @@ class HistoryStore:
         """
         if not self._has_table("image_hashes") or not self._has_column("image_hashes", "cluster_id"):
             return {}
-        favorite = ("EXISTS (SELECT 1 FROM favorites AS mark WHERE " + _on_file("mark", "m") + ")"
-                    if self._has_table("favorites") else "0")
         groups: dict[int, list[dict]] = {}
         for row in self._read_rows(
                 "SELECT h.cluster_id AS cluster_id, m.folder_mode AS folder_mode, m.tweet_id AS tweet_id, "
                 "m.num AS num, m.media_type AS media_type, m.path AS path " + _LISTED_DUPLICATE_MEMBERS +
-                f" ORDER BY h.cluster_id, {favorite} DESC, h.filesize DESC, h.tweet_id DESC, h.num DESC, "
+                " ORDER BY h.cluster_id, h.filesize DESC, h.tweet_id DESC, h.num DESC, "
                 "h.folder_mode ASC, h.media_type ASC"):
             groups.setdefault(row["cluster_id"], []).append({
                 "identity": (row["folder_mode"], row["tweet_id"], row["num"], row["media_type"]),

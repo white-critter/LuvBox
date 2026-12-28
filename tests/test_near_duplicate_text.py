@@ -142,14 +142,14 @@ class GroupingTests(unittest.TestCase):
         self.assertTrue(_same_picture(photos[0]["path"], photos[1]["path"]))
         self.assertTrue(_same_picture(photos[1]["path"], photos[2]["path"]))
         self.assertFalse(_same_picture(photos[0]["path"], photos[2]["path"]))
-        photos[0]["favorite"] = True
+        largest = max(item["filesize"] for item in photos)
+        photos[0]["filesize"] = largest + 1
         twin = dict(photos[2], key="twin")
         for order in permutations(photos):
             with self.subTest(keys=[entry["key"] for entry in order]):
                 groups = cluster_images([*order, twin], near=True)
                 self.assertEqual(_keys(groups), [["step0", "step1"], ["step2", "twin"]])
-        photos[0]["favorite"] = False
-        photos[1]["favorite"] = True
+        photos[1]["filesize"] = largest + 2
         self.assertEqual(_keys(cluster_images(photos, near=True)), [["step0", "step1", "step2"]])
 
     def test_weekly_schedules_on_one_template_are_not_one_photo(self):

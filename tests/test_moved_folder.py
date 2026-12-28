@@ -3,8 +3,7 @@
 Through the application's own steps (ApplicationController._prepare_save, then
 the real worker with the offline fakes of tests.test_core). Until 1.10.7 the new
 place started from the records copy inside the folder: every photo showed as
-"파일 없음", no save connected them again, and favourites and tags made after
-the last save stayed behind.
+"파일 없음" and no save connected them again.
 """
 from contextlib import closing
 from dataclasses import replace
@@ -48,7 +47,7 @@ class MovedFolderTests(unittest.TestCase):
         return code, events[-1], len(test_core.FakeHttpDownloader.downloaded)
 
     def gallery(self, output):
-        """(tiles, tiles with their file, tiles showing "파일 없음", favourites) as the gallery reads them."""
+        """Tiles, tiles with their file, and tiles showing "파일 없음"."""
         repository = LibraryRepository()
         repository.provider = _Provider()
         repository.configure(_Request(generation=1, account="myaccount", output_dir=str(output),
@@ -57,8 +56,8 @@ class MovedFolderTests(unittest.TestCase):
             total, rows = repository.read("1", 0, 500)
         finally:
             repository.configure(None)
-        return (total, sum(1 for row in rows if not row["missing"]), sum(1 for row in rows if row["missing"]),
-                sum(1 for row in rows if row["favorite"]))
+        self.assertTrue(all("favorite" not in row for row in rows))
+        return (total, sum(not row["missing"] for row in rows), sum(row["missing"] for row in rows))
 
     def store(self, output):
         return closing(HistoryStore.for_storage(resolve_storage(output, "myaccount", False), create_media=False))
@@ -80,11 +79,9 @@ class MovedFolderTests(unittest.TestCase):
             for row in store.records()[:5]:
                 store.record_media("author", {"tweet_id": row["tweet_id"], "num": row["num"], "type": "photo",
                                               "author": {"name": "alice"}}, row["path"], status="existing")
-            store.toggle_favorite("flat", "1000", 1, "photo")
-            store.toggle_favorite("flat", "1001", 1, "photo")
-        # A later ordinary save writes the records copy into the folder: two favourites are in it.
+        # A later ordinary save writes the records copy into the folder.
         self.save(replace(options, scan_mode="quick"))
-        self.assertEqual(self.gallery(self.output), (12, 12, 0, 2))
+        self.assertEqual(self.gallery(self.output), (12, 12, 0))
         return options
 
     def move(self):
@@ -92,34 +89,39 @@ class MovedFolderTests(unittest.TestCase):
         self.output.rename(moved)                       # what the person does in Explorer
         return moved
 
-    def test_the_photos_stay_connected_and_what_was_marked_after_the_last_save_comes_along(self):
+    @staticmethod
+    def legacy_mark(store, tweet):
+        with store._db as db:
+            db.execute("CREATE TABLE IF NOT EXISTS favorites(folder_mode, tweet_id, num, media_type)")
+            db.execute("INSERT INTO favorites VALUES('flat', ?, 1, 'photo')", (tweet,))
+
+    def assert_no_marks(self, store):
+        self.assertFalse(store._db.execute("SELECT 1 FROM sqlite_master WHERE name='favorites'").fetchone())
+
+    def test_the_photos_stay_connected_without_importing_retired_marks(self):
         self.library()
-        # After the last save: one more favourite and one favourite taken back.
         with self.store(self.output) as store:
-            store.toggle_favorite("flat", "1003", 1, "photo")
-            store.toggle_favorite("flat", "1001", 1, "photo")
+            self.legacy_mark(store, "1003")
         moved = self.move()
         asked = self.chosen(moved, ())
         self.assertEqual(asked.get("choice"), "relocate")
         prepared = self.chosen(moved, {"relocate"})
         self.assertIn("options", prepared)
-        # Every photo is there, once, with its file; the favourites are the two of this moment.
-        self.assertEqual(self.gallery(moved), (12, 12, 0, 2))
+        # Every photo is there once with its file.
+        self.assertEqual(self.gallery(moved), (12, 12, 0))
         with self.store(moved) as store:
             rows = store.records()
             self.assertEqual(len(rows), 17)                               # 12 files, 5 of them twice
             self.assertTrue(all(Path(row["path"]).is_relative_to(moved) for row in rows))
-            favourites = {row["tweet_id"] for row in store.records() if store.is_favorite(
-                row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])}
-            self.assertEqual(favourites, {"1000", "1003"})
+            self.assert_no_marks(store)
             self.assertEqual(store.lost_count(), 0)
         # The next save has nothing to fetch again and changes nothing.
         code, done, fetched = self.save(prepared["options"])
         self.assertEqual((code, fetched, done["saved"]), (0, 0, 0), done.get("message"))
-        self.assertEqual(self.gallery(moved), (12, 12, 0, 2))
+        self.assertEqual(self.gallery(moved), (12, 12, 0))
         self.assertEqual(len(list(moved.glob("*.jpg"))), 12)
 
-    def test_importing_the_snapshot_before_the_save_still_brings_later_marks(self):
+    def test_importing_an_earlier_snapshot_retains_missing_records_but_not_retired_marks(self):
         self.library()
         older = self.base / "earlier-location"
         older.mkdir()
@@ -131,43 +133,31 @@ class MovedFolderTests(unittest.TestCase):
             store.import_legacy(refresh=True)
         migrate_records(resolve_storage(older, "myaccount"), resolve_storage(self.output, "myaccount"))
         with self.store(self.output) as store:
-            store.toggle_favorite("flat", "1003", 1, "photo")
-            store.toggle_favorite("flat", "1001", 1, "photo")
+            self.legacy_mark(store, "1001")
         moved = self.move()
         with self.store(moved) as store:
             earlier = store.media_record("flat", {"tweet_id": "99", "num": 1})
             self.assertEqual((earlier["path"], Path(earlier["last_path"])), ("", picture.resolve()))
         prepared = self.chosen(moved, {"relocate"})
         self.assertIn("options", prepared)
-        self.assertEqual(self.gallery(moved), (13, 12, 1, 2))
+        self.assertEqual(self.gallery(moved), (13, 12, 1))
         with self.store(moved) as store:
-            favourites = {row["tweet_id"] for row in store.records() if store.is_favorite(
-                row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])}
-            self.assertEqual(favourites, {"1000", "1003"})
+            self.assert_no_marks(store)
 
-    def test_marks_added_and_removed_in_both_locations_survive(self):
+    def test_different_retired_marks_in_both_locations_do_not_block_relocation(self):
         options = self.library()
         self.save(replace(options, scan_mode="quick"))
         with self.store(self.output) as store:
-            self.assertFalse(store.toggle_favorite("flat", "1001", 1, "photo"))
-            self.assertTrue(store.toggle_favorite("flat", "1003", 1, "photo"))
+            self.legacy_mark(store, "1003")
 
         moved = self.move()
         with self.store(moved) as store:
             self.assertEqual(len(store.records()), 17)
-        repository = LibraryRepository()
-        repository.provider = _Provider()
-        repository.configure(_Request(generation=1, account="myaccount", output_dir=str(moved),
-                                      separate_accounts=False))
-        self.assertFalse(repository.toggle_favorite("g1_flat_1000_1_photo", 1))
-        self.assertTrue(repository.toggle_favorite("g1_flat_1004_1_photo", 1))
-
+            self.legacy_mark(store, "1004")
         self.assertIn("options", self.chosen(moved, {"relocate"}))
-        self.assertEqual(self.gallery(moved), (12, 12, 0, 2))
+        self.assertEqual(self.gallery(moved), (12, 12, 0))
         with self.store(moved) as store:
-            favourites = {row["tweet_id"] for row in store.records() if store.is_favorite(
-                row["folder_mode"], row["tweet_id"], row["num"], row["media_type"])}
-            self.assertEqual(favourites, {"1003", "1004"})
+            self.assert_no_marks(store)
 
     def test_a_file_that_is_not_at_the_new_place_keeps_its_old_record(self):
         self.library()
@@ -176,7 +166,7 @@ class MovedFolderTests(unittest.TestCase):
             gone = next(row for row in store.records() if row["tweet_id"] == "1007")
         (moved / Path(gone["path"]).name).unlink()
         self.assertIn("options", self.chosen(moved, {"relocate"}))
-        self.assertEqual(self.gallery(moved)[:3], (12, 11, 1))
+        self.assertEqual(self.gallery(moved), (12, 11, 1))
         with self.store(moved) as store:
             left = [row for row in store.records() if not Path(row["path"]).is_relative_to(moved)]
         # Only that photo's records (it may have one per folder layout) still name the old place.

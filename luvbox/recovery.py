@@ -359,7 +359,7 @@ def rebuild_history(damaged: Path | str, destination: Path | str, *, fallback: P
         try:
             with connection:
                 for table in ("media", "runs", "catalog_meta", "likes", "tweets", "missing_choices",
-                              "deletion_items", "favorites", "image_hashes"):
+                              "deletion_items", "image_hashes"):
                     target = [row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')]
                     rows = []
                     for source in sources:
@@ -501,6 +501,7 @@ def backup_catalog(record_dir: Path | str, account: str) -> Path | None:
               closing(sqlite3.connect(temporary)) as copy):
             source.backup(copy, pages=256, progress=progress, sleep=0.05)
             copy.execute("PRAGMA journal_mode=DELETE")
+            copy.execute("DROP TABLE IF EXISTS favorites")
             healthy = copy.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         if not healthy:
             return None

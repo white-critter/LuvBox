@@ -16,8 +16,7 @@ with the same checks and nothing else:
    fallback that erases.
 
 The two keep checks are the gallery's own functions, so both tabs hold the
-same rule. A moved file stays in the folder's list as gone. Its star
-comes back with the file when it is restored from the Recycle Bin.
+same rule. A moved file stays in the folder's list as gone until it is restored.
 """
 
 from __future__ import annotations

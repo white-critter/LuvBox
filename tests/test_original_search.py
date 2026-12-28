@@ -45,8 +45,7 @@ class OriginalSearchTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query), expected)
         self.assertEqual(self.ids("#cat", author="ALICE"), ["101"])
-        self.store.toggle_favorite("flat", "103", 1, "photo")
-        self.assertEqual(self.ids("#cat", favorite_only=True), ["103"])
+        self.assertEqual(self.ids("#cat", media_type="video"), [])
         self.store.record_tweets([("101", ""), ("101", None), ("101", "   ")])
         self.assertEqual(self.ids("#cat"), ["101", "103"])
 
@@ -69,8 +68,7 @@ class OriginalSearchTests(unittest.TestCase):
             names = [r["name"] for r in local._read("SELECT name FROM sqlite_master")]
             self.assertFalse(any(name.startswith(("local_tags", "local_ai_", "local_unreadable")) for name in names))
 
-    def test_the_upgrade_keeps_originals_stars_and_unrelated_records(self):
-        self.store.toggle_favorite("flat", "101", 1, "photo")
+    def test_the_upgrade_keeps_originals_and_unrelated_records(self):
         with self.store._db as db:
             db.execute("ALTER TABLE tweets ADD COLUMN hashtags TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE INDEX tweets_hashtags_nonempty ON tweets(tweet_id) WHERE hashtags!=''")
@@ -82,7 +80,7 @@ class OriginalSearchTests(unittest.TestCase):
             with closing(HistoryStore(self.root)) as store:
                 self.assertNotIn("hashtags", [r[1] for r in store._db.execute("PRAGMA table_info(tweets)")])
                 self.assertEqual(store.record_page(query="#obsolete")["total"], 0)
-                self.assertEqual(store.record_page(query="#사진_1", favorite_only=True)["total"], 1)
+                self.assertEqual(store.record_page(query="#사진_1")["total"], 1)
                 self.assertEqual(store._db.execute("SELECT tag FROM media_tags").fetchone()[0], "previous choice")
                 self.assertEqual(store._db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 

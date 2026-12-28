@@ -593,8 +593,7 @@ class QtControllerRegressionTests(unittest.TestCase):
 
         repo = LibraryRepository()
         repo.provider = types.SimpleNamespace(register=lambda *_a: None)
-        req = _Request(1, "alice", str(paths.output_dir), False, "", "all", "saved",
-                       "", "posted", "", "", False, True)
+        req = _Request(1, "alice", str(paths.output_dir), False, duplicate_only=True)
         repo.configure(req)
         total, p0 = repo.read("1", 0, 2)
         self.assertEqual((total, len(p0)), (6, 2))
@@ -608,8 +607,7 @@ class QtControllerRegressionTests(unittest.TestCase):
         _, p_end = repo.read("1", 6, 2)
         self.assertEqual(p_end, [])
 
-        req_bob = _Request(2, "alice", str(paths.output_dir), False, "", "all", "saved",
-                           "bob", "posted", "", "", False, True)
+        req_bob = _Request(2, "alice", str(paths.output_dir), False, author="bob", duplicate_only=True)
         repo.configure(req_bob)
         self.assertEqual([k.split("_")[2] for k in repo.duplicate_copy_keys(2)], ["105"])
 

@@ -48,7 +48,6 @@ class _FolderRequest:
     query: str = ""
     media_type: str = "all"
     order: str = "modified"
-    favorite_only: bool = False
     duplicate_only: bool = False
     # What the gallery's shared code reads of a request; a folder has none of these.
     author: str = ""
@@ -72,7 +71,7 @@ class _FolderRequest:
         return LocalFolderStore(self.root)
 
     def filters(self):
-        return dict(query=self.query, favorite_only=self.favorite_only, duplicate_only=self.duplicate_only,
+        return dict(query=self.query, duplicate_only=self.duplicate_only,
                     media_type="all" if self.duplicate_only else self.media_type)
 
 
@@ -134,7 +133,7 @@ class LocalFolderRepository(LibraryRepository):
     @staticmethod
     def _page_cursor(row, order, grouped):
         if grouped:
-            return (row["cluster_id"], row["favorite"], row["filesize"], row["rel_path"])
+            return (row["cluster_id"], row["filesize"], row["rel_path"])
         if order == "name":
             return (row.get("filename") or "", row["rel_path"])
         if order == "size":
@@ -186,7 +185,7 @@ class LocalFolderRepository(LibraryRepository):
                     elif kind != "ready":
                         caption += " · 파일 없음"
                     entry = {"key": key, "caption": caption, "missing": kind != "ready",
-                             "favorite": bool(row.get("favorite")), "media_type": row["media_type"]}
+                             "media_type": row["media_type"]}
                     if request.duplicate_only:
                         entry.update(group=int(row["cluster_id"]), keeper=int(row["cluster_rank"]) == 1,
                                      copy=int(row["hash_rank"]) > 1, group_size=int(row["cluster_size"]),
@@ -293,18 +292,7 @@ class LocalFolderRepository(LibraryRepository):
                     "preview": QUrl.fromLocalFile(str(path)).toString() if ready else "",
                     "media_type": row["media_type"], "public_info": " · ".join(parts),
                     "pixel_width": width, "pixel_height": height, "source_width": raw_width,
-                "source_height": raw_height, "favorite": bool(row.get("favorite"))}
-
-    def toggle_favorite(self, key, generation):
-        request = self.current(generation)
-        rowid = self._rowid(key, request)
-        if rowid is None:
-            return None
-        try:
-            with closing(request.store()) as store:
-                return store.toggle_favorite(rowid)
-        except LocalFolderError:
-            return None
+                    "source_height": raw_height}
 
     def _rel_paths(self, store, keys, request):
         found = self._rows_for_keys(store, keys, request)
@@ -379,8 +367,7 @@ class LocalFolderRepository(LibraryRepository):
                     sizes[sig[2]] = sizes.get(sig[2], 0) + 1
                     sig_str = ":".join(map(str, sig))
                     cache_signature = sig_str if near else sig_str + DEFERRED_DHASH_SUFFIX
-                    item = {"key": row["rel_path"], "filesize": sig[2], "path": str(path),
-                            "favorite": bool(row["favorite"])}
+                    item = {"key": row["rel_path"], "filesize": sig[2], "path": str(path)}
                     if row["file_hash"] and row.get("file_signature") in (sig_str, cache_signature):
                         items.append(dict(item, file_hash=row["file_hash"], dhash=row["dhash"]))
                     else:
@@ -492,12 +479,12 @@ class LocalFolderRepository(LibraryRepository):
     def deletion_manifest(self, keys):
         if (not isinstance(keys, (list, tuple)) or not 1 <= len(keys) <= MAX_SELECTION
                 or any(not isinstance(key, str) for key in keys)):
-            raise ManifestError("휴지통으로 보낼 사진을 1~2,000개 선택해 주세요.")
+            raise ManifestError("휴지통으로 보낼 파일을 1~2,000개 선택해 주세요.")
         keys = list(dict.fromkeys(keys))
         with self._condition:
             request = self._request
             if request is None or any(key not in self._served for key in keys):
-                raise ManifestError("목록이 바뀌었습니다. 사진을 다시 선택해 주세요.")
+                raise ManifestError("목록이 바뀌었습니다. 항목을 다시 선택해 주세요.")
             displayed = {key: self._served[key] for key in keys}
         with closing(request.store()) as store:
             found = self._rows_for_keys(store, keys, request) or {}
@@ -518,7 +505,7 @@ class LocalFolderRepository(LibraryRepository):
                 rows, kept = self._copies_only(store, rows)
         with self._condition:
             if self._request is not request:
-                raise ManifestError("목록이 바뀌었습니다. 사진을 다시 선택해 주세요.")
+                raise ManifestError("목록이 바뀌었습니다. 항목을 다시 선택해 주세요.")
         return {"location": request.root, "rows": rows, "generation": request.generation, "kept": kept}
 
     @staticmethod
@@ -592,8 +579,7 @@ class LocalFolderRepository(LibraryRepository):
         width, height = size.get("pixel_width", 0), size.get("pixel_height", 0)
         return {"url": QUrl.fromLocalFile(str(path)).toString(), "name": path.name,
                 "pixels": f"{width}×{height}" if width and height else "",
-                "bytes": _format_size(signature[2]), "caption": _modified(row.get("mtime_ns")),
-                "favorite": bool(row.get("favorite"))}
+                "bytes": _format_size(signature[2]), "caption": _modified(row.get("mtime_ns"))}
 
     def forget(self, keys, generation):
         with self._condition:
@@ -608,14 +594,14 @@ class LocalFolderRepository(LibraryRepository):
     def action(self, key, generation, action):
         selection = self.selected(key, generation)
         if selection is None or self.current(generation) is None:
-            return "사진을 다시 선택해 주세요."
+            return "항목을 다시 선택해 주세요."
         if action == "source":
             return "이 사진에는 원본 게시물이 없습니다."
         if not selection["path"]:
             return "파일을 찾지 못했습니다. 폴더를 확인해 주세요."
         if action == "open":
             if Path(selection["path"]).suffix.lower() not in SUFFIXES:
-                return "지원하는 사진 파일만 열 수 있습니다. 폴더에서 파일을 확인해 주세요."
+                return "지원하는 사진과 GIF만 열 수 있습니다. 폴더에서 파일을 확인해 주세요."
             os.startfile(selection["path"])
         elif action == "reveal":
             from .qt_browser_setup import explorer_select_command
@@ -732,7 +718,7 @@ class LocalFolderController(LibraryController):
         if not root:
             return None
         return _FolderRequest(self._generation, root, self._include_subfolders, self._query, self._media_type,
-                              self._folder_order(), self._favorite_only, self._duplicate_only)
+                              self._folder_order(), self._duplicate_only)
 
     def _folder_order(self):
         # "필터 초기화" puts the gallery's own order back; a folder lists by modification time then.
@@ -913,10 +899,8 @@ class LocalFolderController(LibraryController):
     def _reset_filters_quietly(self):
         """Another folder: its list starts unfiltered (the next refresh reads it)."""
         self._query = ""
-        self._favorite_only = False
         self._duplicate_only = False
         self._media_type = "all"
-        self.favoriteFilterChanged.emit()
         self.duplicateFilterChanged.emit()
 
     @Slot(str, bool, result=bool)
@@ -924,7 +908,7 @@ class LocalFolderController(LibraryController):
         """Take a folder off the recent list; with ``erase`` also delete its record.
 
         The record is what LuvBox keeps about the folder in the app data folder
-        (stars, hashes and duplicate decisions). The open folder's record
+        (hashes and duplicate decisions). The open folder's record
         cannot be deleted, and the photos are never removed here.
         """
         if self._closed or not isinstance(path, str) or not path:

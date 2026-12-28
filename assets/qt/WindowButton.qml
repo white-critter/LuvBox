@@ -5,8 +5,10 @@ import QtQuick.Controls
 Button {
     id: control
     property string windowAction: "minimize"
-    implicitWidth: 44
-    implicitHeight: Theme.controlHeight
+    property bool systemHover: false
+    property bool atEdge: false
+    implicitWidth: atEdge && windowAction === "close" ? 50 : 44
+    implicitHeight: atEdge ? Theme.titleBarHeight : Theme.controlHeight
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
     Accessible.name: windowAction === "close" ? "알림 영역으로 숨기기" : windowAction === "minimize" ? "최소화"
@@ -17,9 +19,10 @@ Button {
     Keys.onReturnPressed: control.click()
     Keys.onEnterPressed: control.click()
     background: Rectangle {
-        radius: Theme.radiusSmall
-        color: control.down ? Theme.raisedPressed : control.hovered
-            ? (control.windowAction === "close" ? Theme.accent : Theme.hover) : "transparent"
+        radius: control.atEdge ? 0 : Theme.radiusSmall
+        color: control.windowAction === "close" && (control.hovered || control.down)
+            ? (control.down ? Theme.captionClosePressed : Theme.captionClose)
+            : control.down ? Theme.raisedPressed : control.hovered || control.systemHover ? Theme.hover : "transparent"
         border.width: control.visualFocus ? 2 : 0
         border.color: Theme.focus
     }
@@ -27,7 +30,7 @@ Button {
     contentItem: Canvas {
         id: symbol
         readonly property color ink: !control.enabled ? Theme.textDisabled
-            : (control.hovered && control.windowAction === "close" ? "white" : Theme.text)
+                : ((control.hovered || control.down) && control.windowAction === "close" ? "white" : Theme.text)
         onInkChanged: requestPaint()
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()

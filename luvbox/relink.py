@@ -44,7 +44,7 @@ class Undo:
 _LIMIT = 20
 _UNSAFE = "이 사진을 연결할 수 없습니다. 현재 저장 폴더 안에서 다른 기록이 쓰지 않는 사진을 골라 주세요."
 _IDENTITY = " WHERE tweet_id=? AND num=? AND media_type=?"
-_RELATED = ("favorites", "image_hashes")
+_RELATED = ("image_hashes",)
 _MEDIA_FIELDS = "path,filename,filesize,last_path,missing_since,updated_at,photo_stamp"
 
 

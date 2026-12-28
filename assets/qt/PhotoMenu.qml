@@ -8,7 +8,6 @@ FlatMenu {
     property bool local: false
     property string targetKey: ""
     signal previewRequested()
-    signal notice(string message)
     readonly property bool ready: !!library && targetKey.length > 0 && library.selectedKey === targetKey
     function showFor(key, item, point) {
         if (!library || !key)
@@ -21,11 +20,6 @@ FlatMenu {
         text: "미리보기"
         enabled: menu.ready
         onTriggered: if (menu.ready) menu.previewRequested()
-    }
-    FlatMenuItem {
-        text: menu.ready && menu.library.selectedIsFavorite ? "즐겨찾기 해제" : "즐겨찾기에 추가"
-        enabled: menu.ready
-        onTriggered: if (menu.ready) menu.notice(menu.library.favoriteNotice(menu.targetKey))
     }
     FlatMenuSeparator {}
     FlatMenuItem {

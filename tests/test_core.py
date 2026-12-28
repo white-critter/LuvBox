@@ -138,6 +138,29 @@ class CoreTests(unittest.TestCase):
             catalog.commit()
         return target
 
+    def test_each_save_exposes_only_its_own_new_photos_videos_and_gifs(self):
+        from luvbox import save_results
+
+        options = replace(self.options, include_videos=True, include_gifs=True, gif_format="mp4")
+        scope = save_results.scope(options.account, options.output_dir, options.separate_accounts)
+        original = ("100", 1, "photo", "kim")
+        more = [("101", 1, "photo", "lee"), ("102", 1, "video", "kim"), ("103", 1, "animated_gif", "kim")]
+        receipts = []
+        for rows, newly_saved in (([original], [original]), ([original, *more], more), ([original, *more], [])):
+            code, events = self.worker(rows, options=options)
+            self.assertEqual(code, 0)
+            self.assertEqual(events[-1]["saved"], len(newly_saved))
+            _, result, pending = save_results.read(scope)
+            self.assertFalse(pending)
+            shortcut = events[-1]["media_result"]
+            self.assertEqual(shortcut, {"id": result["id"], "stamp": result["stamp"]} if newly_saved else None)
+            self.assertEqual(result["media_count"], len(newly_saved))
+            self.assertEqual(result["media_counts"], {kind: 1 for _, _, kind, _ in newly_saved})
+            receipts.append((result["id"], {("author", *row[:3]) for row in newly_saved}))
+        for receipt, expected in receipts:
+            self.assertEqual(save_results.saved_items(scope, receipt), expected)
+            self.assertFalse(save_results.saved_items((*scope[:-1], 0), receipt))
+
     def test_new_filenames_use_valid_author_handle_not_display_name_or_account_id(self):
         options = replace(self.options, folder_mode="flat", separate_accounts=False)
         rows = [("801", 1, "photo", "@Artist_Name", None, "12345"),

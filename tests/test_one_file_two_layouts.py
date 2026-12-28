@@ -150,19 +150,12 @@ class GalleryTests(TwoLayoutCatalog):
             self.assertEqual(store.summary()["files"], self.present)
             self.assertEqual(len(store.photo_records_for_scan()), self.present)
 
-    def test_a_favorite_set_on_either_record_belongs_to_the_file(self):
+    def test_search_in_a_catalog_with_two_layouts_lists_the_file_once(self):
         with self.store() as store:
-            # Set through the record an earlier version listed.
-            store.toggle_favorite("flat", "1001", 1, "photo")
-            page = store.record_page(0, 1000, include_deleted=False, favorite_only=True)
+            page = store.record_page(0, 1000, query="1001", include_deleted=False)
             self.assertEqual([row["tweet_id"] for row in page["rows"]], ["1001"])
-            shown = page["rows"][0]
-            self.assertTrue(store.is_favorite(shown["folder_mode"], "1001", 1, "photo"))
-            self.assertEqual(store.favorite_identities_among([(shown["folder_mode"], "1001", 1, "photo")]),
-                             {(shown["folder_mode"], "1001", 1, "photo")})
-            # Taking them away through the shown record leaves nothing behind on the other one.
-            self.assertFalse(store.toggle_favorite(shown["folder_mode"], "1001", 1, "photo"))
-            self.assertEqual(store.record_page(0, 10, include_deleted=False, favorite_only=True)["total"], 0)
+            self.assertNotIn("favorite", page["rows"][0])
+            self.assertEqual(store.record_page(0, 10, query="1001", media_type="video")["total"], 0)
 
 
 class DuplicateTests(TwoLayoutCatalog):

@@ -97,7 +97,7 @@ class RecordsControllerTests(unittest.TestCase):
             with patch.object(save_results, "_now", return_value=stamp + "12.100000+09:00"):
                 receipt, _ = save_results.begin(scope, 1, ())
             receipts.append(receipt)
-            save_results.finish(scope, receipt, "finished", 1, 0, {}, set(), photos={("flat", tweet, 1, "photo")})
+            save_results.finish(scope, receipt, "finished", 1, 0, {}, set(), media={("flat", tweet, 1, "photo")})
             activity.record_outcome({"run_id": tweet, "status": "finished", "saved": 1, "history_run_id": 1,
                                      "finished_at": stamp + "12+09:00"}, origin="scheduled", account="alice",
                                     output_dir=str(self.output), started_at=stamp + "10+09:00")
@@ -148,6 +148,35 @@ class RecordsControllerTests(unittest.TestCase):
         self.assertFalse(r.saveResult["running"])
         self.assertEqual(r.saveResult["totals"], [1, 0, 0, 0, 1])
         self.assertEqual(r.saveResult["eligible"], 1)
+        r.showResult(receipt, "failed", 0)
+        self.wait(lambda: not r.resultBusy)
+        self.assertIn("이 조건에 해당하는 항목이 없습니다", r.saveResult["note"])
+        self.assertFalse(r.saveResult["rows"])
+        self.assertEqual(r.saveResult["eligible"], 0)
+        self.assertEqual(r.saveResult["totals"][0], 1)
+        r.showResult(receipt, "all", 0)
+        self.wait(lambda: not r.resultBusy)
+        self.assertEqual(len(r.saveResult["rows"]), 1)
+
+    def test_shortcut_clears_on_change_of_library_or_erasure_of_that_result(self):
+        r = self.records
+        scope = save_results.scope("alice", self.output, False)
+        receipt, _ = save_results.begin(scope, 1, ())
+        shortcut = save_results.finish(scope, receipt, "finished", 1, 0, {}, set(),
+                                       media={("flat", "101", 2, "video")})
+        r.setLibrary('alice', str(self.output), False)
+        r.remember_media(shortcut)
+        self.assertTrue(r.hasNewMedia)
+        r.setLibrary('bob', str(self.output), False)
+        self.assertFalse(r.hasNewMedia)
+        r.setLibrary('alice', str(self.output), False)
+        r.remember_media(shortcut)
+        r.openResults("")
+        self.wait(lambda: not r.resultBusy)
+        self.assertEqual(r.saveResult["mediaLabel"], "영상 1개")
+        r.eraseResult()
+        self.wait(lambda: not r.resultBusy)
+        self.assertFalse(r.hasNewMedia)
 
     def test_result_cancel_stops_the_old_read_and_never_launches_a_retry(self):
         paths = resolve_storage(self.output, "alice")

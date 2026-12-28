@@ -2,10 +2,9 @@
 
 Another sort, filter or search reads the list again from its top. The highlight must
 not stay on the old row number, which names another photo in the new list (or none):
-Enter, Space, F and Delete would act on it, and opening it would wipe the message the
-reload had just shown. The empty grid says there are no favorites only when the
-favorites filter is the only thing narrowing the list. In the duplicate view a
-double-click shows a photo large without picking it.
+Enter, Space and Delete would act on it, and opening it would wipe the message the
+reload had just shown. An empty receipt and a filter with no matches are distinct.
+Double-clicking a duplicate shows the photo without selecting it.
 """
 
 from importlib.util import find_spec
@@ -24,8 +23,7 @@ except ModuleNotFoundError:      # run as a script: the tests folder is the path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NO_FAVORITES = "아직 즐겨찾기가 없어요 · 사진의 ★이나 F 키로 담아 보세요"
-NO_MATCH = "조건에 맞는 사진이 없어요"
+NO_MATCH = "조건에 맞는 미디어가 없어요"
 
 
 def scene(part, shots=None):
@@ -172,7 +170,10 @@ def scene(part, shots=None):
                     add("alice")
                 for _ in range(8):
                     add("bob")
-                store.toggle_favorite("flat", "1001", 1, "photo")
+                from luvbox import save_results
+                scope = save_results.scope("offline", paths.output_dir, False)
+                receipt, _ = save_results.begin(scope, 1, ())
+                save_results.finish(scope, receipt, "finished", 1, 0, {}, set(), media={("flat", "1001", 1, "photo")})
             else:
                 for _ in range(4):                  # four pairs of the same file, and four photos of their own
                     add("carol", copy_of=add("carol"))
@@ -202,8 +203,6 @@ def scene(part, shots=None):
         def keys():
             return [row["key"] for row in model._rows]
 
-        def favorites():
-            return sum(1 for row in model._rows if row["favorite"])
 
         def highlight(row):
             """Walk the highlight to a row with the arrow keys, as a person does."""
@@ -243,11 +242,10 @@ def scene(part, shots=None):
             reloaded(generation, number)
             nothing_chosen("after another sort")
             assert grid.property("contentY") - grid.property("originY") < 1, "the new list starts at its top"
-            # Nothing is current, so F, Enter and Space have nothing to act on.
+            # Nothing is current. Retired keys are inert and the preview stays closed.
             QTest.keyClick(window, Qt.Key.Key_F)
             settle(150)
-            assert favorites() == 1 and not window.property("transientNotice").startswith("즐겨찾기에"), (
-                favorites(), window.property("transientNotice"))
+            nothing_chosen("after retired shortcut")
             key(Qt.Key.Key_Return)
             key(Qt.Key.Key_Space)
             settle(150)
@@ -279,17 +277,17 @@ def scene(part, shots=None):
             highlight(2)
 
         elif part == "empty":
-            # The empty grid: favorites hidden by another condition are not "no favorites".
+            # A filtered receipt with no matches should not suggest that the media vanished.
             empty = find("galleryEmptyState")
             generation = library._generation
-            library.setFavoriteOnly(True)
+            assert library.show_result(receipt, "오늘")
             reloaded(generation, 1)
             generation = library._generation
             assert library.setAdvancedFilters("bob", "posted", "", "")
             reloaded(generation, 0)
             wait(lambda: empty.property("visible"), "empty grid")
             assert empty.property("text") == NO_MATCH, empty.property("text")
-            shot("4-favorites-and-author")
+            shot("4-receipt-and-author")
             generation = library._generation
             assert library.setAdvancedFilters("", "posted", "", "")
             reloaded(generation, 1)
@@ -299,7 +297,7 @@ def scene(part, shots=None):
             library.search("nothing-like-this")
             reloaded(generation, 0)
             wait(lambda: empty.property("visible") and empty.property("text") == NO_MATCH,
-                 "favorites and a search that finds nothing")
+                 "a search within one save finds nothing")
             search.setProperty("text", "")
             generation = library._generation
             library.search("")
@@ -309,7 +307,7 @@ def scene(part, shots=None):
             generation = library._generation
             library.setFilters("video", "posted", "")
             reloaded(generation, 0)
-            wait(lambda: empty.property("visible") and empty.property("text") == NO_MATCH, "favorites and videos")
+            wait(lambda: empty.property("visible") and empty.property("text") == NO_MATCH, "video filter in a receipt")
             kind.setProperty("currentIndex", 0)
             generation = library._generation
             library.setFilters("all", "posted", "")
@@ -317,19 +315,20 @@ def scene(part, shots=None):
             generation = library._generation
             assert library.setAdvancedFilters("", "posted", "2020-01-01", "2020-01-31")
             reloaded(generation, 0)
-            wait(lambda: empty.property("visible") and empty.property("text") == NO_MATCH, "favorites and a date range")
+            wait(lambda: empty.property("visible") and empty.property("text") == NO_MATCH, "date filter in a receipt")
             generation = library._generation
             assert library.setAdvancedFilters("", "posted", "", "")
             reloaded(generation, 1)
-            # With favorites the only condition, an empty grid does mean there are none.
-            library.toggleFavorite(keys()[0])
+            assert library.showingResult
             generation = library._generation
-            library.setFavoriteOnly(False)
+            library.resetFilters()
             reloaded(generation, number)
             generation = library._generation
-            library.setFavoriteOnly(True)
+            save_results.forget(scope, receipt)
+            assert library.show_result(receipt, "오늘")
             reloaded(generation, 0)
-            wait(lambda: empty.property("visible") and empty.property("text") == NO_FAVORITES, "no favorites at all")
+            wait(lambda: empty.property("visible") and "이때 저장한 미디어" in empty.property("text"), "expired result")
+            assert find("galleryEndResult").property("visible")
 
         elif part in ("duplicates", "doubleclick"):
             generation = library._generation
@@ -380,8 +379,7 @@ def scene(part, shots=None):
             QTest.keyClick(window, Qt.Key.Key_F)
             settle(200)
             wait(lambda: not library.duplicatesSettling and not model.busy, "duplicate view settled")
-            assert favorites() == 0 and not window.property("transientNotice").startswith("즐겨찾기에"), (
-                "F favorited a duplicate nobody chose", favorites(), window.property("transientNotice"))
+            nothing_chosen("retired shortcut in duplicate view")
 
         elif part == "doubleclick":
             wait(lambda: len(every("duplicateTile")) >= 4, "duplicate cards shown")
@@ -461,7 +459,7 @@ class GalleryReloadSceneTests(unittest.TestCase):
     def test_a_list_read_again_highlights_nothing_and_keeps_its_message(self):
         self.run_scene("reload")
 
-    def test_the_empty_grid_says_no_favorites_only_when_favorites_alone_narrow_it(self):
+    def test_empty_receipt_and_unmatched_filters_have_distinct_messages(self):
         self.run_scene("empty")
 
     def test_the_duplicate_view_opens_nothing_the_flat_grid_had_highlighted(self):

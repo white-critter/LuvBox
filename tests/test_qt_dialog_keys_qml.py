@@ -240,21 +240,23 @@ def scene(part):
             wait(lambda: not records.unsavedBusy, "settled")
             settle(600)
             report["after_double_click"] = [records.excludedCount,
-                                            bool(review.property("confirmAll"))]
+                                            bool(review.property("confirmationOpen"))]
             assert report["after_double_click"] == [TOTAL, True], report
 
             for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 QTest.keyClick(window, Qt.Key.Key_Escape)
-                wait(lambda: not review.property("confirmAll"), "confirmation cleared")
+                wait(lambda: not review.property("confirmationOpen"), "confirmation cleared")
                 settle_button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
                 QTest.keyPress(window, key)
-                wait(lambda: review.property("confirmAll"), "Enter asked for confirmation")
+                wait(lambda: review.property("confirmationOpen"), "Enter asked for confirmation")
                 QCoreApplication.sendEvent(window, QKeyEvent(
                     QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, "", True))
                 QTest.keyRelease(window, key)
                 wait(lambda: not records.unsavedBusy, "held key settled")
-                assert review.property("confirmAll"), "holding Enter confirmed the whole-list action"
+                assert review.property("confirmationOpen"), "holding Enter confirmed the whole-list action"
                 assert records.excludedCount == TOTAL
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            wait(lambda: not review.property("confirmationOpen"), "return to the list")
 
             # A double click on a tile opens its post and leaves the tile unpicked.
             def point():
@@ -269,13 +271,18 @@ def scene(part):
             click_at(point)
             wait(lambda: records.unsavedSelectedCount == 1, "a click picks the tile")
 
-            # A separate second press still confirms the action.
+            # A second Enter is safe by default. Only the positive action commits.
             records.clearUnsavedSelection()
             settle_button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
             QTest.keyClick(window, Qt.Key.Key_Return)
-            wait(lambda: review.property("confirmAll"), "first Enter asked for confirmation")
+            wait(lambda: review.property("confirmationOpen"), "first Enter asked for confirmation")
             QTest.keyClick(window, Qt.Key.Key_Return)
-            wait(lambda: records.excludedCount == 0, "second Enter confirmed")
+            wait(lambda: not review.property("confirmationOpen"), "second Enter cancelled")
+            assert records.excludedCount == TOTAL
+            click_at(settle_button)
+            wait(lambda: review.property("confirmationOpen") and window.property("modalOpen"), "modal")
+            click_at(find("confirmUnsavedChange"))
+            wait(lambda: records.excludedCount == 0, "whole-list action confirmed")
 
         controller.requestClose()
         wait(lambda: controller.shutdownReady, "shutdown")

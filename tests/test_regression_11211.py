@@ -171,13 +171,15 @@ def _qml_scene():
             QTest.keyClick(window, Qt.Key.Key_Escape)
             wait(lambda: not picker.property("visible"), "datePicker closed")
 
-            # 2) Saved searches use the shared dialog frame.
-            meta = find("savedSearchDialog").metaObject()
-            chain = []
-            while meta is not None:
-                chain.append(meta.className())
-                meta = meta.superClass()
-            assert any(name.startswith("FlatDialog") for name in chain), chain
+            # 2) Regular destinations share a page, confirmations share a modal.
+            for name, frame in (("savedSearchDialog", "WorkspacePage"), ("shortcutHelp", "WorkspacePage"),
+                                ("searchConfirmation", "FlatDialog"), ("deleteConfirmation", "FlatDialog")):
+                meta = find(name).metaObject()
+                chain = []
+                while meta is not None:
+                    chain.append(meta.className())
+                    meta = meta.superClass()
+                assert any(item.startswith(frame) for item in chain), chain
 
             # 3) DuplicateReview active-filter empty state when duplicates exist elsewhere.
             controller.library._duplicate_only = True
@@ -199,14 +201,14 @@ def _qml_scene():
             controller.library.changed.emit()
             settle(0.05)
 
-            # 4) UnsavedReview: confirmAll resets on Esc before leaving screen, unsavedMutating locks buttons.
+            # 4) UnsavedReview: confirmationOpen resets on Esc before leaving screen, unsavedMutating locks buttons.
             QMetaObject.invokeMethod(find("galleryUnsavedButton"), "click")
             review = find("unsavedReview")
             wait(lambda: window.property("currentScreen") == 2 and not controller.records.unsavedBusy, "unsaved ready")
             QMetaObject.invokeMethod(find("unsavedSettle"), "click")
-            wait(lambda: review.property("confirmAll"), "confirmAll active")
+            wait(lambda: review.property("confirmationOpen"), "confirmationOpen active")
             QTest.keyClick(window, Qt.Key.Key_Escape)
-            wait(lambda: not review.property("confirmAll"), "Esc cleared confirmAll")
+            wait(lambda: not review.property("confirmationOpen"), "Esc cleared confirmationOpen")
             assert window.property("currentScreen") == 2
             controller.records._unsaved_mutating = True
             controller.records.changed.emit()
@@ -375,7 +377,7 @@ class Regression11211BackendTests(unittest.TestCase):
                                            f"WHERE present=1 ORDER BY {order} LIMIT 100")
                         self.assertTrue(plan)
                         self.assertFalse(any("TEMP B-TREE" in row["detail"] for row in plan), plan)
-    def test_history_favorite_identities_index_and_finish_deletion_drop_skip(self):
+    def test_history_same_path_index_and_finish_deletion_drop_skip(self):
         from PIL import Image
         from luvbox.history import HistoryStore
         from luvbox.storage import resolve_storage
@@ -392,10 +394,7 @@ class Regression11211BackendTests(unittest.TestCase):
                 self.assertIn("media_path_nocase", indexes)
                 store.record_media("flat", {"tweet_id": "101", "num": 1, "type": "photo", "author": {"name": "a"}}, f1)
                 store.record_media("author", {"tweet_id": "101", "num": 1, "type": "photo", "author": {"name": "a"}}, f1)
-                store.toggle_favorite("flat", "101", 1, "photo")
-                favs = store.favorite_identities()
-                self.assertIn(("flat", "101", 1, "photo"), favs)
-                self.assertIn(("author", "101", 1, "photo"), favs)
+                self.assertEqual(store.record_page(include_deleted=False)["total"], 1)
 
                 store.record_media("flat", {"tweet_id": "102", "num": 1, "type": "photo", "author": {"name": "a"}}, f2)
                 row = {"folder_mode": "flat", "tweet_id": "102", "num": 1, "media_type": "photo", "path": str(f2)}

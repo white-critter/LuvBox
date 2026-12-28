@@ -153,7 +153,6 @@ def scene(shots=None):
             add(301, image=picture(3), quality=95)
             add(302, image=picture(3).resize((320, 240), Image.Resampling.LANCZOS), quality=80)
             add(401, image=picture(4), quality=92)
-            store.toggle_favorite("flat", "202", 1, "photo")
         (base / "LuvBox").mkdir(exist_ok=True)
         (base / "LuvBox/settings.json").write_text(
             json.dumps({"account": "offline", "output_dir": str(paths.output_dir), "gallery_density": 0}),
@@ -241,8 +240,9 @@ def scene(shots=None):
         groups = library.duplicateGroups
         assert [(group["size"], [item["keeper"] for item in group["items"]]) for group in groups] == [
             (3, [True, False, False]), (2, [True, False])], groups
-        # In the second group the favorite is the one to keep.
-        assert groups[1]["items"][0]["key"].split("_")[2] == "202" and groups[1]["items"][0]["favorite"]
+        # Within each same-size group the newest post is kept.
+        assert groups[1]["items"][0]["key"].split("_")[2] == "202"
+        assert all("favorite" not in item for group in groups for item in group["items"])
         wait(lambda: len(every("duplicateGroup")) == 2 and len(every("duplicateTile")) == 5, "group cards shown")
         roles = [item.findChild(QObject, "roleLabel") for item in every("duplicateTile")]
         titles = [item.property("text") for item in every("duplicateGroupTitle")]
@@ -250,36 +250,25 @@ def scene(shots=None):
         assert "완전히 같은 사진 5장" in library.status, library.status
         shot("1-exact-groups")
 
-        # Keyboard and mouse operate on the focused star without adding the tile
-        # to the recycle selection. Check both stars when a group already has one.
-        def star_at(index, keyboard, count):
-            target = every("duplicateTile")[index]
-            target.forceActiveFocus(Qt.FocusReason.TabFocusReason)
-            star = target.findChild(QObject, "duplicateFavorite")
-            wait(lambda: star.isVisible() and star.property("enabled"), "star is available on focus")
-            if keyboard:
-                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-                    QCoreApplication.postEvent(window, QKeyEvent(kind, Qt.Key.Key_F, Qt.KeyboardModifier.NoModifier))
-            else:
-                press(star)
-            wait(lambda: not model.busy and not library.duplicatesSettling and len(every("duplicateTile")) == 5
-                 and sum(item["favorite"] for item in library.duplicateGroups[0]["items"]) == count,
-                 "star updated on the first card")
-            assert library.selectedCount == 0
-
-        star_at(0, True, 1)
-        press(every("duplicateTile")[1])
-        wait(lambda: library.selectedCount == 1, "pick before starring")
-        star_at(1, False, 2)
-        assert "즐겨찾기 1장 제외" in library.duplicateSummary
-        assert every("duplicateGroupSelect")[0].property("text") == "사본 1장 선택"
+        # Keyboard and mouse act on the same tile, and copy selection leaves one in each group.
+        target = every("duplicateTile")[1]
+        target.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        assert target.findChild(QObject, "duplicateFavorite") is None
+        for code in (Qt.Key.Key_F, Qt.Key.Key_B, Qt.Key.Key_Space):
+            for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                QCoreApplication.postEvent(window, QKeyEvent(kind, code, Qt.KeyboardModifier.NoModifier))
+            settle(80)
+            assert library.selectedCount == int(code == Qt.Key.Key_Space)
+        press(target)
+        wait(lambda: library.selectedCount == 0, "same tile toggled off")
+        assert every("duplicateGroupSelect")[0].property("text") == "사본 2장 선택"
         library.selectLoaded()
-        assert library.selectedCount == 2
-        assert not any(library.isSelected(item["key"]) for group in library.duplicateGroups
-                       for item in group["items"] if item["favorite"])
+        assert library.selectedCount == 5
         library.clearSelection()
-        star_at(1, True, 1)
-        star_at(0, False, 0)
+        assert library.selectDuplicateCopies() == 3
+        assert not any(library.isSelected(item["key"]) for group in library.duplicateGroups
+                       for item in group["items"] if item["keeper"])
+        library.clearSelection()
         assert "즐겨찾기" not in library.duplicateSummary
 
         # At the largest photo size, a group can be taller than the list. Tab and
@@ -355,7 +344,7 @@ def scene(shots=None):
         click("confirmRecycle")
         wait(lambda: not controller.management.mutating and not model.busy and model.count == 2
              and library.duplicateCount == 2, "copies recycled, the kept photo leaves the list")
-        # Same size and no favorite: the newest post's file is the one kept.
+        # Same size: the newest post is kept.
         assert files[103].exists() and not files[101].exists() and not files[102].exists()
         assert [group["size"] for group in library.duplicateGroups] == [2]
 

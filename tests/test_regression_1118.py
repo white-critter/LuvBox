@@ -775,7 +775,7 @@ def qml_scene():
                 "account": "@very_long_handle_name", "summary": "요약", "message": "",
                 "hasLog": True, "token": "t1",
             }]
-            controller.records.changed.emit()
+            controller.records.runRowsChanged.emit()
             assert history_dlg.property("parent") == find("workspace")
             assert not window.property("modalOpen")
             assert window.findChild(QObject, "runHistoryResize") is None
