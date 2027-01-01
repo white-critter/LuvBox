@@ -1,0 +1,47 @@
+# The released LuvBox.exe on a throwaway Windows PC, against a stand-in for X: saving, saving again,
+# the scheduled save and lost connections. No account, no real X request (tests/check_save_cycle.py).
+name: Save cycle
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version to check
+        default: "2.2.0"
+permissions:
+  contents: read
+jobs:
+  save-cycle:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ inputs.version || '2.2.0' }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: git lfs pull --include="tools/ffmpeg/runtime/**"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-lock.txt cryptography
+      - name: Get the released program
+        shell: pwsh
+        run: |
+          $base = "https://github.com/white-critter/LuvBox/releases/download/v$env:VERSION"
+          New-Item -ItemType Directory 'released' | Out-Null
+          Invoke-WebRequest "$base/LuvBox.exe" -OutFile 'released/LuvBox.exe'
+          Invoke-WebRequest "$base/SHA256-$env:VERSION.txt" -OutFile 'released/sums.txt'
+          $sum = (Get-FileHash 'released/LuvBox.exe' -Algorithm SHA256).Hash.ToLower()
+          if (-not (Select-String -Path 'released/sums.txt' -SimpleMatch "$sum  LuvBox.exe" -Quiet)) { throw 'checksum' }
+      - name: Save, save again, lose the connection, and let Windows start the scheduled save
+        shell: pwsh
+        run: |
+          # This PC spells its temporary folder the old short way (RUNNER~1), where no app data ever is.
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
+          python tests/check_save_cycle.py --work "$env:RUNNER_TEMP\save-cycle" --program released/LuvBox.exe --task
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: save-cycle
+          path: |
+            ${{ runner.temp }}/save-cycle/*.json
+            ${{ runner.temp }}/save-cycle/*.png

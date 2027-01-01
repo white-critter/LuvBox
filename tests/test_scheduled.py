@@ -163,6 +163,8 @@ class ScheduledRunTests(unittest.TestCase):
                 with self.subTest(full=full):
                     options = scheduled._options_from_settings(dict(self.settings, allow_recreate_media=True), full)
                     self.assertFalse(options.allow_recreate_media)
+                    # Nobody is there to try again when it starts without a connection.
+                    self.assertTrue(options.unattended)
 
     def test_only_recent_logs_are_kept(self):
         logs = self.root / "logs"

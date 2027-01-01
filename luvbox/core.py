@@ -372,6 +372,8 @@ class JobOptions:
     # unsaved list can show it. The app turns this on; code that builds
     # options itself (and every test) makes no such request.
     unsaved_previews: bool = False
+    # A scheduled save: it also waits for a connection that is away when it starts.
+    unattended: bool = False
     # Proof of which version of each entry the person chose. Not a preference.
     retry_view: str = ""
     retry_marks: tuple = ()
@@ -399,6 +401,8 @@ class JobOptions:
             raise UserValueError("파일마다 저장 여부 확인 설정을 확인해 주세요.")
         if type(self.unsaved_previews) is not bool:
             raise UserValueError("저장하지 못한 미디어의 미리보기 설정을 확인해 주세요.")
+        if type(self.unattended) is not bool:
+            raise UserValueError("저장 설정을 확인해 주세요.")
         if (not isinstance(self.gif_format, str) or self.gif_format not in {"gif", "mp4"} or
                 not isinstance(self.gif_size, str) or self.gif_size not in GIF_SIZES):
             raise UserValueError("움직이는 GIF 저장 형식과 GIF 크기를 다시 선택해 주세요.")
@@ -2037,6 +2041,7 @@ def run_worker(options: JobOptions, emit: EventSink, stop_file: Path | str | Non
         check_stop()
         guard = AccountGuard(normalized.account, sleep=sleep)
         guard.on_connection = connection_changed
+        guard.unattended = normalized.unattended
         handler.guard = guard
         guard.acquire()
         output_guard = OutputGuard(normalized.output_dir)
