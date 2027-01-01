@@ -98,6 +98,9 @@ class RunHistoryTests(unittest.TestCase):
         """This PC's save and one a phone made; gives the phone's start."""
         for saved in (3, 1082):
             self.store.finish_run(self.store.start_run('flat'), 'finished', saved=saved)
+        # Windows' clock moves in steps of about 15 ms, so both could start at the same moment.
+        with self.store._db:
+            self.store._db.execute("UPDATE runs SET started_at='2026-10-01T00:00:00.000000+09:00' WHERE saved=3")
         return self.store._db.execute("SELECT started_at FROM runs WHERE saved=1082").fetchone()[0]
 
     def note(self, value):

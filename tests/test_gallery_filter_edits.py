@@ -101,7 +101,7 @@ class GalleryFilterEditTests(unittest.TestCase):
         with closing(HistoryStore.for_storage(self.paths)) as store:
             store.save_image_hashes([(*key, 7, hashlib.sha256(b"fixture").hexdigest(), "0" * 16)
                                      for key in keys])
-            store.save_clusters([keys])
+            store.save_clusters([keys], rule="exact")
         library = self.library
         library.setDuplicateOnly(True)
 
