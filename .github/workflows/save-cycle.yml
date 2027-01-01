@@ -34,8 +34,12 @@ jobs:
           Invoke-WebRequest "$base/SHA256-$env:VERSION.txt" -OutFile 'released/sums.txt'
           $sum = (Get-FileHash 'released/LuvBox.exe' -Algorithm SHA256).Hash.ToLower()
           if (-not (Select-String -Path 'released/sums.txt' -SimpleMatch "$sum  LuvBox.exe" -Quiet)) { throw 'checksum' }
-      - run: python tests/check_save_cycle.py --work "$env:RUNNER_TEMP\save-cycle" --program released/LuvBox.exe --task
+      - name: Save, save again, lose the connection, and let Windows start the scheduled save
         shell: pwsh
+        run: |
+          # This PC spells its temporary folder the old short way (RUNNER~1), where no app data ever is.
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
+          python tests/check_save_cycle.py --work "$env:RUNNER_TEMP\save-cycle" --program released/LuvBox.exe --task
       - uses: actions/upload-artifact@v4
         if: always()
         with:
