@@ -36,7 +36,7 @@ SCREEN = {"synchronousWindowSystemEvents": False, "windowFrameMargins": False,
           "screens": [{"name": "main", "x": 0, "y": 0, "width": 1920, "height": 1080,
                        "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]}
 PARTS = {"duplicates": dict(photos=20, pairs=4), "escape": dict(photos=450), "titlebar": dict(photos=20),
-         "resize": dict(photos=60), "savecard": dict(photos=6, width=1280, height=860, screen=0),
+         "resize": dict(photos=60), "savecard": dict(photos=6, width=900, height=860, screen=0),
          "maximized": dict(photos=6, width=760, height=560, screen=0), "composing": dict(photos=30)}
 
 

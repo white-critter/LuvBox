@@ -29,6 +29,8 @@ Button {
     property bool dropdown: false
     property bool dropdownOpen: false
     property int elideMode: Text.ElideRight
+    // A wide row in a list (a folder path) reads from the left; buttons keep their text centred.
+    property int textAlignment: Text.AlignHCenter
     readonly property alias truncated: label.truncated
     // A line shown after the pointer rests on the button. It leaves when the
     // button is pressed and stays away until the pointer comes back, so it never
@@ -172,7 +174,7 @@ Button {
                 return Theme.textMuted
             return Theme.text
         }
-        horizontalAlignment: Text.AlignHCenter
+        horizontalAlignment: control.textAlignment
         verticalAlignment: Text.AlignVCenter
         elide: control.elideMode
     }

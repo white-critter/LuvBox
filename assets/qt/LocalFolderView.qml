@@ -359,98 +359,117 @@ Item {
         anchors.fill: parent
         visible: !view.opened
         Card {
+            id: emptyCard
             objectName: "localFolderEmpty"
-            anchors.centerIn: parent
-            width: Math.min(parent.width - 48, 560)
-            height: Math.min(emptyColumn.implicitHeight + Theme.cardPadding * 2, Math.max(220, parent.height - 24))
-            ColumnLayout {
+            // Under the title like every other page; the recent folders stand beside the choice
+            // when there is room.
+            readonly property bool sideBySide: width >= 820 && hasRecent
+            readonly property bool hasRecent: !!view.folder && view.folder.recentFolders.length > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(parent.width, 1680)
+            height: Math.min(emptyColumn.implicitHeight + Theme.cardPadding * 2, Math.max(220, parent.height))
+            GridLayout {
                 id: emptyColumn
                 anchors.fill: parent
                 anchors.margins: Theme.cardPadding
-                spacing: Theme.gap
-                Label {
+                columns: emptyCard.sideBySide ? 2 : 1
+                columnSpacing: 2 * Theme.gapSection
+                rowSpacing: Theme.gap
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: "정리할 폴더를 골라 보세요"
-                    font.pixelSize: Theme.fontHeading
-                    font.bold: true
-                    color: Theme.text
-                    wrapMode: Text.Wrap
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
+                    spacing: Theme.gap
+                    Label {
+                        Layout.fillWidth: true
+                        text: "정리할 폴더를 골라 보세요"
+                        font.pixelSize: Theme.fontHeading
+                        font.bold: true
+                        color: Theme.text
+                        wrapMode: Text.Wrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: "사진과 GIF를 한눈에 보고 중복을 정리하세요. 폴더 안에 별도 파일을 만들지 않아요."
+                        color: Theme.textMuted
+                        wrapMode: Text.Wrap
+                    }
+                    FlatButton {
+                        objectName: "localFolderChoose"
+                        text: "폴더 선택"
+                        tone: "primary"
+                        // Hidden once a folder opens: clicked with the mouse it must not keep the keys.
+                        focusPolicy: Qt.TabFocus
+                        onClicked: view.openFolderPicker()
+                    }
+                    Label {
+                        objectName: "localFolderError"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: view.checkingFolder ? "폴더를 확인하는 중…" : view.folder ? view.folder.folderError : ""
+                        color: view.checkingFolder ? Theme.notice : Theme.error
+                        wrapMode: Text.Wrap
+                    }
                 }
-                Label {
-                    Layout.fillWidth: true
-                text: "사진과 GIF를 한눈에 보고 중복을 정리하세요. 폴더 안에 별도 파일을 만들지 않아요."
-                    color: Theme.textMuted
-                    wrapMode: Text.Wrap
-                }
-                FlatButton {
-                    objectName: "localFolderChoose"
-                    text: "폴더 선택"
-                    tone: "primary"
-                    // Hidden once a folder opens: clicked with the mouse it must not keep the keys.
-                    focusPolicy: Qt.TabFocus
-                    onClicked: view.openFolderPicker()
-                }
-                Label {
-                    objectName: "localFolderError"
-                    Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: view.checkingFolder ? "폴더를 확인하는 중…" : view.folder ? view.folder.folderError : ""
-                    color: view.checkingFolder ? Theme.notice : Theme.error
-                    wrapMode: Text.Wrap
-                }
-                Label {
-                    visible: !!view.folder && view.folder.recentFolders.length > 0
-                    text: "최근 연 폴더"
-                    color: Theme.textMuted
-                    font.pixelSize: Theme.fontSmall
-                }
-                FocusScrollView {
-                    id: recentScroll
-                    visible: !!view.folder && view.folder.recentFolders.length > 0
+                ColumnLayout {
+                    visible: emptyCard.hasRecent
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.preferredHeight: recentColumn.implicitHeight
-                    Layout.minimumHeight: Math.min(recentColumn.implicitHeight, 44)
-                    clip: true
-                    contentWidth: availableWidth
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                    ColumnLayout {
-                        id: recentColumn
-                        width: recentScroll.availableWidth
-                        spacing: Theme.gapSmall
-                        Repeater {
-                            model: view.folder ? view.folder.recentFolders.slice(0, 8) : []
-                            delegate: RowLayout {
-                                id: recentRow
-                                required property string modelData
-                                Layout.fillWidth: true
-                                spacing: Theme.gapSmall
-                                FlatButton {
-                                    id: recentButtonItem
-                                    objectName: "localFolderRecent"
+                    Layout.preferredWidth: 1
+                    spacing: Theme.gapSmall
+                    Label {
+                        text: "최근 연 폴더"
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    FocusScrollView {
+                        id: recentScroll
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: recentColumn.implicitHeight
+                        Layout.minimumHeight: Math.min(recentColumn.implicitHeight, 44)
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ColumnLayout {
+                            id: recentColumn
+                            width: recentScroll.availableWidth
+                            spacing: Theme.gapSmall
+                            Repeater {
+                                model: view.folder ? view.folder.recentFolders.slice(0, 8) : []
+                                delegate: RowLayout {
+                                    id: recentRow
+                                    required property string modelData
                                     Layout.fillWidth: true
-                                    tone: "ghost"
-                                    compact: true
-                                    focusPolicy: Qt.TabFocus
-                                    elideMode: Text.ElideMiddle
-                                    text: view.app ? view.app.displayFolder(recentRow.modelData) : ""
-                                    ToolTip.visible: hovered && recentButtonItem.truncated
-                                    ToolTip.delay: 500
-                                    ToolTip.text: recentButtonItem.text
-                                    onClicked: if (view.folder) view.folder.openFolder(recentRow.modelData)
-                                }
-                                // Off the list, and the folder's record too when asked (forgetDialog).
-                                FlatButton {
-                                    objectName: "localFolderForget"
-                                    text: "×"
-                                    tone: "ghost"
-                                    compact: true
-                                    focusPolicy: Qt.TabFocus
-                                    tip: "최근 폴더에서 빼기"
-                                    Accessible.name: "최근 폴더에서 빼기"
-                                    onClicked: {
-                                        forgetDialog.path = recentRow.modelData
-                                        forgetDialog.open()
+                                    spacing: Theme.gapSmall
+                                    FlatButton {
+                                        id: recentButtonItem
+                                        objectName: "localFolderRecent"
+                                        Layout.fillWidth: true
+                                        tone: "ghost"
+                                        compact: true
+                                        focusPolicy: Qt.TabFocus
+                                        elideMode: Text.ElideMiddle
+                                        textAlignment: Text.AlignLeft
+                                        text: view.app ? view.app.displayFolder(recentRow.modelData) : ""
+                                        ToolTip.visible: hovered && recentButtonItem.truncated
+                                        ToolTip.delay: 500
+                                        ToolTip.text: recentButtonItem.text
+                                        onClicked: if (view.folder) view.folder.openFolder(recentRow.modelData)
+                                    }
+                                    // Off the list, and the folder's record too when asked (forgetDialog).
+                                    FlatButton {
+                                        objectName: "localFolderForget"
+                                        text: "×"
+                                        tone: "ghost"
+                                        compact: true
+                                        focusPolicy: Qt.TabFocus
+                                        tip: "최근 폴더에서 빼기"
+                                        Accessible.name: "최근 폴더에서 빼기"
+                                        onClicked: {
+                                            forgetDialog.path = recentRow.modelData
+                                            forgetDialog.open()
+                                        }
                                     }
                                 }
                             }

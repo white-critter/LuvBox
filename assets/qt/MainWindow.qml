@@ -1152,9 +1152,14 @@ ApplicationWindow {
                     readonly property bool compact: (window.visibility === Window.Windowed
                         ? window.ownHeight() : window.height) < 660
                     readonly property int inner: compact ? Theme.gap : Theme.cardPadding
-                    width: Math.max(1, Math.min(saveScroll.availableWidth - (compact ? 16 : 24), 660))
+                    // The accounts and the schedule stand beside the save itself when both fit.
+                    readonly property bool sideBySide: saveScroll.availableWidth >= 900
+                    // Where the form may scroll the bar has its own lane, whether it shows or not.
+                    readonly property int room: Math.max(1, saveScroll.availableWidth
+                        - (compact || (window.app && window.app.download.detailsEnabled) ? 14 : 0))
+                    width: Math.min(room, 1680)
                     height: implicitHeight
-                    x: Math.max(0, (saveScroll.availableWidth - width) / 2)
+                    x: Math.round((room - width) / 2)
                     y: 4
                     spacing: compact ? Theme.gap : Theme.gapLarge
                     GridLayout {
@@ -1208,314 +1213,352 @@ ApplicationWindow {
                             onClicked: window.openPreferences()
                         }
                     }
-                    Frame {
+                    GridLayout {
                         Layout.fillWidth: true
-                        padding: saveForm.inner
-                        visible: !!window.app
-                        background: Card {}
-                        ColumnLayout {
-                            width: parent.width
-                            spacing: Theme.gapSmall
-                            RowLayout {
-                                Layout.fillWidth: true
+                        columns: saveForm.sideBySide ? 2 : 1
+                        columnSpacing: saveForm.spacing
+                        rowSpacing: saveForm.spacing
+                        Frame {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 1
+                            Layout.column: 0
+                            Layout.row: 0
+                            padding: saveForm.inner
+                            visible: !!window.app
+                            background: Card {}
+                            ColumnLayout {
+                                width: parent.width
                                 spacing: Theme.gapSmall
-                                Label {
-                                    text: "X 계정"
-                                    font.bold: true
-                                    Layout.preferredWidth: 64
-                                }
-                                ColumnLayout {
+                                RowLayout {
                                     Layout.fillWidth: true
                                     spacing: Theme.gapSmall
                                     Label {
-                                        Layout.fillWidth: true
-                                        visible: !accountChoice.visible && !accountInput.visible
-                                        color: Theme.textMuted
-                                        wrapMode: Text.WordWrap
-                                        text: "연결된 계정이 없습니다"
+                                        text: "X 계정"
+                                        font.bold: true
+                                        Layout.preferredWidth: 64
                                     }
-                                    FlatCombo {
-                                        id: accountChoice
+                                    ColumnLayout {
                                         Layout.fillWidth: true
-                                        model: window.app ? window.app.accounts.accounts : []
-                                        textRole: "handle"
-                                        valueRole: "user_id"
-                                        currentIndex: window.accountIndex()
-                                        displayText: currentIndex >= 0 ? "@" + currentText : "연결 계정 선택"
-                                        visible: count > 0
+                                        spacing: Theme.gapSmall
+                                        Label {
+                                            Layout.fillWidth: true
+                                            visible: !accountChoice.visible && !accountInput.visible
+                                            color: Theme.textMuted
+                                            wrapMode: Text.WordWrap
+                                            text: "연결된 계정이 없습니다"
+                                        }
+                                        FlatCombo {
+                                            id: accountChoice
+                                            Layout.fillWidth: true
+                                            model: window.app ? window.app.accounts.accounts : []
+                                            textRole: "handle"
+                                            valueRole: "user_id"
+                                            currentIndex: window.accountIndex()
+                                            displayText: currentIndex >= 0 ? "@" + currentText : "연결 계정 선택"
+                                            visible: count > 0
+                                            enabled: window.app && !window.app.busy
+                                            onActivated: {
+                                                if (window.app)
+                                                    window.app.accounts.selectAccount(currentValue)
+                                                currentIndex = Qt.binding(function() { return window.accountIndex() })
+                                            }
+                                            Accessible.name: "연결된 X 계정"
+                                        }
+                                        FlatField {
+                                            id: accountInput
+                                            objectName: "saveAccountInput"
+                                            Layout.fillWidth: true
+                                            visible: !!window.app && !window.app.accounts.identity.handle
+                                                && (window.app.accounts.connected || window.app.account.length > 0)
+                                            enabled: window.app && !window.app.busy
+                                            text: window.app ? window.app.account : ""
+                                            placeholderText: "저장할 X 아이디 (@ 없이)"
+                                            maximumLength: 16
+                                            validator: RegularExpressionValidator { regularExpression: /@?[A-Za-z0-9_]{1,15}/ }
+                                            selectByMouse: true
+                                            Accessible.name: "저장할 X 아이디"
+                                            Keys.onEscapePressed: event => {
+                                                text = Qt.binding(function() { return window.app ? window.app.account : "" })
+                                                focus = false
+                                                event.accepted = true
+                                            }
+                                            onEditingFinished: {
+                                                if (window.app)
+                                                    window.app.setAccount(text)
+                                                text = Qt.binding(function() { return window.app ? window.app.account : "" })
+                                            }
+                                            onAccepted: {
+                                                if (window.app)
+                                                    window.app.setAccount(text)
+                                                text = Qt.binding(function() { return window.app ? window.app.account : "" })
+                                            }
+                                        }
+                                    }
+                                    FlatButton {
+                                        objectName: "saveConnectButton"
+                                        text: window.app && window.app.accounts.authenticationState === "reconnect_required" ? "다시 연결" : "X 연결"
+                                        tone: window.app && !window.app.accounts.connected ? "primary" : "quiet"
+                                        implicitHeight: Theme.inputHeight
                                         enabled: window.app && !window.app.busy
-                                        onActivated: {
-                                            if (window.app)
-                                                window.app.accounts.selectAccount(currentValue)
-                                            currentIndex = Qt.binding(function() { return window.accountIndex() })
-                                        }
-                                        Accessible.name: "연결된 X 계정"
+                                        onClicked: connectionDialog.open()
                                     }
-                                    FlatField {
-                                        id: accountInput
-                                        objectName: "saveAccountInput"
-                                        Layout.fillWidth: true
-                                        visible: !!window.app && !window.app.accounts.identity.handle
-                                            && (window.app.accounts.connected || window.app.account.length > 0)
-                                        enabled: window.app && !window.app.busy
-                                        text: window.app ? window.app.account : ""
-                                        placeholderText: "저장할 X 아이디 (@ 없이)"
-                                        maximumLength: 16
-                                        validator: RegularExpressionValidator { regularExpression: /@?[A-Za-z0-9_]{1,15}/ }
-                                        selectByMouse: true
-                                        Accessible.name: "저장할 X 아이디"
-                                        Keys.onEscapePressed: event => {
-                                            text = Qt.binding(function() { return window.app ? window.app.account : "" })
-                                            focus = false
-                                            event.accepted = true
-                                        }
-                                        onEditingFinished: {
-                                            if (window.app)
-                                                window.app.setAccount(text)
-                                            text = Qt.binding(function() { return window.app ? window.app.account : "" })
-                                        }
-                                        onAccepted: {
-                                            if (window.app)
-                                                window.app.setAccount(text)
-                                            text = Qt.binding(function() { return window.app ? window.app.account : "" })
-                                        }
-                                    }
-                                }
-                                FlatButton {
-                                    objectName: "saveConnectButton"
-                                    text: window.app && window.app.accounts.authenticationState === "reconnect_required" ? "다시 연결" : "X 연결"
-                                    tone: window.app && !window.app.accounts.connected ? "primary" : "quiet"
-                                    implicitHeight: Theme.inputHeight
-                                    enabled: window.app && !window.app.busy
-                                    onClicked: connectionDialog.open()
-                                }
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                visible: window.app && window.app.accounts.connected
-                                text: window.app ? window.app.accounts.authenticationLabel : ""
-                                font.pixelSize: Theme.fontSmall
-                                color: window.app && window.app.accounts.authenticationState === "reconnect_required"
-                                    ? Theme.error : Theme.textFaint
-                                wrapMode: Text.Wrap
-                                textFormat: Text.PlainText
-                            }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.topMargin: saveForm.compact ? 0 : Theme.gapSmall
-                                Layout.bottomMargin: Theme.gapTiny
-                                implicitHeight: 1
-                                color: Theme.line
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.gapSmall
-                                Label {
-                                    text: "저장 위치"
-                                    font.bold: true
-                                    Layout.preferredWidth: 64
                                 }
                                 Label {
-                                    id: outputFolderLabel
                                     Layout.fillWidth: true
-                                    text: window.app && window.app.outputFolder.length > 0
-                                        ? window.app.outputFolderDisplay : "저장할 폴더를 선택해 주세요"
-                                    color: window.app && window.app.outputFolder.length > 0
-                                        ? Theme.text : Theme.textMuted
+                                    visible: window.app && window.app.accounts.connected
+                                    text: window.app ? window.app.accounts.authenticationLabel : ""
+                                    font.pixelSize: Theme.fontSmall
+                                    color: window.app && window.app.accounts.authenticationState === "reconnect_required"
+                                        ? Theme.error : Theme.textFaint
+                                    wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    elide: Text.ElideMiddle
-                                    HoverHandler { id: outputFolderHover }
-                                    ToolTip.text: outputFolderLabel.text
-                                    ToolTip.delay: 500
-                                    ToolTip.visible: outputFolderHover.hovered && outputFolderLabel.truncated
                                 }
-                                FlatButton {
-                                    objectName: "saveChooseFolderButton"
-                                    text: "폴더 선택"
-                                    tone: window.app && window.app.accounts.connected && !window.app.outputFolder.length
-                                        ? "primary" : "quiet"
-                                    enabled: window.app && !window.app.busy
-                                    onClicked: window.chooseSaveFolder()
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: saveForm.compact ? 0 : Theme.gapSmall
+                                    Layout.bottomMargin: Theme.gapTiny
+                                    implicitHeight: 1
+                                    color: Theme.line
                                 }
-                                FlatButton {
-                                    text: "열기"
-                                    tone: "ghost"
-                                    enabled: !!(window.app && window.app.outputFolder.length > 0)
-                                    onClicked: if (window.app) window.app.openOutputFolder()
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.gapSmall
+                                    Label {
+                                        text: "저장 위치"
+                                        font.bold: true
+                                        Layout.preferredWidth: 64
+                                    }
+                                    Label {
+                                        id: outputFolderLabel
+                                        Layout.fillWidth: true
+                                        text: window.app && window.app.outputFolder.length > 0
+                                            ? window.app.outputFolderDisplay : "저장할 폴더를 선택해 주세요"
+                                        color: window.app && window.app.outputFolder.length > 0
+                                            ? Theme.text : Theme.textMuted
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideMiddle
+                                        HoverHandler { id: outputFolderHover }
+                                        ToolTip.text: outputFolderLabel.text
+                                        ToolTip.delay: 500
+                                        ToolTip.visible: outputFolderHover.hovered && outputFolderLabel.truncated
+                                    }
+                                    FlatButton {
+                                        objectName: "saveChooseFolderButton"
+                                        text: "폴더 선택"
+                                        tone: window.app && window.app.accounts.connected && !window.app.outputFolder.length
+                                            ? "primary" : "quiet"
+                                        enabled: window.app && !window.app.busy
+                                        onClicked: window.chooseSaveFolder()
+                                    }
+                                    FlatButton {
+                                        text: "열기"
+                                        tone: "ghost"
+                                        enabled: !!(window.app && window.app.outputFolder.length > 0)
+                                        onClicked: if (window.app) window.app.openOutputFolder()
+                                    }
                                 }
                             }
                         }
-                    }
-                    Frame {
-                        Layout.fillWidth: true
-                        visible: !!window.app
-                        padding: saveForm.inner
-                        background: Card {}
-                        ColumnLayout {
-                            width: parent.width
-                            spacing: saveForm.compact ? Theme.gapSmall : Theme.gap
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.gap
+                        Frame {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 1
+                            Layout.column: saveForm.sideBySide ? 1 : 0
+                            Layout.row: saveForm.sideBySide ? 0 : 1
+                            Layout.rowSpan: saveForm.sideBySide ? 2 : 1
+                            visible: !!window.app
+                            padding: saveForm.inner
+                            background: Card {}
+                            ColumnLayout {
+                                width: parent.width
+                                spacing: saveForm.compact ? Theme.gapSmall : Theme.gap
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.gap
+                                    Label {
+                                        id: saveStatus
+                                        text: window.app ? window.app.status : ""
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: Theme.fontHeading
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                        color: window.app && window.app.error.length > 0 && text === window.app.error
+                                            ? Theme.error : Theme.text
+                                    }
+                                    FlatSwitch {
+                                        objectName: "savedDetailsToggle"
+                                        text: "자세히 보기"
+                                        checked: window.app ? window.app.preferences.detailed_progress : false
+                                        enabled: window.app && !window.app.closing
+                                        onToggled: {
+                                            if (window.app)
+                                                window.app.setPreference("detailed_progress", checked)
+                                            checked = Qt.binding(function() {
+                                                return window.app ? window.app.preferences.detailed_progress : false
+                                            })
+                                        }
+                                    }
+                                }
                                 Label {
-                                    id: saveStatus
-                                    text: window.app ? window.app.status : ""
+                                    text: window.app ? window.app.error : ""
                                     textFormat: Text.PlainText
-                                    font.pixelSize: Theme.fontHeading
+                                    visible: text.length > 0 && text !== saveStatus.text
+                                    color: Theme.error
                                     wrapMode: Text.WordWrap
                                     Layout.fillWidth: true
-                                    color: window.app && window.app.error.length > 0 && text === window.app.error
-                                        ? Theme.error : Theme.text
                                 }
-                                FlatSwitch {
-                                    objectName: "savedDetailsToggle"
-                                    text: "자세히 보기"
-                                    checked: window.app ? window.app.preferences.detailed_progress : false
-                                    enabled: window.app && !window.app.closing
-                                    onToggled: {
-                                        if (window.app)
-                                            window.app.setPreference("detailed_progress", checked)
-                                        checked = Qt.binding(function() {
-                                            return window.app ? window.app.preferences.detailed_progress : false
-                                        })
-                                    }
-                                }
-                            }
-                            Label {
-                                text: window.app ? window.app.error : ""
-                                textFormat: Text.PlainText
-                                visible: text.length > 0 && text !== saveStatus.text
-                                color: Theme.error
-                                wrapMode: Text.WordWrap
-                                Layout.fillWidth: true
-                            }
-                            FlatButton {
-                                objectName: "repairButton"
-                                text: "기록 복구"
-                                visible: !!(window.app && window.app.download.repairNeeded)
-                                enabled: window.app && !window.app.busy
-                                Accessible.name: "손상된 저장 기록 복구"
-                                onClicked: repairDialog.open()
-                            }
-                            Item {
-                                id: saveProgress
-                                Layout.fillWidth: true
-                                implicitHeight: 4
-                                clip: true
-                                visible: window.app && window.app.operationBusy && !window.app.management.deleteConfirmationPending && (sliding || amount > 0)
-                                readonly property bool sliding: !!(window.app && window.app.operationBusy &&
-                                    (!window.app.download.running || window.app.download.progress < 0))
-                                readonly property real amount: window.app
-                                    ? Math.max(0, Math.min(1, window.app.download.progress)) : 0
-                                property real slide: 0
-                                Accessible.role: Accessible.ProgressBar
-                                Accessible.name: "저장 진행"
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: height / 2
-                                    color: Theme.line
-                                }
-                                Rectangle {
-                                    height: parent.height
-                                    radius: height / 2
-                                    color: Theme.accent
-                                    width: saveProgress.sliding ? parent.width * 0.34 : parent.width * saveProgress.amount
-                                    x: saveProgress.sliding ? parent.width * saveProgress.slide : 0
-                                }
-                                NumberAnimation on slide {
-                                    running: window.windowShown && saveProgress.visible && saveProgress.sliding
-                                    loops: Animation.Infinite
-                                    from: -0.34
-                                    to: 1
-                                    duration: 1100
-                                    easing.type: Easing.InOutQuad
-                                }
-                            }
-                            Label {
-                                objectName: "saveCounters"
-                                Layout.fillWidth: true
-                                text: window.app ? "저장 " + window.app.download.savedCount.toLocaleString() +
-                                    "개 · 이미 저장됨 " + window.app.download.skippedCount.toLocaleString() + "개" +
-                                    (window.app.download.unsavedCount > 0
-                                        ? " · 저장 못 함 " + window.app.download.unsavedCount.toLocaleString() + "개" : "") : ""
-                                color: Theme.textMuted
-                                wrapMode: Text.WordWrap
-                            }
-                            Label {
-                                text: window.app ? window.app.download.notice : ""
-                                textFormat: Text.PlainText
-                                visible: text.length > 0
-                                color: Theme.notice
-                                wrapMode: Text.WordWrap
-                                Layout.fillWidth: true
-                            }
-                            Label {
-                                objectName: "saveReadinessHint"
-                                Layout.fillWidth: true
-                                text: {
-                                    if (!window.app || window.app.operationBusy)
-                                        return ""
-                                    if (!window.app.accounts.connected)
-                                        return "‘X 연결’을 눌러 좋아요를 저장할 X 계정을 선택하세요."
-                                    if (!window.app.outputFolder.length)
-                                        return "저장할 폴더를 선택해 주세요."
-                                    const handle = window.app.accounts.identity.handle
-                                    if (!handle && !accountInput.acceptableInput)
-                                        return "저장할 X 아이디를 입력해 주세요."
-                                    if (handle && window.app.account.toLowerCase() !== handle.toLowerCase())
-                                        return "연결된 X 계정을 선택해 주세요."
-                                    return ""
-                                }
-                                visible: text.length > 0
-                                color: Theme.textMuted
-                                textFormat: Text.PlainText
-                                wrapMode: Text.WordWrap
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.gapSmall
                                 FlatButton {
-                                    objectName: "saveStartButton"
-                                    text: window.app && window.app.accounts.authenticationState === "reconnect_required"
-                                        ? "X 계정 다시 연결" : "저장 시작"
-                                    tone: window.app && window.app.accounts.connected && window.app.outputFolder.length
-                                        ? "primary" : "quiet"
-                                    large: true
+                                    objectName: "repairButton"
+                                    text: "기록 복구"
+                                    visible: !!(window.app && window.app.download.repairNeeded)
+                                    enabled: window.app && !window.app.busy
+                                    Accessible.name: "손상된 저장 기록 복구"
+                                    onClicked: repairDialog.open()
+                                }
+                                Item {
+                                    id: saveProgress
                                     Layout.fillWidth: true
-                                    enabled: window.app && !window.app.busy && window.app.accounts.connected &&
-                                        window.app.outputFolder.length > 0 && (window.app.accounts.identity.handle
-                                            ? window.app.canStart : accountInput.acceptableInput)
-                                    onClicked: {
-                                        window.app.setAccount(accountInput.text)
-                                        window.app.startSave()
+                                    implicitHeight: 4
+                                    clip: true
+                                    visible: window.app && window.app.operationBusy && !window.app.management.deleteConfirmationPending && (sliding || amount > 0)
+                                    readonly property bool sliding: !!(window.app && window.app.operationBusy &&
+                                        (!window.app.download.running || window.app.download.progress < 0))
+                                    readonly property real amount: window.app
+                                        ? Math.max(0, Math.min(1, window.app.download.progress)) : 0
+                                    property real slide: 0
+                                    Accessible.role: Accessible.ProgressBar
+                                    Accessible.name: "저장 진행"
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: height / 2
+                                        color: Theme.line
+                                    }
+                                    Rectangle {
+                                        height: parent.height
+                                        radius: height / 2
+                                        color: Theme.accent
+                                        width: saveProgress.sliding ? parent.width * 0.34 : parent.width * saveProgress.amount
+                                        x: saveProgress.sliding ? parent.width * saveProgress.slide : 0
+                                    }
+                                    NumberAnimation on slide {
+                                        running: window.windowShown && saveProgress.visible && saveProgress.sliding
+                                        loops: Animation.Infinite
+                                        from: -0.34
+                                        to: 1
+                                        duration: 1100
+                                        easing.type: Easing.InOutQuad
                                     }
                                 }
-                                FlatButton {
-                                    objectName: "viewNewMediaButton"
-                                    text: "이번에 저장한 미디어 보기"
-                                    glyph: "\uEB9F"
-                                    visible: !!window.app && window.app.records.hasNewMedia && !window.app.download.running
-                                    enabled: !!window.app && !window.app.operationBusy && !window.app.closing
-                                    tone: "soft"
-                                    large: true
-                                    onClicked: if (window.app.viewNewMedia()) window.currentScreen = 1
+                                Label {
+                                    objectName: "saveCounters"
+                                    Layout.fillWidth: true
+                                    text: window.app ? "저장 " + window.app.download.savedCount.toLocaleString() +
+                                        "개 · 이미 저장됨 " + window.app.download.skippedCount.toLocaleString() + "개" +
+                                        (window.app.download.unsavedCount > 0
+                                            ? " · 저장 못 함 " + window.app.download.unsavedCount.toLocaleString() + "개" : "") : ""
+                                    color: Theme.textMuted
+                                    wrapMode: Text.WordWrap
                                 }
-                                FlatButton {
-                                    text: window.app && window.app.download.stopping ? "중단하는 중" : "중단"
-                                    large: true
-                                    visible: window.app && window.app.download.running
-                                    enabled: window.app && !window.app.download.stopping
-                                    onClicked: window.app.download.stop()
+                                Label {
+                                    text: window.app ? window.app.download.notice : ""
+                                    textFormat: Text.PlainText
+                                    visible: text.length > 0
+                                    color: Theme.notice
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Label {
+                                    objectName: "saveReadinessHint"
+                                    Layout.fillWidth: true
+                                    text: {
+                                        if (!window.app || window.app.operationBusy)
+                                            return ""
+                                        if (!window.app.accounts.connected)
+                                            return "‘X 연결’을 눌러 좋아요를 저장할 X 계정을 선택하세요."
+                                        if (!window.app.outputFolder.length)
+                                            return "저장할 폴더를 선택해 주세요."
+                                        const handle = window.app.accounts.identity.handle
+                                        if (!handle && !accountInput.acceptableInput)
+                                            return "저장할 X 아이디를 입력해 주세요."
+                                        if (handle && window.app.account.toLowerCase() !== handle.toLowerCase())
+                                            return "연결된 X 계정을 선택해 주세요."
+                                        return ""
+                                    }
+                                    visible: text.length > 0
+                                    color: Theme.textMuted
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.gapSmall
+                                    FlatButton {
+                                        objectName: "saveStartButton"
+                                        text: window.app && window.app.accounts.authenticationState === "reconnect_required"
+                                            ? "X 계정 다시 연결" : "저장 시작"
+                                        tone: window.app && window.app.accounts.connected && window.app.outputFolder.length
+                                            ? "primary" : "quiet"
+                                        large: true
+                                        Layout.fillWidth: true
+                                        enabled: window.app && !window.app.busy && window.app.accounts.connected &&
+                                            window.app.outputFolder.length > 0 && (window.app.accounts.identity.handle
+                                                ? window.app.canStart : accountInput.acceptableInput)
+                                        onClicked: {
+                                            window.app.setAccount(accountInput.text)
+                                            window.app.startSave()
+                                        }
+                                    }
+                                    FlatButton {
+                                        objectName: "viewNewMediaButton"
+                                        text: "이번에 저장한 미디어 보기"
+                                        glyph: "\uEB9F"
+                                        visible: !!window.app && window.app.records.hasNewMedia && !window.app.download.running
+                                        enabled: !!window.app && !window.app.operationBusy && !window.app.closing
+                                        tone: "soft"
+                                        large: true
+                                        onClicked: if (window.app.viewNewMedia()) window.currentScreen = 1
+                                    }
+                                    FlatButton {
+                                        text: window.app && window.app.download.stopping ? "중단하는 중" : "중단"
+                                        large: true
+                                        visible: window.app && window.app.download.running
+                                        enabled: window.app && !window.app.download.stopping
+                                        onClicked: window.app.download.stop()
+                                    }
+                                }
+                                RowLayout {
+                                    objectName: "saveUnsavedSummary"
+                                    Layout.fillWidth: true
+                                    visible: !!window.app && window.app.records.unsavedCount > 0
+                                    spacing: Theme.gap
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: window.app ? "저장하지 못한 미디어 " + window.app.records.unsavedCount.toLocaleString()
+                                            + "개가 있습니다." : ""
+                                        color: Theme.notice
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    FlatButton {
+                                        objectName: "saveUnsavedButton"
+                                        // Names what the button does: it opens that list.
+                                        text: "보기"
+                                        Accessible.name: "저장하지 못한 미디어 보기"
+                                        onClicked: window.openUnsaved("unsaved")
+                                    }
                                 }
                             }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.topMargin: Theme.gapTiny
-                                implicitHeight: 1
-                                color: Theme.line
-                            }
+                        }
+                        Frame {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.column: 0
+                            Layout.row: saveForm.sideBySide ? 1 : 2
+                            visible: !!window.app
+                            padding: saveForm.inner
+                            background: Card {}
                             RowLayout {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 objectName: "saveScheduleSummary"
                                 spacing: Theme.gap
                                 Label {
@@ -1532,26 +1575,6 @@ ApplicationWindow {
                                     text: "자동 저장 설정"
                                     visible: !!window.app
                                     onClicked: scheduleDialog.open()
-                                }
-                            }
-                            RowLayout {
-                                objectName: "saveUnsavedSummary"
-                                Layout.fillWidth: true
-                                visible: !!window.app && window.app.records.unsavedCount > 0
-                                spacing: Theme.gap
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: window.app ? "저장하지 못한 미디어 " + window.app.records.unsavedCount.toLocaleString()
-                                        + "개가 있습니다." : ""
-                                    color: Theme.notice
-                                    wrapMode: Text.WordWrap
-                                }
-                                FlatButton {
-                                    objectName: "saveUnsavedButton"
-                                    // Names what the button does: it opens that list.
-                                    text: "보기"
-                                    Accessible.name: "저장하지 못한 미디어 보기"
-                                    onClicked: window.openUnsaved("unsaved")
                                 }
                             }
                         }

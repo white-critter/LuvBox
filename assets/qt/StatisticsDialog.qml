@@ -16,7 +16,6 @@ WorkspacePage {
     readonly property bool loaded: stats.files !== undefined
     readonly property string problem: stats.error ? String(stats.error) : ""
 
-    preferredWidth: 1120
     padding: 0
     background: null
 
@@ -260,7 +259,8 @@ WorkspacePage {
                                 required property int index
                                 required property var modelData
                                 width: authorList.width - (authorList.contentHeight > authorList.height ? 12 : 0)
-                                height: 34
+                                // Ten authors: a tall window spreads them out a little.
+                                height: Math.max(34, Math.min(44, Math.floor(authorList.height / 10) - authorList.spacing))
                                 color: authorHover.hovered ? Theme.raised : "transparent"
                                 radius: Theme.radiusSmall
                                 HoverHandler { id: authorHover }
@@ -369,7 +369,7 @@ WorkspacePage {
                                 id: monthRow
                                 required property var modelData
                                 width: monthlyList.width - (monthlyList.contentHeight > monthlyList.height ? 12 : 0)
-                                height: 26
+                                height: Math.max(26, Math.min(36, Math.floor(monthlyList.height / 12) - monthlyList.spacing))
                                 spacing: 8
 
                                 Label {
