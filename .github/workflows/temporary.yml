@@ -16,7 +16,9 @@ jobs:
         with: {python-version: "3.13"}
       - shell: pwsh
         run: |
-          .\setup.ps1 -PythonPath (Get-Command python).Source
+          python -m pip install -q uv
+          uv python install 3.12.16
+          .\setup.ps1 -PythonPath (uv python find 3.12.16)
       - shell: pwsh
         run: |
           $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
@@ -35,7 +37,9 @@ jobs:
         with: {python-version: "3.13"}
       - shell: pwsh
         run: |
-          .\setup.ps1 -PythonPath (Get-Command python).Source
+          python -m pip install -q uv
+          uv python install 3.12.16
+          .\setup.ps1 -PythonPath (uv python find 3.12.16)
           .\.venv\Scripts\python.exe -m pip install -q cryptography
           $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
           .\.venv\Scripts\python.exe tests\check_save_cycle.py --work "$env:RUNNER_TEMP\save-cycle"
