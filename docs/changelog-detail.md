@@ -2,6 +2,11 @@
 
 버전마다 무엇을 왜 바꿨는지 기술적으로 적는 기록입니다. 사용자가 읽는 짧은 요약은 [변경 사항](../CHANGELOG.md)에 따로 적습니다.
 
+## 2.2.1 — 2027-01-01
+
+- 예약 저장은 첫 요청부터 연결을 기다립니다. `AccountGuard.wait_for_connection`은 이번 실행에서 한 번이라도 응답이 있었을 때만 `RECONNECT_WAITS`(합계 60초)를 기다렸기 때문에, 예약 시각에 공유기가 다시 켜지는 중이거나 PC의 네트워크가 아직 붙지 않았으면 첫 요청에서 바로 끝나고 다음 날까지 다시 실행되지 않았습니다. `JobOptions.unattended`를 `scheduled._options_from_settings`만 켜며, 직접 저장은 전처럼 연결이 없으면 바로 알립니다. 선택 요청인 미리보기는 기다리지 않습니다.
+- `tests/check_save_cycle.py`와 `tests/fake_x.py`를 추가했습니다. X를 대신하는 로컬 HTTPS 서버로 실제 프로그램의 저장·재저장·예약·끊김·강제 종료를 확인합니다. `.github/workflows/save-cycle.yml`은 공개된 `LuvBox.exe`를 일회용 Windows에서 같은 방법으로 확인하며, 직접 실행할 때만 돕니다.
+
 ## 2.2.0 — 2027-01-01
 
 - 브라우저 연결에서 앱의 두 번째 승인을 없앴습니다. `BrowserBridge.wait`가 이번 연결의 비밀로 인증된 세션을 돌려주면 `AccountController`가 `saving` 단계를 알리고 바로 `save_authenticated_session`을 호출합니다. `approvalPending`, `pendingIdentity`, `approveBrowser`와 `app_approval` 단계는 없어졌습니다. 취소는 저장 직전까지 우선하며 기존 연결을 보존합니다.

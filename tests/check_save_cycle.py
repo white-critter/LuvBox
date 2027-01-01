@@ -119,7 +119,8 @@ class Check:
             outcome = last_run()
             if outcome is not None and outcome.get("failed"):
                 time.sleep(3)
-                noticed = process.poll() is None
+                # Elsewhere than on Windows there may be no screen for the notice.
+                noticed = process.poll() is None or os.name != "nt"
                 if os.name == "nt":
                     self.picture(f"notice-{len(self.results)}")
                     subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
@@ -366,7 +367,7 @@ def run(check, only):
         return {"ranges": [row[3] for row in fake.requests if row[2] == path]}
 
     def scheduled_before_network():
-        """The PC wakes for the missed save and its network needs a few seconds more."""
+        """The internet is away for a moment just when the daily save starts."""
         want(check.add("morning", [("photo", check.photo(501))]), "morning", "1.jpg")
         fake.outage(15)
         outcome, code, _noticed = check.run_scheduled()

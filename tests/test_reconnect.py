@@ -4,7 +4,8 @@ A phone changing from Wi-Fi to mobile data, or a router starting again, cuts
 whatever is under way. That used to end the save, and the next one went
 through the whole Like list again. A reply of X's servers (a refusal, a limit,
 a server error) still ends the save at once, as the request protection means
-it to; so does a connection that was never there.
+it to; so does a connection that was never there, unless the save is a
+scheduled one: nobody is there to start it again that day.
 """
 from dataclasses import replace
 from pathlib import Path
@@ -113,6 +114,27 @@ class GuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtectionError, "목록 서버에 연결하지 못해"):
             session.send(SimpleNamespace(url=LIKES))
         self.assertEqual((self.waits(), self.told, len(self.sent)), ([], [], 1))
+
+    def test_a_scheduled_save_waits_for_a_connection_that_is_not_there_yet(self):
+        gone = requests.exceptions.ConnectionError("private")
+        self.guard.unattended = True
+        session = self.session(gone, gone, _ok("application/json"))
+        self.assertEqual(session.send(SimpleNamespace(url=LIKES)).status_code, 200)
+        self.assertEqual((self.waits(), self.told), (list(RECONNECT_WAITS[:2]), [False, True]))
+        # Not for ever: with no internet at all it still ends, and says so.
+        self.setUp()
+        self.guard.unattended = True
+        session = self.session(*[gone] * (len(RECONNECT_WAITS) + 1))
+        with self.assertRaisesRegex(ProtectionError, "목록 서버에 연결하지 못해"):
+            session.send(SimpleNamespace(url=LIKES))
+        self.assertEqual((self.waits(), self.told), (list(RECONNECT_WAITS), [False]))
+
+    def test_a_scheduled_save_does_not_wait_for_an_optional_picture(self):
+        self.guard.unattended = self.guard.optional = True
+        session = self.session(requests.exceptions.ConnectionError("private"))
+        with self.assertRaises(ProtectionError):
+            session.send(SimpleNamespace(url=PHOTO))
+        self.assertEqual(self.waits(), [])
 
     def test_the_count_starts_again_once_a_request_went_through(self):
         gone = requests.exceptions.ConnectionError("private")
@@ -256,6 +278,21 @@ class SaveTests(_Fixture):
                                             downloader=HttpDownloader)
         self.assertEqual((code, finished["status"], finished["saved"]), (0, "finished", 2))
         self.assertEqual(len(self.sent), 4)
+
+    def test_a_scheduled_save_that_starts_without_a_connection_saves_once_it_is_back(self):
+        for unattended, result in ((False, (1, "error", 0)), (True, (0, "finished", 1))):
+            with self.subTest(unattended=unattended):
+                left = [requests.exceptions.ConnectionError("private address")] * 2
+
+                def answer(request):
+                    if left:
+                        raise left.pop()
+                    return _response(request.url, 200, BODY)
+
+                self.answer = answer
+                code, finished, _events = self.save([("5000", 1, "photo", "alice")], downloader=HttpDownloader,
+                                                    options=replace(self.quick, unattended=unattended))
+                self.assertEqual((code, finished["status"], finished["saved"]), result)
 
     def test_a_connection_that_does_not_come_back_ends_the_save_and_counts_nothing_against_the_photo(self):
         def answer(request):

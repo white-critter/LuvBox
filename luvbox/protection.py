@@ -122,6 +122,8 @@ class AccountGuard:
         self.cut_off = False
         # Set while a request the save can do without is made: it is not waited for.
         self.optional = False
+        # Nobody is there to try again: a connection that is not up yet is waited for too.
+        self.unattended = False
         # Told False when a lost connection is first waited for, True at the next reply.
         self.on_connection = lambda online: None
         self._answered = False
@@ -224,9 +226,11 @@ class AccountGuard:
         """Wait before the request that was lost is sent again; False when the save should end.
 
         Only a connection that worked earlier in this run is waited for: with
-        none at all, the person is told at once.
+        none at all, the person is told at once. A scheduled save has nobody
+        to tell and may start while the line is briefly away (a router starting
+        again, a PC just woken); ending there would skip the whole day.
         """
-        if self.optional or not self._answered or self._lost >= len(RECONNECT_WAITS):
+        if self.optional or not (self._answered or self.unattended) or self._lost >= len(RECONNECT_WAITS):
             return False
         wait = RECONNECT_WAITS[self._lost]
         self._lost += 1

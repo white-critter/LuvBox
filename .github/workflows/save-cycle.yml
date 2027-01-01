@@ -7,8 +7,6 @@ on:
       version:
         description: Released version to check
         default: "2.2.0"
-  push:
-    branches: [claude/project-thread-5k41gs]
 permissions:
   contents: read
 jobs:

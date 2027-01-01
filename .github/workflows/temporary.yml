@@ -1,0 +1,42 @@
+name: Changed source
+on:
+  push:
+    branches: [claude/project-thread-5k41gs]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env: {PYTHONUTF8: "1"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {lfs: true}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - shell: pwsh
+        run: |
+          .\setup.ps1 -PythonPath (Get-Command python).Source
+      - shell: pwsh
+        run: |
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
+          .\.venv\Scripts\python.exe tools\package_release.py --check-guides
+          if ($LASTEXITCODE) { exit 1 }
+          .\.venv\Scripts\python.exe -m unittest discover -s tests 2>&1 | Tee-Object -FilePath tests.log | Select-Object -Last 400
+          exit $LASTEXITCODE
+  source-cycle:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env: {PYTHONUTF8: "1"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {lfs: true}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - shell: pwsh
+        run: |
+          .\setup.ps1 -PythonPath (Get-Command python).Source
+          .\.venv\Scripts\python.exe -m pip install -q cryptography
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
+          .\.venv\Scripts\python.exe tests\check_save_cycle.py --work "$env:RUNNER_TEMP\save-cycle"
+          exit $LASTEXITCODE
