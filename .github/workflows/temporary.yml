@@ -5,13 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
-  tests:
+  failed-before:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [main, claude/project-thread-5k41gs]
+        zone: [UTC, Korea Standard Time]
     env: {PYTHONUTF8: "1"}
     steps:
       - uses: actions/checkout@v4
-        with: {lfs: true}
+        with: {lfs: true, ref: "${{ matrix.ref }}"}
       - uses: actions/setup-python@v5
         with: {python-version: "3.13"}
       - shell: pwsh
@@ -19,28 +24,8 @@ jobs:
           python -m pip install -q uv
           uv python install 3.12.16
           .\setup.ps1 -PythonPath (uv python find 3.12.16)
-      - shell: pwsh
-        run: |
+          Set-TimeZone -Id '${{ matrix.zone }}'
           $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
-          .\.venv\Scripts\python.exe tools\package_release.py --check-guides
-          if ($LASTEXITCODE) { exit 1 }
-          .\.venv\Scripts\python.exe -m unittest discover -s tests 2>&1 | Tee-Object -FilePath tests.log | Select-Object -Last 400
-          exit $LASTEXITCODE
-  source-cycle:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env: {PYTHONUTF8: "1"}
-    steps:
-      - uses: actions/checkout@v4
-        with: {lfs: true}
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.13"}
-      - shell: pwsh
-        run: |
-          python -m pip install -q uv
-          uv python install 3.12.16
-          .\setup.ps1 -PythonPath (uv python find 3.12.16)
-          .\.venv\Scripts\python.exe -m pip install -q cryptography
-          $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\temporary").FullName
-          .\.venv\Scripts\python.exe tests\check_save_cycle.py --work "$env:RUNNER_TEMP\save-cycle"
-          exit $LASTEXITCODE
+          $tests = 'tests.test_gallery_filter_edits', 'tests.test_resident_metadata', 'tests.test_run_history'
+          foreach ($test in $tests) { .\.venv\Scripts\python.exe -m unittest $test 2>&1 | Select-String '^(FAIL|ERROR|Ran|OK|FAILED|AssertionError)' | ForEach-Object { "RESULT $test $_" } }
+          exit 0
