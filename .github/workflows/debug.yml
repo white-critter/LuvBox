@@ -1,0 +1,38 @@
+name: Debug start
+on:
+  push:
+    branches: [claude/project-thread-5k41gs]
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: windows-latest
+    env: {PYTHONUTF8: "1"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: python -m pip install -q -r requirements-lock.txt
+      - shell: pwsh
+        run: |
+          echo "TEMP=$env:TEMP LOCALAPPDATA=$env:LOCALAPPDATA"
+          @'
+          import sys, traceback
+          sys.path.insert(0, ".")
+          import entry
+          from luvbox import core, user_errors
+          real = core.run_worker
+          def shown(options, emit, *a, **k):
+              return real(options, print, *a, **k)
+          core.run_worker = shown
+          kept = core.safe_ui_error
+          def told(error, *a, **k):
+              traceback.print_exception(error)
+              return kept(error, *a, **k)
+          core.safe_ui_error = told
+          print(entry._check_download_start())
+          '@ | Set-Content -Encoding utf8 debug_start.py
+          python debug_start.py
+          echo "--- long TEMP"
+          $env:TEMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP\long").FullName; $env:TMP = $env:TEMP
+          python debug_start.py
