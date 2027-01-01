@@ -42,15 +42,17 @@ WorkspacePage {
     }
     // In a wide window the settings stand in two columns (saving on the left, updates and
     // the advanced part on the right) and fit without scrolling; a narrow window stacks them.
+    // With room for a third column the GIF settings get their own and the advanced part stays open.
     readonly property bool wide: !!parent && parent.width >= 820
-    readonly property real columnWidth: wide ? (availableWidth - 2 * Theme.gapSection - 1) / 2 : availableWidth
+    readonly property int lineGap: roomy && parent.height >= 700 ? Theme.gapSmall : Theme.gapTiny
+    readonly property real columnWidth: roomy ? (availableWidth - 4 * Theme.gapSection - 2) / 3
+        : wide ? (availableWidth - 2 * Theme.gapSection - 1) / 2 : availableWidth
     // The width every list and field on the right side of a row shares.
     readonly property int controlWidth: Math.min(220, Math.max(140, Math.round(columnWidth * 0.5)))
     title: "설정"
     signal scheduleRequested()
     signal runHistoryRequested()
     signal unsavedRequested()
-    preferredWidth: wide ? 1040 : 660
     banner: [
         Label {
             objectName: "preferencesBusyNote"
@@ -122,16 +124,18 @@ WorkspacePage {
             id: contentColumn
             width: scrollView.availableWidth
             height: implicitHeight
-            columns: dialog.wide ? 3 : 1
+            columns: dialog.roomy ? 5 : dialog.wide ? 3 : 1
             columnSpacing: Theme.gapSection
             rowSpacing: Theme.gapTiny
 
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
+                Layout.row: 0
+                Layout.column: 0
                 Layout.alignment: Qt.AlignTop
                 enabled: dialog.app && !dialog.app.operationBusy
-                spacing: Theme.gapTiny
+                spacing: dialog.lineGap
 
                 SectionTitle { text: "저장"; Layout.topMargin: 0 }
                 FlatSwitch {
@@ -195,9 +199,28 @@ WorkspacePage {
                         checked = Qt.binding(function() { return dialog.pref("separate_accounts", false) === true })
                     }
                 }
+            }
+            // Below the saving rows, or beside them when there is room.
+            Rectangle {
+                Layout.row: dialog.roomy ? 0 : 1
+                Layout.column: dialog.roomy ? 1 : 0
+                Layout.fillWidth: !dialog.roomy
+                Layout.fillHeight: dialog.roomy
+                Layout.topMargin: dialog.roomy ? 0 : Theme.gapSmall
+                implicitWidth: 1
+                implicitHeight: 1
+                color: Theme.line
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.row: dialog.roomy ? 0 : 2
+                Layout.column: dialog.roomy ? 2 : 0
+                Layout.alignment: Qt.AlignTop
+                enabled: dialog.app && !dialog.app.operationBusy
+                spacing: dialog.lineGap
 
-                Divider {}
-                SectionTitle { text: "움직이는 사진" }
+                SectionTitle { text: "움직이는 사진"; Layout.topMargin: dialog.roomy ? 0 : Theme.gapSmall }
                 SettingRow {
                     label: "저장 형식"
                     Layout.topMargin: 2
@@ -238,9 +261,19 @@ WorkspacePage {
                     }
                 }
             }
-            // The line between the two columns.
+            // Takes what a taller last column leaves, so the rows on the left stay together.
+            Item {
+                visible: dialog.wide && !dialog.roomy
+                Layout.row: 3
+                Layout.column: 0
+                Layout.fillHeight: true
+            }
+            // The line before the last column.
             Rectangle {
                 visible: dialog.wide
+                Layout.row: 0
+                Layout.column: dialog.roomy ? 3 : 1
+                Layout.rowSpan: dialog.roomy ? 1 : 4
                 Layout.fillHeight: true
                 implicitWidth: 1
                 color: Theme.line
@@ -248,12 +281,15 @@ WorkspacePage {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
+                Layout.row: dialog.wide ? 0 : 3
+                Layout.column: dialog.roomy ? 4 : dialog.wide ? 2 : 0
+                Layout.rowSpan: dialog.wide && !dialog.roomy ? 4 : 1
                 Layout.alignment: Qt.AlignTop
-                spacing: Theme.gapTiny
+                spacing: dialog.lineGap
                 ColumnLayout {
                     objectName: "preferencesUpdates"
                     Layout.fillWidth: true
-                    spacing: Theme.gapTiny
+                    spacing: dialog.lineGap
                     // Not locked while a save runs: checking for a release changes nothing a save reads.
                     visible: !!dialog.updates
                     enabled: !!dialog.updates && !dialog.app.closing
@@ -304,8 +340,10 @@ WorkspacePage {
                     Layout.fillWidth: true
                     Layout.topMargin: !dialog.wide || !!dialog.updates ? Theme.gapSmall : 0
                     spacing: Theme.gapSmall
+                    SectionTitle { visible: dialog.roomy; text: "고급"; Layout.topMargin: 0 }
                     ToolButton {
                         id: advancedToggle
+                        visible: !dialog.roomy
                         objectName: "advancedSettingsToggle"
                         Layout.fillWidth: true
                         implicitHeight: Theme.controlHeight
@@ -364,7 +402,7 @@ WorkspacePage {
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
-                        visible: advancedToggle.checked
+                        visible: advancedToggle.checked || dialog.roomy
                         spacing: Theme.gapSmall
 
                         ColumnLayout {

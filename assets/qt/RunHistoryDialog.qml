@@ -10,7 +10,6 @@ WorkspacePage {
     property var app: null
     readonly property var records: app ? app.records : null
     title: "실행 기록"
-    preferredWidth: 1160
     onAboutToShow: if (records) records.setActive("runs", true)
     Keys.onPressed: event => dialog.handleScrollKey(event)
     function scrollBy(delta) {

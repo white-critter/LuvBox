@@ -214,7 +214,8 @@ def scene(part):
             wait(lambda: bool(guide.property("visible")), "help open")
             settle(400)
             report["connection"] = [round(scroll.property("contentHeight")), round(scroll.height()),
-                                    guide.mapToScene(QPointF(0, 0)).x() > toggle.mapToScene(QPointF(0, 0)).x() + 100]
+                                    guide.mapToScene(QPointF(0, 0)).x()
+                                    > find("connectBrowserButton").mapToScene(QPointF(0, 0)).x() + 100]
             assert report["connection"][0] <= report["connection"][1] + 2 and report["connection"][2], report
             # In a narrow window the help goes back under the connection.
             window.setWidth(900)

@@ -19,7 +19,6 @@ WorkspacePage {
     readonly property bool scoped: !!app && app.library.showingResult
     title: managing ? "검색 관리" : "내 검색"
     subtitle: managing ? review.name || "" : "자주 쓰는 갤러리 검색 조건을 저장하세요. 최근 기간은 열 때마다 오늘을 기준으로 계산해요."
-    preferredWidth: 780
 
     function list() {
         review = ({})
@@ -117,19 +116,22 @@ WorkspacePage {
             font.pixelSize: Theme.fontSmall
             color: Theme.textMuted
         }
-        ListView {
+        GridView {
             id: savedList
             objectName: "savedSearchList"
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: !dialog.managing
             clip: true
+            // One column in a narrow window, as many as fit in a wide one.
+            cellWidth: Math.floor(width / Math.max(1, Math.floor(width / 440)))
+            cellHeight: 44
             model: dialog.app ? dialog.app.savedSearchNames : []
             ScrollBar.vertical: ScrollBar {}
             delegate: RowLayout {
                 id: savedRow
                 required property string modelData
-                width: savedList.width - 12
+                width: savedList.cellWidth - 12
                 height: 44
                 FlatButton {
                     objectName: "applySavedSearch"

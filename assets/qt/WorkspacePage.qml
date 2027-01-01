@@ -6,7 +6,11 @@ import QtQuick.Controls
 Page {
     id: page
     property var navigator: null
-    property int preferredWidth: 1040
+    // A page fills the space beside the sidebar, its left edge under the title. Only a very wide
+    // screen leaves room at the sides, so a row's label and its control stay within reach.
+    property int preferredWidth: 1680
+    // Room for three columns of settings or key lists.
+    readonly property bool roomy: !!parent && parent.width >= 1280
     // Form pages end just below the last field. Lists use all available room.
     property real formHeight: 0
     readonly property real frameHeight: topPadding + bottomPadding

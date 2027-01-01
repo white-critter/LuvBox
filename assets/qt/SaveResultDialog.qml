@@ -26,7 +26,6 @@ WorkspacePage {
     readonly property bool canEdit: !busy && !!app && !app.operationBusy && hasResult && !report.running
     readonly property bool hasPending: !!(report.totals && report.totals[0])
     title: aggregate ? "남은 항목 모아보기" : "저장 결과"
-    preferredWidth: 980
     formHeight: hasPending ? 0 : resultContent.implicitHeight
     onReportChanged: {
         const scope = report.id ? String(report.id) + "/" + report.filter : ""

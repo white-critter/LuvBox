@@ -6,7 +6,6 @@ WorkspacePage {
     objectName: "scheduleDialog"
     property var app: null
     title: "자동 저장"
-    preferredWidth: 680
     readonly property bool confirmationOpen: panel.confirmationOpen
     onOpened: panel.resetDraft()
     onClosed: {
