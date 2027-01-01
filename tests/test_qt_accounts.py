@@ -82,8 +82,9 @@ class AccountConnectionTests(unittest.TestCase):
         self.assertTrue(self.controller.connected)  # Preserve the encrypted session.
         self.assertEqual(self.controller.authenticationState, "reconnect_required")
 
-    def test_connection_keeps_the_selected_browser_and_requires_final_consent(self):
-        ready = threading.Event()
+    def test_connection_keeps_the_selected_browser_and_saves_after_browser_consent(self):
+        consent = threading.Event()
+        self.addCleanup(consent.set)
         opened = Mock(return_value=True)
         class Bridge:
             pairing_code = "ABCD1234"
@@ -95,7 +96,7 @@ class AccountConnectionTests(unittest.TestCase):
             def wait(self, *, cancel, on_progress):
                 on_progress("extension_ready")
                 on_progress("checking_account")
-                ready.set()
+                consent.wait(5)
                 return BrowserSession("synthetic-token", "example", "123", "Example")
         def save(_token, identity, **_kwargs):
             self.state.update(connected=True, identity=identity, accounts=[identity])
@@ -103,13 +104,11 @@ class AccountConnectionTests(unittest.TestCase):
                 patch("luvbox.qt_accounts.open_browser_url", opened), \
                 patch("luvbox.qt_accounts.login.save_authenticated_session", side_effect=save) as store:
             self.assertTrue(self.controller.connectBrowser("firefox"))
-            self.wait(lambda: self.controller.approvalPending)
-            self.assertTrue(ready.is_set())
-            self.assertEqual(self.controller.connectionStage, "app_approval")
+            self.wait(lambda: self.controller.connectionStage == "checking_account")
             self.assertTrue(self.controller.extensionReady)
-            store.assert_not_called()
+            store.assert_not_called()  # Progress alone is never consent.
             opened.assert_called_once_with("firefox", "http://127.0.0.1:12345/connect#synthetic")
-            self.controller.approveBrowser()
+            consent.set()
             self.wait(lambda: not self.controller.busy)
             store.assert_called_once()
         self.assertEqual(self.controller.authenticationState, "browser_confirmed")
@@ -117,7 +116,9 @@ class AccountConnectionTests(unittest.TestCase):
         self.settings.update.assert_called_once_with({"account": "example",
                                                      "connection_browser": "firefox"})
 
-    def test_cancel_before_approval_preserves_old_session(self):
+    def test_cancel_before_browser_consent_preserves_old_session(self):
+        delivered = threading.Event()
+        self.addCleanup(delivered.set)
         self.state.update(connected=True, identity={"user_id": "5", "handle": "old", "display_name": "Old"})
         self.controller._refresh()
         self.controller.updateAuthentication("reconnect_required")
@@ -128,13 +129,17 @@ class AccountConnectionTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *_args): pass
             def open_browser(self, **_kwargs): pass
-            def wait(self, **_kwargs): return BrowserSession("synthetic", "new", "6", "New")
+            def wait(self, *, on_progress, **_kwargs):
+                on_progress("awaiting_approval")
+                delivered.wait(5)
+                return BrowserSession("synthetic", "new", "6", "New")
         with patch("luvbox.qt_accounts.BrowserBridge", Bridge), \
                 patch("luvbox.qt_accounts.login.save_authenticated_session") as store:
             self.assertTrue(self.controller.connectBrowser("edge"))
-            self.wait(lambda: self.controller.approvalPending)
+            self.wait(lambda: self.controller.connectionStage == "awaiting_approval")
             self.controller.cancelBrowser()
-            self.controller.approveBrowser()
+            # Consent that arrives together with the cancellation must not win.
+            delivered.set()
             self.wait(lambda: not self.controller.busy)
             store.assert_not_called()
         self.assertEqual(self.controller.identity["handle"], "old")

@@ -547,15 +547,15 @@ class QtControllerRegressionTests(unittest.TestCase):
             try:
                 ev = threading.Event()
                 with patch.object(ctrl, "_browser_connection", side_effect=ValueError("invalid pairing code")):
-                    ctrl._work("browser", "chrome", ev, ev, 1)
+                    ctrl._work("browser", "chrome", ev, 1)
                 self.spin(pred=lambda: len(events) >= 1)
                 self.assertNotIn("error", events[-1])
                 with patch.object(ctrl, "_browser_connection", side_effect=ValueError("bad path C:\\Users\\홍길동\\secret")):
-                    ctrl._work("browser", "chrome", ev, ev, 1)
+                    ctrl._work("browser", "chrome", ev, 1)
                 self.spin(pred=lambda: len(events) >= 2)
                 self.assertNotIn("error", events[-1])
                 with patch.object(ctrl, "_browser_connection", side_effect=UserValueError("안전한 계정 오류")):
-                    ctrl._work("browser", "chrome", ev, ev, 1)
+                    ctrl._work("browser", "chrome", ev, 1)
                 self.spin(pred=lambda: len(events) >= 3)
                 self.assertEqual(events[-1].get("error"), "안전한 계정 오류")
             finally:

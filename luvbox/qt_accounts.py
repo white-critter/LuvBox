@@ -56,18 +56,15 @@ class AccountController(QObject):
         self._browser_setup = browser_setup
         self._accounts = []
         self._identity = {}
-        self._pending_identity = {}
         self._connected = False
         self._busy = False
         self._locked = False
         self._status = ""
         self._error = ""
         self._pairing_code = ""
-        self._approval_pending = False
         self._thread = None
         self._finished_event = None
         self._cancel = threading.Event()
-        self._approval = threading.Event()
         self._operation = ""
         self._closing = False
         self._shutdown_emitted = False
@@ -98,10 +95,6 @@ class AccountController(QObject):
     def identity(self):
         return dict(self._identity)
 
-    @Property("QVariantMap", notify=changed)
-    def pendingIdentity(self):
-        return dict(self._pending_identity)
-
     @Property(bool, notify=changed)
     def connected(self):
         return self._connected
@@ -125,10 +118,6 @@ class AccountController(QObject):
     @Property(str, notify=changed)
     def pairingCode(self):
         return self._pairing_code
-
-    @Property(bool, notify=changed)
-    def approvalPending(self):
-        return self._approval_pending
 
     @Property(bool, notify=changed)
     def browserConnecting(self):
@@ -204,20 +193,17 @@ class AccountController(QObject):
         self._attempt += 1
         self._finished_event = None
         self._cancel = threading.Event()
-        self._approval = threading.Event()
         self._busy = True
         self._error = ""
         self._status = {"browser": "브라우저에서 연결해 주세요.",
                         "token": "연결 정보를 저장하는 중…", "select": "계정을 변경하는 중…",
                         "disconnect": "현재 연결을 해제하는 중…"}[operation]
-        self._pending_identity = {}
-        self._approval_pending = False
         self._pairing_code = ""
         self._connection_stage = "opening_browser" if operation == "browser" else "idle"
         self._extension_ready = self._setup_needed = False
         self._remaining = 0
         self._deadline = self._extension_wait_started = 0.0
-        self._thread = threading.Thread(target=self._work, args=(operation, value, self._cancel, self._approval, self._attempt),
+        self._thread = threading.Thread(target=self._work, args=(operation, value, self._cancel, self._attempt),
                                         name="LuvBox account connection", daemon=True)
         try:
             self._thread.start()
@@ -247,23 +233,10 @@ class AccountController(QObject):
         return self._start("browser", browser_id)
 
     @Slot()
-    def approveBrowser(self):
-        if (self._operation != "browser" or not self._busy or not self._approval_pending
-                or self._closing or self._locked or self._cancel.is_set()):
-            return
-        self._approval_pending = False
-        self._connection_stage = "saving"
-        self._status = "연결 정보를 저장하는 중…"
-        self._approval.set()
-        self.changed.emit()
-
-    @Slot()
     def cancelBrowser(self):
         if self._operation != "browser" or not self._busy or self._cancel.is_set():
             return
         self._cancel.set()
-        self._approval_pending = False
-        self._pending_identity = {}
         self._pairing_code = ""
         self._connection_stage = "cancelling"
         self._remaining = 0
@@ -287,7 +260,7 @@ class AccountController(QObject):
     def disconnectAccount(self):
         return self._start("disconnect")
 
-    def _browser_connection(self, cancel, approval, browser_id, attempt):
+    def _browser_connection(self, cancel, browser_id, attempt):
         with BrowserBridge(timeout=180) as bridge:
             if cancel.is_set():
                 raise login.SessionCancelled()
@@ -302,18 +275,13 @@ class AccountController(QObject):
         if cancel.is_set():
             raise login.SessionCancelled()
         identity = login.normalize_identity(session.identity)
-        self._workerEvent.emit({"kind": "approval", "identity": identity, "attempt": attempt})
-        deadline = time.monotonic() + 180
-        while not approval.wait(0.05):
-            if cancel.is_set():
-                raise login.SessionCancelled()
-            if time.monotonic() >= deadline:
-                raise TimeoutError("approval expired")
-        if cancel.is_set():
-            raise login.SessionCancelled()
+        # The person compared the code and approved this account on the extension's
+        # own page. That approval is the only one; the bridge has already checked
+        # that the session came with this attempt's one-time secret.
+        self._workerEvent.emit({"kind": "saving", "attempt": attempt})
         return login.save_authenticated_session(session.auth_token, identity, cancel=cancel)
 
-    def _work(self, operation, value, cancel, approval, attempt):
+    def _work(self, operation, value, cancel, attempt):
         browser_id = value if operation == "browser" else ""
         result = {"kind": "finished", "operation": operation, "success": False, "cancelled": False,
                   "attempt": attempt}
@@ -321,7 +289,7 @@ class AccountController(QObject):
             if cancel.is_set():
                 raise login.SessionCancelled()
             if operation == "browser":
-                self._browser_connection(cancel, approval, value, attempt)
+                self._browser_connection(cancel, value, attempt)
             elif operation == "token":
                 login.save_auth_token(value)
             elif operation == "select":
@@ -337,10 +305,6 @@ class AccountController(QObject):
             result["cancelled"] = cancel.is_set()
             if not result["cancelled"]:
                 result["error"] = str(error)
-        except TimeoutError:
-            result["cancelled"] = cancel.is_set()
-            if operation == "browser" and not result["cancelled"]:
-                result["error"] = "계정 연결 승인 시간이 지났습니다. 다시 연결해 주세요."
         except ValueError as error:
             result["cancelled"] = cancel.is_set()
             if not result["cancelled"]:
@@ -389,16 +353,15 @@ class AccountController(QObject):
                 self._setup_needed = False
                 self._connection_stage = stage
                 self._status = _PROGRESS_TEXT[stage]
-        elif kind == "approval":
+        elif kind == "saving":
             if self.browserConnecting and not self._closing and not self._cancel.is_set():
-                self._pending_identity = dict(event["identity"])
-                self._approval_pending = True
-                self._connection_stage = "app_approval"
+                self._pairing_code = ""
+                self._connection_stage = "saving"
                 self._extension_ready = True
                 self._setup_needed = False
-                self._deadline = time.monotonic() + 180
-                self._remaining = 180
-                self._status = "브라우저에서 확인한 계정입니다. 아래에서 연결을 승인해 주세요."
+                self._deadline = 0.0
+                self._remaining = 0
+                self._status = "연결 정보를 저장하는 중…"
         elif kind == "finished":
             if self._busy and event.get("operation") == self._operation:
                 self._finished_event = event
@@ -410,8 +373,6 @@ class AccountController(QObject):
         previous_identity = self._identity
         previous_connected = self._connected
         previous_health = self._authentication_state
-        self._pending_identity = {}
-        self._approval_pending = False
         self._pairing_code = ""
         self._connection_stage = "idle"
         self._remaining = 0
@@ -479,8 +440,6 @@ class AccountController(QObject):
             self._shutdown_callbacks.append(callback)
         self._closing = True
         self._cancel.set()
-        self._approval_pending = False
-        self._pending_identity = {}
         self._pairing_code = ""
         self.changed.emit()
         if self._thread is None:

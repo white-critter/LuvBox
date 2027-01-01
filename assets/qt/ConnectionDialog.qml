@@ -200,9 +200,8 @@ WorkspacePage {
                             spacing: 8
                             Label {
                                 Layout.fillWidth: true
-                                text: dialog.accounts && dialog.accounts.approvalPending ? "3 / 3 · 앱에서 최종 승인"
-                                    : dialog.accounts && dialog.accounts.extensionReady ? "2 / 3 · 브라우저에서 계정 확인"
-                                    : "1 / 3 · 연결 확장 확인"
+                                text: dialog.accounts && dialog.accounts.extensionReady ? "2 / 2 · 브라우저에서 계정 확인"
+                                    : "1 / 2 · 연결 확장 확인"
                                 font.bold: true
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
@@ -232,32 +231,6 @@ WorkspacePage {
                                 font.letterSpacing: 3
                                 textFormat: Text.PlainText
                                 Accessible.name: "연결 코드 " + text
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                visible: dialog.accounts && dialog.accounts.approvalPending
-                                text: dialog.accounts && dialog.accounts.pendingIdentity.handle
-                                    ? "@" + dialog.accounts.pendingIdentity.handle : ""
-                                font.bold: true
-                                font.pixelSize: Theme.fontHeading
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                visible: dialog.accounts && dialog.accounts.approvalPending
-                                text: dialog.accounts ? (dialog.accounts.pendingIdentity.display_name || "") : ""
-                                wrapMode: Text.Wrap
-                                textFormat: Text.PlainText
-                            }
-                            FlatButton {
-                                objectName: "approveConnectionButton"
-                                Layout.fillWidth: true
-                                visible: dialog.accounts && dialog.accounts.approvalPending
-                                enabled: !dialog.unavailable && !dialog.accounts.cancelling
-                                text: "이 계정 연결 승인"
-                                tone: "primary"
-                                onClicked: dialog.accounts.approveBrowser()
                             }
                             FlatButton {
                                 visible: dialog.accounts && dialog.accounts.connectionStage === "login_required"

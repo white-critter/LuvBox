@@ -227,8 +227,7 @@ ApplicationWindow {
             dialog = window.findChild(QObject, "fixtureConnection")
             combo = dialog.findChild(QQuickItem, "connectionBrowser")
             connect = dialog.findChild(QQuickItem, "connectBrowserButton")
-            approve = dialog.findChild(QQuickItem, "approveConnectionButton")
-            if any(item is None for item in (dialog, combo, connect, approve)):
+            if any(item is None for item in (dialog, combo, connect)):
                 raise AssertionError("product connection controls are missing")
             wait_for(lambda: not setup.busy and connect.property("enabled"), "extension preparation")
             if combo.property("currentValue") != "chrome" or combo.property("currentText") != "Google Chrome":
@@ -361,16 +360,15 @@ ApplicationWindow {
             capture("login-required")
             commands.put("checking_account")
             commands.put("awaiting_approval")
-            commands.put("session")
-            wait_for(lambda: controller.approvalPending and approve.property("visible"), "app approval")
+            wait_for(lambda: controller.connectionStage == "awaiting_approval", "browser approval request")
             if store.called or not dialog.property("visible") or not controller.busy:
-                raise AssertionError("session was saved before the app's explicit final approval")
+                raise AssertionError("session was saved before the browser's explicit approval")
             capture("approval")
-            click(approve)
+            commands.put("session")
             wait_for(lambda: not controller.busy and not dialog.property("visible"), "approved connection")
             if store.call_count != 1 or controller.authenticationState != "browser_confirmed":
-                raise AssertionError("explicit approval did not save the browser-confirmed connection")
-            checks.append("explicit-final-consent-closes-dialog")
+                raise AssertionError("browser approval did not save the browser-confirmed connection")
+            checks.append("browser-consent-saves-and-closes-dialog")
             invoke(window, "openConnection")
             wait_for(lambda: dialog.property("visible") and not setup.busy, "token dialog reopening")
             dialog.setProperty("methodIndex", 1)

@@ -165,7 +165,7 @@
       connect.hidden = true;
       close.hidden = false;
       ready = false;
-      show("done", "계정 정보를 전달했습니다. LuvBox 앱으로 돌아가 3분 안에 ‘이 계정 연결 승인’을 눌러야 저장됩니다. 이 탭은 닫아도 됩니다.");
+      show("done", "계정 정보를 전달했습니다. LuvBox 앱에서 연결된 계정을 확인하세요. 이 탭은 닫아도 됩니다.");
     } catch {
       if (finished) return;
       resetConnect();
