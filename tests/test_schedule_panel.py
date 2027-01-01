@@ -152,7 +152,7 @@ ApplicationWindow {
     QTest.keyClick(root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
     QTest.keyClick(root, Qt.Key.Key_9)
     # Visibility changes before the column assigns the hint its final position.
-    wait(lambda: hint.y() > field.mapToItem(panel, 0, 0).y() and fully_visible(field) and fully_visible(hint))
+    wait(lambda: hint.mapToItem(panel, 0, 0).y() > field.mapToItem(panel, 0, 0).y() and fully_visible(field) and fully_visible(hint))
     assert field.hasActiveFocus() and field.property("text") == "9"
     assert not save.property("enabled") and registrations == ["09:15"]
     assert not errors, errors

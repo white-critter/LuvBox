@@ -6,9 +6,8 @@ WorkspacePage {
     id: dialog
     objectName: "shortcutHelp"
     title: "단축키"
-    // Wide enough for the two lists side by side; a narrow window stacks them.
+    // Two or three lists side by side as the window allows; a narrow window stacks them.
     readonly property bool wide: !!parent && parent.width >= 860
-    preferredWidth: wide ? 980 : 640
     formHeight: lists.implicitHeight
 
     // Each key is listed where it works. Keep this in step with the Shortcut
@@ -132,23 +131,30 @@ WorkspacePage {
             columns: dialog.wide ? 2 : 1
             columnSpacing: Theme.gapSection
             rowSpacing: Theme.gap
+            readonly property real third: (width - 2 * columnSpacing) / 3
             SectionBox {
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: dialog.roomy ? lists.third : 1
                 Layout.alignment: Qt.AlignTop
                 sectionData: dialog.sections[0]
             }
-            ColumnLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: dialog.roomy ? 2 * lists.third + lists.columnSpacing : 1
                 Layout.alignment: Qt.AlignTop
-                spacing: Theme.gap
+                columns: dialog.roomy ? 2 : 1
+                columnSpacing: lists.columnSpacing
+                rowSpacing: Theme.gap
                 SectionBox {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
                     sectionData: dialog.sections[1]
                 }
                 SectionBox {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
                     sectionData: dialog.sections[2]
                 }
             }

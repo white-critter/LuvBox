@@ -19,8 +19,7 @@ WorkspacePage {
     readonly property bool connectingActive: !!accounts && (accounts.browserConnecting || accounts.cancelling)
     title: "X 로그인 연결"
     // Keep setup beside sign-in when both columns fit.
-    readonly property bool sideBySide: methodIndex === 0 && setupToggle.checked && !!parent && parent.width >= 980
-    preferredWidth: sideBySide ? 1040 : 660
+    readonly property bool sideBySide: methodIndex === 0 && !!parent && parent.width >= 900
 
     function submitToken() {
         if (unavailable || accounts.busy || !tokenField.text.trim())
@@ -127,7 +126,7 @@ WorkspacePage {
                     Layout.alignment: Qt.AlignTop
                     spacing: 8
 
-                    Label { text: "연결할 브라우저"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
+                    Label { id: browserCaption; text: "연결할 브라우저"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
                     FlatCombo {
                         id: browserCombo
                         objectName: "connectionBrowser"
@@ -268,94 +267,101 @@ WorkspacePage {
                             }
                         }
                     }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 8
                     FlatButton {
                         id: setupToggle
                         objectName: "connectionHelpToggle"
                         Layout.fillWidth: true
+                        // Level with the browser list, which has a caption above it.
+                        Layout.topMargin: dialog.sideBySide ? browserCaption.implicitHeight + 8 : 0
                         checkable: true
                         text: "확장 설치·연결 도움말"
                         dropdown: true
                         dropdownOpen: checked
                     }
-                }
-                ColumnLayout {
-                    objectName: "connectionHelp"
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignTop
-                    visible: setupToggle.checked
-                    spacing: 8
-                    Label {
+                    ColumnLayout {
+                        objectName: "connectionHelp"
                         Layout.fillWidth: true
-                        text: "X에 로그인한 프로필에 확장을 설치하세요."
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: dialog.browserSetup && dialog.browserSetup.extensionKind === "firefox"
-                            ? "1. ‘임시 부가 기능 로드’를 누르세요. Firefox 재시작 후 다시 로드하세요."
-                            : "1. 확장 관리 화면에서 개발자 모드를 켜세요."
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
-                    FlatButton {
-                        text: "확장 관리 주소 복사·브라우저 열기"
-                        enabled: !dialog.setupUnavailable
-                        onClicked: dialog.browserSetup.openManager()
-                    }
-                    FlatField {
-                        Layout.fillWidth: true
-                        readOnly: true
-                        selectByMouse: true
-                        text: dialog.browserSetup ? dialog.browserSetup.managerAddress : ""
-                        Accessible.name: "확장 관리 주소"
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: dialog.browserSetup && dialog.browserSetup.extensionKind === "firefox"
-                            ? "2. ‘폴더 경로 복사’를 누르고 파일 선택 창에 붙여 넣으세요. 열린 폴더에서 manifest.json 파일을 선택하세요."
-                            : "2. ‘폴더 경로 복사’를 누르고 ‘압축해제된 확장 프로그램 로드’에서 복사한 경로를 붙여 넣어 폴더를 선택하세요."
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
-                    Flow {
-                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        visible: setupToggle.checked
                         spacing: 8
-                        FlatButton {
-                            text: "폴더 경로 복사"
-                            enabled: !dialog.setupUnavailable
-                            onClicked: dialog.browserSetup.copyExtensionPath()
+                        Label {
+                            Layout.fillWidth: true
+                            text: "X에 로그인한 프로필에 확장을 설치하세요."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: dialog.browserSetup && dialog.browserSetup.extensionKind === "firefox"
+                                ? "1. ‘임시 부가 기능 로드’를 누르세요. Firefox 재시작 후 다시 로드하세요."
+                                : "1. 확장 관리 화면에서 개발자 모드를 켜세요."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
                         }
                         FlatButton {
-                            text: "폴더 열기"
+                            text: "확장 관리 주소 복사·브라우저 열기"
                             enabled: !dialog.setupUnavailable
-                            onClicked: dialog.browserSetup.openExtensionFolder()
+                            onClicked: dialog.browserSetup.openManager()
                         }
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: "3. 같은 프로필에서 X에 로그인하고 ‘X 계정 연결’을 누르세요."
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
-                    FlatButton {
-                        text: "X 열기"
-                        enabled: !dialog.setupUnavailable
-                        onClicked: dialog.browserSetup.openX()
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: "응답이 없으면 확장 관리에서 새로고침한 뒤 다시 연결하세요."
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: Theme.textMuted
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.topMargin: Theme.gapTiny
-                        implicitHeight: 1
-                        color: Theme.line
-                        visible: !dialog.sideBySide
+                        FlatField {
+                            Layout.fillWidth: true
+                            readOnly: true
+                            selectByMouse: true
+                            text: dialog.browserSetup ? dialog.browserSetup.managerAddress : ""
+                            Accessible.name: "확장 관리 주소"
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: dialog.browserSetup && dialog.browserSetup.extensionKind === "firefox"
+                                ? "2. ‘폴더 경로 복사’를 누르고 파일 선택 창에 붙여 넣으세요. 열린 폴더에서 manifest.json 파일을 선택하세요."
+                                : "2. ‘폴더 경로 복사’를 누르고 ‘압축해제된 확장 프로그램 로드’에서 복사한 경로를 붙여 넣어 폴더를 선택하세요."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            FlatButton {
+                                text: "폴더 경로 복사"
+                                enabled: !dialog.setupUnavailable
+                                onClicked: dialog.browserSetup.copyExtensionPath()
+                            }
+                            FlatButton {
+                                text: "폴더 열기"
+                                enabled: !dialog.setupUnavailable
+                                onClicked: dialog.browserSetup.openExtensionFolder()
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: "3. 같은 프로필에서 X에 로그인하고 ‘X 계정 연결’을 누르세요."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
+                        FlatButton {
+                            text: "X 열기"
+                            enabled: !dialog.setupUnavailable
+                            onClicked: dialog.browserSetup.openX()
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: "응답이 없으면 확장 관리에서 새로고침한 뒤 다시 연결하세요."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.textMuted
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.gapTiny
+                            implicitHeight: 1
+                            color: Theme.line
+                            visible: !dialog.sideBySide
+                        }
                     }
                 }
             }
