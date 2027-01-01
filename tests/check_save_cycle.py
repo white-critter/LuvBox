@@ -74,8 +74,10 @@ class Check:
         if self.program is not None:
             # Unpacks the version, like the first start of a downloaded file.
             report = self.work / "start.json"
-            subprocess.run([str(self.program), "--download-smoke", str(report)], check=True, timeout=300)
-            assert json.loads(report.read_text(encoding="utf-8"))["ok"]
+            # This one blocks the network by itself, which includes looking up our address.
+            plain = {name: value for name, value in self.environment.items() if name not in self.fake.environment()}
+            subprocess.run([str(self.program), "--download-smoke", str(report)], env=plain, timeout=300)
+            assert json.loads(report.read_text(encoding="utf-8"))["ok"], report.read_text(encoding="utf-8")
             [unpacked] = (self.data / "LuvBox" / "app").glob("[0-9]*/LuvBox.exe")
             self.worker, self.scheduled = [str(unpacked)], [str(self.program)]
 
